@@ -1,43 +1,44 @@
-# VIctory on an RX 7900 XTX
-
-## Run the codec_d Windows build
-
-Download and extract the Windows x64 ZIP from the [private releases](https://github.com/codec-d/cool_fox/releases/latest). Open PowerShell in the extracted folder and point the launcher at your own complete Xbox dump.
-
-```powershell
-$env:VICTORY_GAME_DIR = 'D:\Games\MyDump'
-.\Play-VIctory.cmd pareto-residency
-```
-
-The launcher selects Series S and the RTX-tested residency settings. It builds its shader cache locally under `%LOCALAPPDATA%\VIctory\cache-pareto`. Set `VICTORY_CACHE_DIR` to reuse an existing cache outside the checkout. Windows x64, an AVX2 CPU, and a Direct3D 12 GPU with shader model 6.6 and mesh shader support are required.
-
-To build from this checkout, install the pinned Rust toolchain and the MSVC C++ build tools with a Windows SDK, then run `cargo build --release --locked -p victory`. The same launcher finds `target\release\victory.exe`. The sections below describe the upstream AMD fork and its separate launcher.
+# VIctory, AMD and NVIDIA tree
 
 A fork of [VIctory](https://github.com/Marvisak/VIctory), a compatibility layer
 that runs an Xbox Series title natively on Windows from files the user supplies.
 
-## The goal
+This tree joins two forks that started from the same commit (VIctory-7900XTX
+`0a43566`):
 
-**A stable 30 fps or more without ray tracing, then as high a frame rate and as
-low frame times as the PC allows**, on an AMD RX 7900 XTX first and on PCs with
-32 GB (later 16 GB) of RAM.
-
-The way there is **porting, not emulating**: patching the title's renderer so it
-behaves the way a PC renderer does, rather than having the layer watch and copy
-the console's shared memory every frame. Shaders are translated ahead of time
-into a versioned store that is kept between builds. Ray tracing stays optional
-and off by default. The picture comes after the frame rate: texture pop-in and
-lighting that is too bright or too dark when walking indoors are next in line.
+- **Belobug's `a-publier`** (2026-11-26): speed on an AMD RX 7900 XTX, the
+  renderer patches, and most of the work below.
+- **codec_d's `cool_fox`** (2026-11-25): NVIDIA (RTX 5090) and 32 GB RAM work,
+  the Wave32 shader fixes, the residency budgets and the `Play-VIctory.cmd`
+  launcher.
 
 **This repository contains no game files, code or assets.** You need your own
 copy of the game. It is not affiliated with or endorsed by the game's developer
 or publisher.
 
-## Where it stands (2026-11-26)
+## The goal
 
-The measurements below come from one Windows 11 PC with an Intel i9-12900K,
-64 GB of system RAM and a Radeon RX 7900 XTX (24 GB of dedicated video memory).
-Ray tracing was off for these runs.
+**A stable 30 fps (33 ms a frame) or more, without ray tracing, on AMD and
+NVIDIA cards, then on PCs with 32 GB and later 16 GB of RAM.**
+
+The way there is **porting, not emulating**: patching the title's renderer so
+it behaves the way a PC renderer does, and giving the GPU the title's memory
+where it lies, rather than having the layer watch and copy the console's
+shared memory every frame. That watching and copying is what holds both the
+frame time and the memory up today ([docs/unified-memory.md](docs/unified-memory.md)).
+Shaders are translated ahead of time. Ray tracing stays optional and off by
+default.
+
+## Where it stands
+
+**The merged tree has not been run yet.** It type-checks for Windows and passes
+the CI lint checks; the tests that run outside Windows pass. Every number below
+was measured on one of the two forks before the merge.
+
+### RX 7900 XTX (Belobug's `a-publier`, 2026-11-26)
+
+Windows 11, Intel i9-12900K, 64 GB of RAM, Radeon RX 7900 XTX (24 GB), ray
+tracing off.
 
 | | |
 |---|---|
@@ -47,23 +48,136 @@ Ray tracing was off for these runs.
 | Series X profile, patches 1+2 | about 53 ms (about 19 fps) |
 | Same scene before the patches | 57-75 ms (13-17 fps) |
 | Shaders the title uses that translate | all of them (25,790 of 25,985; the rest are unused geometry shaders) |
-| Memory | about 30 GB of private memory, 10.5 GB of VRAM: **64 GB of RAM recommended** for now |
+| Memory | about 30 GB of private memory, 10.5 GB of VRAM |
 
-It started at 280 ms a frame in the same scenes three days earlier. What sets
-the frame now is the one thread that submits the title's work to the card
-(about 40 ms); the card itself needs about 36 ms and now waits about 7 ms a frame with nothing queued.
+What sets the frame is the one thread that submits the title's work to the
+card (about 40 ms); the card itself needs about 36 ms and waits about 7 ms a
+frame with nothing queued.
 
-### Reports from other GPUs
+### RTX 5090 (codec_d's `cool_fox`, 2026-11-25)
+
+A PC with 32 GB of RAM, Series S profile, the `pareto-residency` settings
+([docs/bug-journal.md](docs/bug-journal.md)).
+
+| | |
+|---|---|
+| Opening street, 120 intervals of over 1,000 draws a frame | median 54.3 ms a frame (about 18 fps), 39 intervals at or under 50 ms |
+| Memory | 34.42 GiB peak commit, no out-of-memory errors |
+
+### Reports from other GPUs (Belobug's tree)
 
 | GPU and build | What the contributor observed |
 |---|---|
 | Radeon RX 9060 XT (16 GB), `cd8dfc0` with local changes | In the same Series X interior at 1080p, the game averaged 19.8 fps with ray tracing off and 15.6 fps with it on. Indirect lighting showed white patches and dark smears. [Run settings and results](https://github.com/Belobug/VIctory-Belobug-AMD/issues/313) |
-| GeForce RTX 3090 (24 GB), `a-publier@cd8dfc0` | The prison rendered. Two warm Series S runs averaged 545 and 532 ms per frame. The contributor reported 10.0 and 10.2 GB of VRAM in those runs. [Run settings and results](https://github.com/Belobug/VIctory-Belobug-AMD/issues/333) |
+| GeForce RTX 3090 (24 GB), `a-publier@cd8dfc0` | The prison rendered. Two warm Series S runs averaged 545 and 532 ms per frame, before this tree's NVIDIA shader fixes were merged in. The contributor reported 10.0 and 10.2 GB of VRAM. [Run settings and results](https://github.com/Belobug/VIctory-Belobug-AMD/issues/333) |
 | Intel Arc B580 (12 GB), revision unreported | Startup and initial menu navigation worked. Further menu interaction slowed to about 0.7 fps before D3D12 device removal. [Crash report](https://github.com/Belobug/VIctory-Belobug-AMD/issues/98) |
 
-The 10.5 GB of VRAM in the RX 7900 XTX table is the usage reported for that run.
-Memory use and frame time depend on the scene and settings. The [ray-tracing notes](docs/fork-ray-tracing.md)
-describe which lighting paths run and the remaining rendering issues.
+### What PC it needs
+
+- Windows 10/11 x64, a CPU with AVX2, a Direct3D 12 GPU with shader model 6.6
+  and mesh shaders.
+- **64 GB of RAM recommended.** 32 GB works with the residency budgets
+  (`Play-VIctory.cmd` turns them on). 16 GB does not fit: the title's own
+  memory is about 13.5 GB in the Series X profile and about 8 GB in the
+  Series S one, and the layer's copies come on top.
+- At least the 10 GB or so of VRAM the runs above used.
+
+### What is known to be wrong
+
+- Trees, signs and far objects flicker in the distance in some places
+  (suspected: an indirect record that uses up its list's budget;
+  `VICTORY_INDIRECT_REST=0` is the experiment).
+- Lighting is too bright or too dark after walking indoors until the title has
+  run for a while; rooms with little direct light are too dark without
+  `-RayTracing`.
+- Textures of what just came into view appear late while the title streams.
+- A run with pipelines no earlier run made stutters while the driver makes
+  them (see "Before the first run").
+- Recording a frame in the world makes the title's own watchdog end it.
+
+## How to run it
+
+Install the pinned Rust toolchain and the MSVC C++ build tools with a Windows
+SDK. Copy `victory.example.toml` to `victory.toml` and set your paths there,
+outside this folder.
+
+### The RTX launcher (`Play-VIctory.cmd`)
+
+```powershell
+cargo build --release --locked -p victory
+$env:VICTORY_GAME_DIR = 'D:\Games\MyDump'
+.\Play-VIctory.cmd pareto-residency
+```
+
+It uses the Series S profile and the settings codec_d's tree tested on the
+RTX 5090, including what that tree had on by default and is a switch here
+(`VICTORY_RESIDENCY`, `VICTORY_FALLBACK_HEAPS`, `VICTORY_SWEEP_PER_HEAP`,
+`VICTORY_XMA_REFILL`, `VICTORY_DSTORAGE_STAGING_MB=256`). Its shader cache is
+under `%LOCALAPPDATA%\VIctory\cache-pareto`; `VICTORY_CACHE_DIR` sets another.
+
+### The PowerShell launcher (`scripts\play.ps1`)
+
+```powershell
+cargo build --locked --profile diag -p victory --features diagnostics
+scripts\play.ps1 -Exe <path of your copy's executable>
+```
+
+- `-Safe` leaves out the newest, faster ways; try it first when something is
+  wrong.
+- `-RayTracing` turns the title's ray-traced indirect light on.
+- `-Fsr4K quality|balanced|performance`: PC FidelityFX at 3840×2160 (below).
+- `-Build release` uses `target\release`; `diag`, the default, requests light
+  DRED (needs `--features diagnostics`).
+- `-More @{VICTORY_...='...'}` passes other settings.
+
+### Before the first run: every shader ahead of time
+
+```powershell
+scripts\play.ps1 -Prepare                 # translate every shader, then make the pipelines earlier runs used
+scripts\play.ps1 -Prepare -Gpu nvidia     # translations for another PC's GPU (nvidia or amd)
+```
+
+`-Prepare` runs `victory shaders` and then `victory warm --used` with the same
+settings as a run, because some `VICTORY_*` switches are part of a
+translation; pass the same switches you play with. Both steps can be stopped
+and go on later.
+
+`victory shaders --gpu nvidia|amd|auto` translates every shader of your copy
+into the cache as for that kind of GPU (`auto`, the default: this PC's), with
+no such card needed, so one PC can fill the cache for both. A run's log says
+which profile its translations match. A wrong profile only costs cache misses,
+never a wrong shader.
+
+The driver's own pipelines are made on the PC that runs the title: `warm`
+makes those that earlier runs recorded (`VICTORY_PIPELINE_BOOK=1`), so a
+pipeline no run has used yet is still made the first time it is drawn.
+
+### PC FidelityFX (FSR)
+
+Set `[paths].fidelityfx_dir` in `victory.toml` or `VICTORY_FIDELITYFX_DIR` to
+the folder with AMD's signed `amd_fidelityfx_upscaler_dx12.dll` (the DirectX 12
+upscaler in `Kits/FidelityFX/signedbin` of the
+[AMD FSR SDK 2.4.0](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/v2.4.0/Kits/FidelityFX/signedbin)).
+
+`-Fsr4K quality` selects 2560×1440 input for the retail 1.0.2.1 Series X 4K SDR
+profile, `balanced` 2258×1270 and `performance` 1920×1080; all three output
+3840×2160 (`VICTORY_FSR_4K` with `victory run`). Where AMD's SDK does not offer
+FSR 4.1.2 for the card, the newest FSR 3.1 it offers is used and the log says
+so; where it offers neither, the run stops before the title starts. The title
+profile and the bridge come from [DexNom/VIctory](https://github.com/DexNom/VIctory/commit/ab34a8b21477c94da2a6cf07249138e8bc84602e).
+
+### Hybrid graphics
+
+On a laptop or PC with two GPUs, the runtime prefers a high-performance
+adapter with shader model 6.6 and logs its name, PCI IDs and VRAM.
+`VICTORY_D3D12_ADAPTER` takes a zero-based DXGI index or part of the adapter's
+name (`-More @{VICTORY_D3D12_ADAPTER='NVIDIA'}`). On a laptop, the dGPU-only
+(MUX) mode keeps frames off the integrated GPU.
+
+## Switches
+
+Every `VICTORY_...` switch is described in a comment where it is read.
+Commands and debugging switches: [docs/README-fxceless.md](docs/README-fxceless.md).
 
 ### Renderer patches (off by default while they are tested)
 
@@ -75,6 +189,27 @@ describe which lighting paths run and the remaining rendering issues.
 | `VICTORY_PORT_GUARD=1` | The write guards' lock is shared by faults and refreshes, with a claim per 64 KiB block; the submission's planning runs beside it (title threads' waits 29 ms to ~2 ms a frame; -2 ms) |
 | `VICTORY_PORT_JOURNAL=1` | The heaps' records are asked for at the title's submit, and the journal's notes are split into 64 parts with locks of their own (the submit thread's waits ~5 ms + 1 ms to ~0.3 ms; -1 to -3 ms) |
 
+### Memory
+
+| Switch | What it does |
+|---|---|
+| `VICTORY_RESIDENCY=1` | Budgets under memory pressure: less texture prefetch, idle blocks let go; with 32 GB or less (or `VICTORY_RESIDENCY_LIMITED=1`) a smaller PC's budgets (codec_d) |
+| `VICTORY_ALLOCATOR_TRIM=<resets>` | A host list's allocator is made afresh every that many resets (300 is about ten seconds), so it holds what its recent recordings needed, not the largest one ever. The lists' allocators held 9 GB of 40-46 GB in codec_d's runs. **Not measured yet**: off by default |
+| `VICTORY_WINDOWS_BAR_MB=<n>` | Windows of title memory in the card's memory, written by the CPU through a resizable BAR (a captured frame: 36 ms to 32 ms of card time) |
+| `VICTORY_LEVELS_ON_DEMAND=1` | Host textures take the card's memory level by level |
+| `VICTORY_TEXTURE_STORE=<folder>` | Larger texture levels kept between runs (about 8 ms a frame for now: off) |
+| `VICTORY_MEMORY_MAP=1` | Lists what holds the memory |
+
+### From codec_d's tree, switches here
+
+| Switch | What it does |
+|---|---|
+| `VICTORY_FALLBACK_HEAPS=1` | A list always has a view heap and a sampler heap bound, one slot of ours where the title set none |
+| `VICTORY_SWEEP_PER_HEAP=1` | The heap buffer pass runs once a frame for each view heap a list binds |
+| `VICTORY_XMA_REFILL=1` | An ended XMA voice goes on when the title gives it input again |
+| `VICTORY_DSTORAGE_STAGING_MB=<n>` | DirectStorage staging of at least that much (256: large RPF chunks do not starve the other cores) |
+| `VICTORY_PLANES=0` | The second presented plane (the interface, Series S) is not composed over the first (on by default) |
+
 ### Other switches
 
 | Switch | What it does |
@@ -83,75 +218,7 @@ describe which lighting paths run and the remaining rendering issues.
 | `VICTORY_OUTPUT=1920x1080` | The title renders to that output size itself (Series X profile; about 16 ms less card time) |
 | `VICTORY_FRAME_INTERVAL_MS=16.667` | Lets the title go above 30 fps (menus and videos reach 60; the game's clock stays right) |
 | `VICTORY_AMBIENT_SETTLE` | How fast light settles after walking indoors (on by default, `250,3`; `0` turns it off) |
-| `VICTORY_TEXTURE_STORE=1` | Converted textures kept between runs (about 8 ms a frame for now: off) |
 | `VICTORY_KBM_GTA=1` | Optional GTA V PC-style keyboard and mouse mapping on the stand-in pad: `F2` or `` ` `` (`~`) toggles mouse-look and auto-hides the cursor while locked (`Esc`/`P`/focus loss unlocks and restores it), LMB/RMB = RT/LT, MMB/`C` = R3, `Shift` = A, `Space` = X, `R` = B, `F` = Y, `Tab` = LB, `Q` = RB, `Ctrl` = L3, `E` = D-pad Right, `V` = View. Tune with `VICTORY_MOUSE_SENS` (default `1.0`) and `VICTORY_MOUSE_INVERT_Y=1` (or pass via `scripts\play.ps1 -More @{VICTORY_KBM_GTA='1'}`) |
-
-What is known to be wrong:
-
-- Trees, signs and far objects flicker in the distance in some places.
-- Lighting is too bright or too dark after walking indoors, until the title has
-  run for a while; rooms with little direct light are too dark without `-RayTracing`.
-- Textures of what just came into view appear late while the title streams.
-- The first run of a new build stutters while the driver makes pipelines
-  (`victory warm` makes them ahead).
-- Recording a frame in the world makes the title's own watchdog end it.
-
-## How to run it
-
-You need Windows 10/11 x64, a CPU with AVX2, a Direct3D 12 GPU with shader
-model 6.6 and mesh shaders, Rust (the toolchain is pinned), the MSVC build
-tools, and your own dump of the title.
-
-```powershell
-git clone https://github.com/avatarmanz/VIctory-7900XTX
-cd VIctory-7900XTX
-copy victory.example.toml victory.toml      # then set your paths, outside this folder
-cargo build --locked --profile diag -p victory --features diagnostics
-scripts\play.ps1 -Exe <path of your copy's executable>
-```
-
-The launcher requests light device removal diagnostics (DRED) by default with
-`-Build diag`. DRED requires `--features diagnostics`. For a release binary
-built with that feature, request DRED with
-`-Build release -More @{VICTORY_D3D12_DRED='light'}`.
-
-`scripts\play.ps1 -Safe` leaves out the newest, faster ways; try it first when
-something is wrong. `-RayTracing` turns the title's ray-traced indirect light on.
-
-For PC FSR 4.1.2, set `[paths].fidelityfx_dir` in `victory.toml` or
-`VICTORY_FIDELITYFX_DIR` to the folder containing AMD's signed
-`amd_fidelityfx_upscaler_dx12.dll`. Use the DirectX 12 upscaler in
-`Kits/FidelityFX/signedbin`. [AMD FSR SDK 2.4.0](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/v2.4.0/Kits/FidelityFX/signedbin)
-
-`scripts\play.ps1 -Exe <path> -Fsr4K quality` selects 2560×1440 input for
-the retail 1.0.2.1 Series X 4K SDR profile. `balanced` selects 2258×1270
-and `performance` selects 1920×1080. All three output 3840×2160. With
-`victory run` directly, set `VICTORY_FSR_4K` to the preset name.
-AMD's SDK offers FSR 4.1.2 for some cards only. Where it does not, the
-newest FSR 3.1 it offers is used in its place and the log says so; its
-picture differs from FSR 4's. Where it offers neither, the run stops
-before the title starts and names the versions that were offered.
-The log reports the provider at context creation and the actual input and
-output sizes at the first successful temporal dispatch. The title profile
-and PC FidelityFX bridge were ported from [DexNom/VIctory](https://github.com/DexNom/VIctory/commit/ab34a8b21477c94da2a6cf07249138e8bc84602e).
-
-On a hybrid-graphics PC, the runtime and offline pipeline checks prefer a
-high-performance adapter with Shader Model 6.6. The runtime logs its adapter
-name, PCI vendor and device IDs, and dedicated VRAM. Set
-`VICTORY_D3D12_ADAPTER` to a zero-based DXGI index or part of the adapter's
-name to select it explicitly. With the launcher, pass
-`-More @{VICTORY_D3D12_ADAPTER='NVIDIA'}`.
-
-Before the first run, ahead of time (both can be stopped and go on later):
-
-```powershell
-target\diag\victory.exe shaders <the shader archives>   # every shader translated, minutes
-target\diag\victory.exe warm --used                     # pipelines earlier runs drew with, for a new driver or build
-```
-
-Commands, debugging switches and upstream's own description:
-[docs/README-fxceless.md](docs/README-fxceless.md). Every `VICTORY_...` switch is
-described in a comment where it is read.
 
 ## What is different here
 
@@ -168,12 +235,30 @@ In short; the reasons and the measurements are in [docs/findings.md](docs/findin
   (`VICTORY_CARD_STEPS`) instead of waiting for it.
 - **The title's writes are caught more cheaply**: one view opened at a fault,
   blocks that rest, places in the title's code that look before they write.
-- **Textures go up on a copy queue of their own** and a slot shows one only after
-  its upload ran, which also ended a device loss that came every 15 minutes or so.
+- **Textures are uploaded at submission**, after their bytes were brought up to
+  date, on the list's prelude; a slot shows a texture only after its upload ran,
+  which also ended a device loss that came every 15 minutes or so.
+- **NVIDIA's 32-lane waves**: console programs of 64-lane waves run as two
+  halves, with the fixes codec_d's tree made for them on an RTX 5090.
+- **Shaders for a GPU profile** (`victory shaders --gpu`): one rule decides
+  what the translator is told of the host, for runs and for profiles alike.
 - **Boats float**: textures that shaders write and the title's CPU reads go back
   to title memory (from fxceless and Geckomacabre, on by default here).
 - **Frame record and replay** with per-pass times and shader variants compared
   turn by turn ([docs/replay.md](docs/replay.md)).
+
+## What comes next
+
+[docs/unified-memory.md](docs/unified-memory.md) is the plan for the layer's
+memory: the title's memory used where it lies whenever that costs less than a
+copy, in steps that are each a switch and each measured before the next.
+`crates/victory-umem` is its core, in safe Rust only; at start the log says
+what kind of PC (one memory, a discrete card, a resizable BAR) it takes the
+adapter for, and nothing is placed by it yet.
+
+Every change since the merge waits for a run on Windows: a memory map with and
+without `VICTORY_ALLOCATOR_TRIM=300`, and the log of a `-Prepare` and of ten
+minutes in the world, on each GPU there is.
 
 ## Credits
 
@@ -186,9 +271,13 @@ commits taken from elsewhere name the commit and its author.
 - **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)**: the fork
   this one started from, and the people whose pull requests it carries.
 - **[DexNom/VIctory](https://github.com/DexNom/VIctory)**: ray tracing fixes,
-  cube gradients, sparse textures.
+  cube gradients, sparse textures, the FidelityFX bridge.
 - **[Belobug/VIctory-Belobug-AMD](https://github.com/Belobug/VIctory-Belobug-AMD)**:
-  the ambient light idea, pipeline workers, and work by romainhedouin.
+  the `a-publier` tree merged here, the renderer patches, the ambient light
+  idea, pipeline workers, and work by romainhedouin.
+- **codec_d** ([cool_fox](https://github.com/codec-d/cool_fox)): the NVIDIA
+  Wave32 fixes, the residency budgets, two-plane composition and the RTX
+  launcher.
 - **[FQY55kai/ZJOU-VICTORY](https://github.com/FQY55kai/ZJOU-VICTORY)**.
 - **[myokex/victory-amd](https://github.com/myokex/victory-amd)**: the guard over
   every view of a page (with Spexivus, joroyt and tightfall), and Joshua Odom's
