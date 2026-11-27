@@ -3044,21 +3044,27 @@ pub(crate) extern "system" fn create_at_address(
 static PLACED_TEXTURES: std::sync::Mutex<std::collections::BTreeMap<(u64, [u32; 14]), usize>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-/// The placed textures asked for with filler words set, as asked
-/// (address and description): for [`PLACED_TWINS`].
-#[cfg(windows)]
-static PLACED_RAW: std::sync::Mutex<std::collections::BTreeSet<(u64, [u32; 14])>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
+/// For [`PLACED_TWINS`] (diagnostics builds): the filler words (1 and 13)
+/// a placed texture was first asked for with, by its key (address and
+/// description without them). One entry a texture of [`PLACED_TEXTURES`]
+/// at most, and none for one asked without filler.
+///
+/// It was a set of every (address, description as asked) and grew in every
+/// build, for a count only the diagnostics build logs: the filler is what
+/// the title's stack held, so a view made again could add an entry each
+/// time, and each one cost a walk over the address's entries.
+#[cfg(all(windows, feature = "diagnostics"))]
+static PLACED_FILLER: std::sync::Mutex<std::collections::BTreeMap<(u64, [u32; 14]), ([u32; 2], bool)>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-/// Placed textures asked for a second time with other filler words in
-/// their description: each was a second resource and host copy before the
-/// filler was left out of the key ([`texture_at`]).
-#[cfg(windows)]
+/// Placed textures asked for again with filler words other than the first
+/// ones in their description: each would be a second resource and host
+/// copy with the filler in the key ([`texture_at`]). Counted once a texture.
+#[cfg(all(windows, feature = "diagnostics"))]
 static PLACED_TWINS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// See [`PLACED_TWINS`].
-#[cfg(windows)]
-#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
+#[cfg(all(windows, feature = "diagnostics"))]
 pub(crate) fn placed_filler_twins() -> u64 {
     PLACED_TWINS.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -3149,20 +3155,18 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
     let mut map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
     // How many resources the filler alone would have added (a count for
     // the log: `placed_filler_twins`).
+    #[cfg(feature = "diagnostics")]
     if raw != key {
-        let mut seen = PLACED_RAW.lock().unwrap_or_else(|e| e.into_inner());
-        if seen.insert((address, raw)) {
-            let others = seen.range((address, [0; 14])..=(address, [u32::MAX; 14])).filter(|(_, r)| {
-                let mut blank = *r;
-                blank[1] = 0;
-                blank[13] = 0;
-                blank == key
-            });
-            if others.count() > 1 {
-                PLACED_TWINS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
+        let filler = [raw[1], raw[13]];
+        let mut first = PLACED_FILLER.lock().unwrap_or_else(|e| e.into_inner());
+        let (was, twin) = first.entry((address, key)).or_insert((filler, false));
+        if *was != filler && !*twin {
+            *twin = true;
+            PLACED_TWINS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = raw;
     if let Some(&r) = map.get(&(address, *desc)) {
         return Some(r as This);
     }

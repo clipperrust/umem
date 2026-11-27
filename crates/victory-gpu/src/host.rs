@@ -1347,7 +1347,9 @@ fn give_batch_buffers(buffers: Vec<ID3D12Resource>) {
 
 /// A host command list and its allocator, always used together.
 pub(crate) struct HostList {
-    allocator: ID3D12CommandAllocator,
+    /// The allocator, and how many resets it has had
+    /// ([`allocator_trim`]).
+    allocator: Mutex<(ID3D12CommandAllocator, u32)>,
     /// With barriers held and joined (`rec`).
     pub(crate) list: rec::Rec,
     /// Work for submission time, in recorded order.
@@ -1408,6 +1410,32 @@ pub(crate) struct HostList {
 
 /// A list's prelude: an allocator and a closed list.
 type Prelude = (ID3D12CommandAllocator, ID3D12GraphicsCommandList);
+
+/// After how many resets a host list's allocator is made afresh
+/// (`VICTORY_ALLOCATOR_TRIM=<resets>`; off by default, `0` off too).
+///
+/// A D3D12 allocator keeps the memory of the largest recording it ever held
+/// through every reset and gives it back only when it is released. Each of
+/// the title's 630 or so lists has its own, and a list that once recorded a
+/// loading screen's or a busy street's work keeps that much for the rest of
+/// the session: the lists' allocators held 9 GB of 40-46 GB of private
+/// memory (`docs/findings.md`, `VICTORY_MEMORY_MAP=1`). Made afresh every
+/// `n` resets, each holds what its last `n` recordings needed. At 300 (ten
+/// seconds of a list recorded every frame) about two allocators are made a
+/// frame, some microseconds each; the driver grows a new one as it is
+/// recorded into. Not measured yet: compare the memory map's allocator line
+/// and the frame times with and without it.
+fn allocator_trim() -> Option<u32> {
+    static EVERY: OnceLock<Option<u32>> = OnceLock::new();
+    *EVERY.get_or_init(|| {
+        let every = std::env::var("VICTORY_ALLOCATOR_TRIM").ok()?.trim().parse::<u32>().ok().filter(|&n| n > 0)?;
+        tracing::info!(every, "host lists' allocators are made afresh every {every} resets (VICTORY_ALLOCATOR_TRIM)");
+        Some(every)
+    })
+}
+
+/// Host lists' allocators made afresh since the start ([`allocator_trim`]).
+pub(crate) static ALLOCATORS_TRIMMED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Whether a host list's prelude is made when the list first needs one. A
 /// prelude runs the texture transitions and twin copies a list needs before
@@ -4324,7 +4352,7 @@ impl Host {
                 );
             }
             Ok(HostList {
-                allocator,
+                allocator: Mutex::new((allocator, 0)),
                 list: rec::Rec::new(list),
                 deferred: Mutex::default(),
                 scratch: Mutex::default(),
@@ -6652,12 +6680,39 @@ impl HostList {
                 give_batch_buffers(buffers);
             }
         }
+        let mut allocator = self.allocator.lock().unwrap_or_else(|e| e.into_inner());
+        allocator.1 += 1;
+        // An allocator keeps the memory of the largest recording it ever
+        // held, through every reset: one made afresh every so often holds
+        // that of its last ones only ([`allocator_trim`]). Nothing runs from
+        // the old one any more: every submission of the list has finished.
+        if let Some(every) = allocator_trim()
+            && allocator.1 >= every
+            && let Some(host) = host()
+        {
+            // SAFETY: plain object creation.
+            match unsafe { host.device.CreateCommandAllocator::<ID3D12CommandAllocator>(D3D12_COMMAND_LIST_TYPE_DIRECT) } {
+                Ok(fresh) => {
+                    *allocator = (fresh, 0);
+                    ALLOCATORS_TRIMMED.fetch_add(1, Ordering::Relaxed);
+                }
+                // (The old one goes on; asked again at the next reset.)
+                Err(e) => {
+                    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                    if !SAID.swap(true, Ordering::Relaxed) {
+                        tracing::warn!(error = %e, "a host list's allocator was not made afresh");
+                    }
+                }
+            }
+        }
         // SAFETY: the list is not executing.
         let reset = unsafe {
-            self.allocator
+            allocator
+                .0
                 .Reset()
-                .and_then(|()| self.list.Reset(&self.allocator, None))
+                .and_then(|()| self.list.Reset(&allocator.0, None))
         };
+        drop(allocator);
         if let Err(e) = reset {
             fail(format_args!("a host command list did not reset ({e})"));
         }
