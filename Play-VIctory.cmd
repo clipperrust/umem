@@ -35,6 +35,13 @@ if not defined VICTORY_JOIN_PARTS set "VICTORY_JOIN_PARTS=8"
 if not defined VICTORY_UPLOAD_AHEAD set "VICTORY_UPLOAD_AHEAD=1"
 if not defined VICTORY_LEVELS_ON_DEMAND set "VICTORY_LEVELS_ON_DEMAND=1"
 if not defined VICTORY_CARD_BUFFERS_MIN_KB set "VICTORY_CARD_BUFFERS_MIN_KB=64"
+rem What this build had on by default before the merge with Belobug's
+rem a-publier, where these are switches that are off by default.
+if not defined VICTORY_RESIDENCY set "VICTORY_RESIDENCY=1"
+if not defined VICTORY_FALLBACK_HEAPS set "VICTORY_FALLBACK_HEAPS=1"
+if not defined VICTORY_SWEEP_PER_HEAP set "VICTORY_SWEEP_PER_HEAP=1"
+if not defined VICTORY_XMA_REFILL set "VICTORY_XMA_REFILL=1"
+if not defined VICTORY_DSTORAGE_STAGING_MB set "VICTORY_DSTORAGE_STAGING_MB=256"
 if not defined VICTORY_LOG if not defined RUST_LOG set "VICTORY_LOG=warn"
 "%runner%" run "%VICTORY_GAME_DIR%\game_scarlett_master.exe" --console series-s --execute
 exit /b %errorlevel%
