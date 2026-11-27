@@ -52,6 +52,23 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
     }
 }
 
+/// Translates, and caches, every shader from now on as for a host of GPU
+/// profile `name` (`nvidia`, `amd`; `victory shaders --gpu`), whatever card
+/// this PC has: the profile's name and what the translator is told, or
+/// why not.
+pub fn pin_gpu_profile(name: &str) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let profile: victory_gpu::shader_cache::Profile = name.parse()?;
+        Ok(format!("{}: {}", profile.name(), victory_gpu::shader_cache::pin(profile)))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        Err("no shader cache on this host".into())
+    }
+}
+
 /// Of the cached translations met since the start: those an earlier build
 /// of the translator made, those translated again, and those that came out
 /// different (`victory_gpu::shader_cache`).

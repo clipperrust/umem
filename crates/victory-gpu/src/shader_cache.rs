@@ -31,6 +31,8 @@ use victory_shader::emit::{HostShader, StaticSampler, UserData};
 use victory_shader::resource::RootIndexedView;
 use victory_shader::{HwStage, RootType};
 
+pub use victory_shader::emit::gpu::Profile;
+
 static CACHE: OnceLock<Cache> = OnceLock::new();
 static HITS: AtomicU64 = AtomicU64::new(0);
 static MISSES: AtomicU64 = AtomicU64::new(0);
@@ -55,6 +57,40 @@ fn keyed_by_source() -> bool {
 fn refresh_in_runs() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_SHADER_FRESH").is_some_and(|v| v == "1"))
+}
+
+/// Whether the translator was told of a GPU profile's host ([`pin`])
+/// instead of this PC's device.
+static PINNED: AtomicBool = AtomicBool::new(false);
+
+/// From now on shaders are translated, and cached, as for a host of GPU
+/// profile `profile` (`victory shaders --gpu`), whatever device this PC
+/// has: no device is opened for them, and one opened later does not
+/// change what the translator was told. Call before the first shader.
+/// `twins`: raw twins of buffer views, as `VICTORY_RAW_VIEWS` (on unless
+/// `0`) gives a run.
+pub fn pin(profile: victory_shader::emit::gpu::Profile) -> victory_shader::emit::gpu::Translation {
+    let twins = std::env::var_os("VICTORY_RAW_VIEWS").is_none_or(|v| v != "0");
+    let t = profile.translation(twins);
+    victory_shader::emit::gpu::apply(t);
+    PINNED.store(true, Ordering::Relaxed);
+    t
+}
+
+/// Whether [`pin`] was called.
+pub(crate) fn pinned() -> bool {
+    PINNED.load(Ordering::Relaxed)
+}
+
+/// Says once what this run's shaders are translated for, and which GPU
+/// profile that is: a cache `victory shaders --gpu <profile>` filled serves
+/// a run whose line names that profile (with the same `VICTORY_*` switches).
+pub(crate) fn say_translation(t: victory_shader::emit::gpu::Translation) {
+    let profile = victory_shader::emit::gpu::Profile::of(t).map_or("none", |p| p.name());
+    tracing::info!(
+        profile,
+        "shaders are translated for {t}; the GPU profile with the same translations: {profile} (`victory shaders --gpu {profile}` fills the cache for it)"
+    );
 }
 
 /// Keeps translated shaders in `dir` from now on.
@@ -159,7 +195,10 @@ pub(crate) fn translation() -> [u8; 32] {
 /// not translate. The host is opened first, as a run does: what the card
 /// can do decides the form of some programs.
 pub fn precompile(container: &[u8]) -> Result<bool, String> {
-    let _ = crate::host::host();
+    // (Not for a GPU profile's translations, [`pin`]: no device is needed.)
+    if !pinned() {
+        let _ = crate::host::host();
+    }
     let misses = MISSES.load(Ordering::Relaxed);
     let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
     match CACHE.get() {

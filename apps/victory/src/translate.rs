@@ -414,8 +414,14 @@ pub fn run(
 }
 
 /// Every shader found into the cache runs translate from.
-pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>, list: Option<PathBuf>) -> Result<()> {
+pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>, list: Option<PathBuf>, gpu: &str) -> Result<()> {
     let cfg = victory_core::Config::load()?;
+    // Before the first shader: `auto` translates as this PC's device does
+    // once it is opened; a profile as such a card would, with no device.
+    if !gpu.trim().eq_ignore_ascii_case("auto") {
+        let translation = victory_hle::modules::d3d12x::pin_gpu_profile(gpu).map_err(anyhow::Error::msg)?;
+        println!("translating for GPU profile {translation}");
+    }
     victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
     let paths = crate::default_paths(paths)?;
     let threads = worker_threads(jobs);

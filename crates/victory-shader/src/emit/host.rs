@@ -229,9 +229,11 @@ impl Host {
             )
         }
         .ok()?;
-        let rdna = waves.WaveLaneCountMin == 32
-            && waves.WaveLaneCountMax == 64
-            && adapter_desc(&self.device).is_ok_and(|desc| desc.VendorId == 0x1002);
+        let rdna = super::gpu::rdna(super::gpu::Caps {
+            wave_min: waves.WaveLaneCountMin,
+            wave_max: waves.WaveLaneCountMax,
+            amd: adapter_desc(&self.device).is_ok_and(|desc| desc.VendorId == 0x1002),
+        });
         Some((waves.WaveLaneCountMax, rdna))
     }
 

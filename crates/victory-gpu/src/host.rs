@@ -369,6 +369,17 @@ static RESIDENT: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic:
 /// Whether a list always has a view heap and a sampler heap bound, ours of
 /// one slot for one the title did not set (`VICTORY_FALLBACK_HEAPS=1`, from
 /// codec-d/cool_fox 641835a4; off by default).
+/// What the device said of its waves and vendor when it was made
+/// ([`translation_caps`]).
+static TRANSLATION_CAPS: OnceLock<victory_shader::emit::gpu::Caps> = OnceLock::new();
+
+/// The device's waves and vendor, for the translator
+/// (`victory_shader::emit::gpu::decide`); waves of 0 before a device is made
+/// or where it did not say.
+pub(crate) fn translation_caps() -> victory_shader::emit::gpu::Caps {
+    TRANSLATION_CAPS.get().copied().unwrap_or(victory_shader::emit::gpu::Caps { wave_min: 0, wave_max: 0, amd: false })
+}
+
 pub(crate) fn fallback_heaps() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_FALLBACK_HEAPS").is_some_and(|v| v == "1"))
@@ -1049,10 +1060,18 @@ fn create() -> windows::core::Result<Host> {
             .is_ok()
         {
             tracing::info!(min = o1.WaveLaneCountMin, max = o1.WaveLaneCountMax, "host wave lanes");
-            victory_shader::emit::set_host_max_wave(o1.WaveLaneCountMax);
-            // (RDNA has waves of 32 and 64, the vendor's older cards of 64 alone.)
-            let amd = crate::indirect::amd(&device);
-            victory_shader::emit::set_host_rdna(amd && o1.WaveLaneCountMin == 32 && o1.WaveLaneCountMax == 64);
+            let caps = victory_shader::emit::gpu::Caps {
+                wave_min: o1.WaveLaneCountMin,
+                wave_max: o1.WaveLaneCountMax,
+                amd: crate::indirect::amd(&device),
+            };
+            let _ = TRANSLATION_CAPS.set(caps);
+            // Translations made for a GPU profile (`victory shaders --gpu`)
+            // keep the profile's; else as this device.
+            if !crate::shader_cache::pinned() {
+                victory_shader::emit::set_host_max_wave(caps.wave_max);
+                victory_shader::emit::set_host_rdna(victory_shader::emit::gpu::rdna(caps));
+            }
         }
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())

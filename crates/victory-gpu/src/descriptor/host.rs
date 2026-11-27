@@ -1582,19 +1582,9 @@ pub(crate) fn near_heaps(va: u64) -> String {
     text
 }
 
-/// The host's limit for shader-visible view heaps on resource binding
-/// tiers 1 and 2; tier 3 hardware may take more.
-const PORTABLE_VIEWS: u32 = 1_000_000;
-
-/// The size of every host view heap on a host that takes more than
-/// [`PORTABLE_VIEWS`] (AMD): the title's heap (a little over 1,000,000
-/// views in the retail game) plus [`DYNAMIC`] fits with room to spare, and
-/// the last slot is the null slot every view index at or past it reads.
-const UNCAPPED_VIEWS: u32 = 1 << 21;
-
-/// Where the raw twins of the title's slots start in a heap that has them
-/// ([`raw_twins`]): past every slot a title's heap and the dynamic ones take.
-const RAW_TWINS: u32 = 1 << 21;
+// The host's view heap sizes: one rule for runs and for the translations
+// made ahead for a GPU profile (`victory_shader::emit::gpu`).
+use victory_shader::emit::gpu::PORTABLE_VIEWS;
 
 /// Whether view heaps keep a raw twin of every buffer view of the title's
 /// slots, which shaders read that pick buffers by an index they compute
@@ -1622,6 +1612,11 @@ fn raw_twins() -> bool {
 pub(crate) fn probe_view_limit() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        // Translations made for a GPU profile (`victory shaders --gpu`)
+        // keep the profile's heaps: no device is asked.
+        if crate::shader_cache::pinned() {
+            return;
+        }
         let Some(host) = host() else { return };
         let fits = |count: u32| {
             // SAFETY: plain heap creation; the heap is released at once.
@@ -1636,24 +1631,19 @@ pub(crate) fn probe_view_limit() {
             };
             made.is_ok()
         };
-        let twins = raw_twins() && fits(2 * RAW_TWINS);
-        if twins {
-            victory_shader::emit::set_raw_views(RAW_TWINS);
-        }
-        // (The twins lie past the null slot.)
-        let views = if twins {
-            RAW_TWINS
-        } else if fits(UNCAPPED_VIEWS) {
-            UNCAPPED_VIEWS
-        } else {
-            PORTABLE_VIEWS
-        };
+        let caps = crate::host::translation_caps();
+        let t = victory_shader::emit::gpu::decide(caps, fits, raw_twins());
+        let (views, twins) = (t.view_limit + 1, t.raw_views != 0);
         tracing::info!(
             views,
             raw_twins = twins,
             "host view heaps hold {views} views; view indices are clamped to the null slot at the end from the first shader on"
         );
-        victory_shader::emit::set_view_heap_limit(views - 1);
+        if twins {
+            victory_shader::emit::set_raw_views(t.raw_views);
+        }
+        victory_shader::emit::set_view_heap_limit(t.view_limit);
+        crate::shader_cache::say_translation(t);
     });
 }
 

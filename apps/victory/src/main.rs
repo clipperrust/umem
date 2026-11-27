@@ -117,6 +117,14 @@ enum Command {
         /// one line each: hash, where it was found, why.
         #[arg(long)]
         list: Option<PathBuf>,
+        /// The GPU to translate for: `auto` (this PC's, the default),
+        /// `nvidia` (Turing and later) or `amd` (RDNA 1 to 4). Any PC can
+        /// fill the cache for either; run once per GPU a cache is for. A
+        /// run's log says which profile its translations match. Use the
+        /// same `VICTORY_*` switches as the runs (`scripts\play.ps1
+        /// -Prepare` does): some of them are part of the translation.
+        #[arg(long, default_value = "auto")]
+        gpu: String,
     },
     /// Make the host pipelines of every pipeline the title ever created
     /// (runs with `VICTORY_PIPELINE_BOOK=1` write them down), so that the
@@ -239,7 +247,7 @@ fn main() -> Result<()> {
             }
             translate::run(paths, validate, pipelines, list, jobs, wave)
         }
-        Command::Shaders { paths, jobs, list } => translate::precompile(paths, jobs, list),
+        Command::Shaders { paths, jobs, list, gpu } => translate::precompile(paths, jobs, list, &gpu),
         #[cfg(windows)]
         Command::Warm { jobs, limit, again, used, these } => warm::run(jobs, limit, again, used, these),
         Command::Run {

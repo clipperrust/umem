@@ -6,9 +6,17 @@
 # -Build        target\diag (the default, the build all measurements are of) or target\release
 #               Light DRED is requested by default for diag and requires --features diagnostics.
 # -More         other settings: -More @{VICTORY_PANEL='1'}
+# -Prepare      instead of playing, translate every shader of your copy into the cache (victory shaders),
+#               then make the pipelines earlier runs drew with (victory warm --used), with the same
+#               settings as a run with the same switches, so that the run finds all of them made.
+#               Both can be stopped and go on later. Give the other switches you play with too.
+# -Gpu          with -Prepare: the GPU to translate for (auto: this PC's; nvidia; amd). For another
+#               PC's GPU only the translations are made: its driver makes its pipelines on that PC.
 # Run it from a normal window, not as administrator: the driver then keeps its shader cache elsewhere.
 param(
-    [Parameter(Mandatory)][string]$Exe,
+    [string]$Exe,
+    [switch]$Prepare,
+    [ValidateSet('auto', 'nvidia', 'amd')][string]$Gpu = 'auto',
     [switch]$Safe,
     [switch]$RayTracing,
     [ValidateSet('quality', 'balanced', 'performance')][string]$Fsr4K,
@@ -33,7 +41,8 @@ foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 
 $victory = Join-Path $PSScriptRoot "..\target\$Build\victory.exe"
 if (-not (Test-Path $victory)) { Write-Host "No $victory. Build it first (README.md)."; exit 1 }
-if (-not (Test-Path $Exe)) { Write-Host "No $Exe."; exit 1 }
+if (-not $Prepare -and -not $Exe) { Write-Host "Give -Exe <path of your copy's executable>, or -Prepare."; exit 1 }
+if ($Exe -and -not (Test-Path $Exe)) { Write-Host "No $Exe."; exit 1 }
 # (Other settings left over in this window go; where your files are stays.)
 $paths = 'VICTORY_CONFIG', 'VICTORY_GAME_DIR', 'VICTORY_CACHE_DIR', 'VICTORY_DATA_DIR', 'VICTORY_FIDELITYFX_DIR'
 $inherited = @(Get-ChildItem Env:VICTORY_* | Where-Object { $_.Name -notin $paths })
@@ -45,6 +54,22 @@ $discarded = $inherited | Where-Object {
 if ($discarded) {
     Write-Host "Discarded inherited values for $($discarded.Name -join ', '). Use -More to pass them explicitly."
 }
-$Exe = (Resolve-Path $Exe).Path
 Push-Location (Join-Path $PSScriptRoot '..')   # victory.toml is looked for here
-try { & $victory run $Exe --execute } finally { Pop-Location }
+try {
+    if ($Prepare) {
+        # The shader archives of the configured game folder (victory.toml), or the folder of -Exe.
+        $where = @()
+        if ($Exe) { $where = @(Split-Path (Resolve-Path $Exe).Path) }
+        & $victory shaders --gpu $Gpu @where
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if ($Gpu -eq 'auto') {
+            & $victory warm --used
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        } else {
+            Write-Host "Translations for $Gpu made; pipelines are made on a PC with that GPU (-Prepare there, or its first run)."
+        }
+    } else {
+        $Exe = (Resolve-Path $Exe).Path
+        & $victory run $Exe --execute
+    }
+} finally { Pop-Location }
