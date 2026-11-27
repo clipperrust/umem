@@ -683,6 +683,7 @@ dependencies = [
  "victory-formats",
  "victory-pipeline",
  "victory-shader",
+ "victory-umem",
  "windows",
  "windows-sys",
  "zlib-rs",
@@ -747,6 +748,10 @@ dependencies = [
  "windows-sys",
  "zlib-rs",
 ]
+
+[[package]]
+name = "victory-umem"
+version = "0.1.0"
 
 [[package]]
 name = "walkdir"

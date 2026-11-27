@@ -1,0 +1,13 @@
+[package]
+name = "victory-umem"
+description = "A model of the console's one memory on a PC: pages written, budgets, regions and where each lives. Safe Rust only, no platform code."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

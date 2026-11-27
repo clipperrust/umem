@@ -958,7 +958,10 @@ pub(crate) fn made_host() -> Option<&'static Host> {
 /// behaves as before: nothing executes).
 pub(crate) fn host() -> Option<&'static Host> {
     HOST.get_or_init(|| match create() {
-        Ok(host) => Some(host),
+        Ok(host) => {
+            host.say_memory_architecture();
+            Some(host)
+        }
         Err(e) => {
             tracing::warn!(error = %e, "no host D3D12 device; command lists will not run");
             None
@@ -10260,6 +10263,37 @@ impl Host {
                 None
             }
         }
+    }
+
+    /// Says once what the unified-memory planner (`victory_umem::place`,
+    /// `docs/unified-memory.md`) takes this adapter for: one memory (UMA,
+    /// an integrated GPU) or a discrete card, with or without card memory
+    /// the CPU maps. Only a log line: nothing is placed by it yet. The BAR's
+    /// share for regions is a nominal 256 MiB (the size of a BAR that was
+    /// never resized) until runs say what to give it.
+    fn say_memory_architecture(&self) {
+        use victory_umem::place::Adapter;
+        let mut a = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
+        // SAFETY: writes `a` of the given size (node 0).
+        let ok = unsafe {
+            self.device
+                .CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, (&raw mut a).cast(), size_of_val(&a) as u32)
+                .is_ok()
+        };
+        let (uma, coherent) = (ok && a.UMA.as_bool(), ok && a.CacheCoherentUMA.as_bool());
+        let bar = self.mapped_card_memory();
+        let adapter = if uma {
+            Adapter::unified(coherent)
+        } else {
+            Adapter { bar_bytes: if bar { 256 << 20 } else { 0 }, ..Adapter::discrete() }
+        };
+        tracing::info!(
+            uma,
+            coherent,
+            resizable_bar = bar,
+            "memory architecture: {} (victory_umem's plan; not applied yet)",
+            adapter.describe()
+        );
     }
 
     /// Whether buffers can lie in the card's memory and be mapped by the CPU
