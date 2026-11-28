@@ -8,6 +8,7 @@
 //! * [`reserve`]: memory held back to give up when Windows refuses some.
 
 pub mod census;
+pub mod chunk_store;
 pub mod config;
 pub mod logging;
 pub mod policy;

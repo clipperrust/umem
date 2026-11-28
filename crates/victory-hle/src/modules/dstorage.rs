@@ -150,7 +150,10 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     // SAFETY: a handle we just opened and nobody else owns.
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
     let files = Files::new(file, Io::chosen());
-    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { files });
+    let file = Instance::create(
+        Object::new("dstorage file", &FILE_VTABLE),
+        File { files, path: kept.clone(), store: OnceLock::new() },
+    );
     if stream_log::on() {
         stream_log::line(format_args!("F\t{:x}\t{kept}", file as usize));
     }
@@ -277,6 +280,11 @@ static FACTORY_VTABLE: Methods<16> = Methods([
 
 struct File {
     files: Files,
+    /// The path the title opened it by, for the BCPack cache.
+    path: String,
+    /// Its unpacked BCPack chunks ([`use_bcpack_cache`]), opened on its
+    /// first BCPack request.
+    store: OnceLock<Option<victory_core::chunk_store::Store>>,
 }
 
 /// How files are read (`VICTORY_DSTORAGE_IO`).
@@ -824,6 +832,8 @@ impl Lanes {
                 staging_waits = std::mem::take(&mut self.refused),
                 bcpack_mb = self.bcpack.0 / 1_000_000,
                 bcpack_workers = format_args!("{:.2}", self.bcpack.1.as_secs_f64() / elapsed.as_secs_f64()),
+                store_hits = STORE_HITS.swap(0, Ordering::Relaxed),
+                store_misses = STORE_MISSES.swap(0, Ordering::Relaxed),
                 waiting,
                 "dstorage: last {:.1} s",
                 elapsed.as_secs_f64()
@@ -1406,6 +1416,21 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
             .map_err(|hr| fail(hr, "copying"));
     }
     let tables = if bc != 0 { Some(bcpack_tables()?) } else { None };
+    // A BCPack chunk unpacked before (`VICTORY_BCPACK_CACHE`).
+    let store = if bc != 0 { bcpack_cache(request) } else { None };
+    let key = victory_core::chunk_store::Key { offset: request.offset, bc, len: request.destination_size };
+    if let Some(store) = store {
+        let mut kept = vec![0; size];
+        if store.get(key, &mut kept) {
+            STORE_HITS.fetch_add(1, Ordering::Relaxed);
+            return into_destination(request, size, |out| {
+                out.copy_from_slice(&kept);
+                Ok(size)
+            })
+            .map_err(|hr| fail(hr, "copying from the BCPack cache"));
+        }
+        STORE_MISSES.fetch_add(1, Ordering::Relaxed);
+    }
     let source = read_source(request).map_err(|hr| fail(hr, "reading the source"))?;
     // The console's order: zlib first, then BCPack.
     let source = if bc != 0 && options & ZLIB != 0 {
@@ -1417,9 +1442,15 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
         source
     };
     into_destination(request, size, |out| match tables {
-        Some(tables) => bcpack::decode(bc, &source, out, tables)
-            .map(|()| out.len())
-            .map_err(|e| fail(INVALID_DATA, &e.to_string())),
+        Some(tables) => {
+            bcpack::decode(bc, &source, out, tables).map_err(|e| fail(INVALID_DATA, &e.to_string()))?;
+            if let Some(store) = store
+                && let Err(error) = store.put(key, out)
+            {
+                tracing::debug!(%error, "dstorage: a chunk was not added to the BCPack cache");
+            }
+            Ok(out.len())
+        }
         None => inflate(&source, out).map_err(|hr| fail(hr, "zlib")),
     })?;
     tracing::trace!(
@@ -1516,6 +1547,52 @@ fn load_bcpack_tables() -> Result<Tables, String> {
     let dir = BCPACK_DIR.get().ok_or("no folder set for the test tables")?;
     let bytes = std::fs::read(dir.join("tables.bin")).map_err(|e| e.to_string())?;
     Tables::parse(&bytes).map_err(|e| e.to_string())
+}
+
+/// Where unpacked BCPack chunks are kept (`VICTORY_BCPACK_CACHE=1`: in
+/// the cache folder's `bcpack`; off without it). With it a chunk
+/// another run (or `victory textures`) unpacked is read from there, and
+/// one unpacked now is added. See `victory_core::chunk_store`.
+pub fn use_bcpack_cache(dir: std::path::PathBuf) {
+    tracing::info!(dir = %dir.display(), "dstorage: BCPack chunks are kept in the BCPack cache");
+    let _ = TEXTURE_STORE.set(dir);
+}
+
+static TEXTURE_STORE: OnceLock<std::path::PathBuf> = OnceLock::new();
+/// BCPack requests the BCPack cache had, and did not.
+static STORE_HITS: AtomicU64 = AtomicU64::new(0);
+static STORE_MISSES: AtomicU64 = AtomicU64::new(0);
+
+/// The BCPack cache of a request's file, if there is one.
+fn bcpack_cache(request: &Request) -> Option<&victory_core::chunk_store::Store> {
+    let dir = TEXTURE_STORE.get()?;
+    if request.options & MEMORY_SOURCE != 0 {
+        return None;
+    }
+    // SAFETY: a file object we created; the title keeps it open until its
+    // requests are done (as `read_into` relies on), so for this request.
+    let file: &File = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
+    file.store
+        .get_or_init(|| {
+            let meta = file.files.first.metadata().ok()?;
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            let path = std::path::Path::new(&file.path);
+            match victory_core::chunk_store::Store::open(dir, path, meta.len(), modified) {
+                Ok(store) => {
+                    tracing::info!(path = file.path, chunks = store.len(), "dstorage: BCPack cache opened");
+                    Some(store)
+                }
+                Err(error) => {
+                    tracing::warn!(path = file.path, %error, "dstorage: no BCPack cache for this file");
+                    None
+                }
+            }
+        })
+        .as_ref()
 }
 
 /// A compressed request's source: borrowed from memory, or read from the

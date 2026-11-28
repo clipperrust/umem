@@ -68,6 +68,12 @@ pub fn run(
 
     let images = cfg.cache_subdir("images")?;
     victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
+    // `VICTORY_BCPACK_CACHE=1`: BCPack chunks from the BCPack cache
+    // (`victory textures` fills it; runs add what they unpack). Off without it.
+    #[cfg(windows)]
+    if std::env::var_os("VICTORY_BCPACK_CACHE").is_some_and(|v| v == "1") {
+        victory_hle::modules::dstorage::use_bcpack_cache(cfg.cache_subdir("bcpack")?);
+    }
     let image = if let Some(preset) = fsr {
         anyhow::ensure!(matches!(console, Console::SeriesX), "FSR 4K requires Series X mode");
         fsr_4k::prepare_fsr_4k(&mut prepared, preset)?;

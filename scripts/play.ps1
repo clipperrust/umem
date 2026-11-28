@@ -20,6 +20,10 @@
 # -AllocHook    the allocator hook (VICTORY_ALLOC_HOOK=1): every block the title's heaps hand out and
 #               take back is counted, a line every 10 s. It places code of ours in the title's
 #               allocator calls (observation only, byte-checked for build 1.0.2.1); new, not run yet.
+# -Textures     the BCPack cache (VICTORY_BCPACK_CACHE=1): BCPack texture chunks, which the console's
+#               hardware unpacks and we unpack on the CPU while streaming, are read already unpacked from
+#               the cache folder; chunks unpacked in a run are added. With -Prepare, first unpacks all of
+#               them (victory textures: about 10 GB on disk, a few minutes, once per copy). New, not run yet.
 # -More         other settings: -More @{VICTORY_PANEL='1'}
 # -LogTo        a folder: the run's output goes to output.txt there and its log to log.txt, written by
 #               victory.exe itself (the launcher's test run uses it).
@@ -39,6 +43,7 @@ param(
     [switch]$Memory,
     [switch]$Census,
     [switch]$AllocHook,
+    [switch]$Textures,
     [ValidateSet('quality', 'balanced', 'performance')][string]$Fsr4K,
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
     [hashtable]$More = @{},
@@ -67,6 +72,7 @@ if ($Memory) {
 }
 if ($Census) { $settings.VICTORY_CALLERS = '256'; $settings.VICTORY_ALLOCATORS = '1' }
 if ($AllocHook) { $settings.VICTORY_ALLOC_HOOK = '1' }
+if ($Textures) { $settings.VICTORY_BCPACK_CACHE = '1' }
 if ($Fsr4K) { $settings.VICTORY_FSR_4K = $Fsr4K.ToLowerInvariant() }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 
@@ -91,6 +97,10 @@ try {
         # The shader archives of the configured game folder (victory.toml), or the folder of -Exe.
         $where = @()
         if ($Exe) { $where = @(Split-Path (Resolve-Path $Exe).Path) }
+        if ($Textures) {
+            & $victory textures @where
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
         & $victory shaders --gpu $Gpu @where
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         if ($Gpu -eq 'auto') {

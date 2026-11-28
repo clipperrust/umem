@@ -256,27 +256,15 @@ impl Tables {
 /// the block count. The stream carries no size: bytes after the last one the
 /// lanes need are ignored, a stream that runs out is an error.
 pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(), Error> {
-    let block = match bc {
-        1 | 4 => 8,
-        3 | 5 | 6 | 7 => 16,
-        _ => return Err(Error("unsupported BC format")),
-    };
+    let (block, widths, per) = layout(bc)?;
     if dst.is_empty() || !dst.len().is_multiple_of(block) {
         return Err(Error("destination is not a whole number of blocks"));
     }
     let blocks = dst.len() / block;
-    let (widths, per): (&[u8], usize) = match bc {
-        1 => (&[7, 7, 4, 5, 4, 4, 5, 4, 7, 7, 7, 7], 1),
-        3 => (&[3, 3, 7, 5, 5, 5, 5, 4, 5, 4, 7, 7], 2),
-        4 => (&[7, 7, 7, 7, 5, 5, 5, 5, 5, 5, 5, 5], 1),
-        5 => (&[3, 3, 7, 7, 5, 5, 5, 5, 5, 5, 5, 5], 2),
-        6 => (&[3, 3, 7, 7, 7, 4, 4, 4, 5, 5, 5, 7, 7, 7, 7, 4], 2),
-        _ => (&[3, 3, 7, 7, 7, 7, 7, 6, 6, 4, 5, 7, 7, 7, 7, 4], 2),
-    };
     let stride = widths.len() * per;
     let mut records = vec![0u8; blocks * stride];
     let mut next = src.iter().copied();
-    lanes(tables, widths, per, blocks, |_| next.next(), &mut records)?;
+    lanes(tables, widths, per, blocks, |_| next.next(), &mut records, false)?;
     let records = records.chunks_exact(stride);
     let out = dst.chunks_exact_mut(block);
     let t = tables;
@@ -287,6 +275,57 @@ pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(),
         5 => plain(records, out, &t.bc5, &BC5, |s| bc5_residual(t, s), bc5_pack),
         6 => bc6(records, out, &t.bc6),
         _ => bc7(records, out, t),
+    }
+}
+
+/// Bytes a block takes, and the lanes' symbol widths and symbols per lane
+/// a block, of BC number `bc`.
+fn layout(bc: u8) -> Result<(usize, &'static [u8], usize), Error> {
+    Ok(match bc {
+        1 => (8, &[7, 7, 4, 5, 4, 4, 5, 4, 7, 7, 7, 7], 1),
+        3 => (16, &[3, 3, 7, 5, 5, 5, 5, 4, 5, 4, 7, 7], 2),
+        4 => (8, &[7, 7, 7, 7, 5, 5, 5, 5, 5, 5, 5, 5], 1),
+        5 => (16, &[3, 3, 7, 7, 5, 5, 5, 5, 5, 5, 5, 5], 2),
+        6 => (16, &[3, 3, 7, 7, 7, 4, 4, 4, 5, 5, 5, 7, 7, 7, 7, 4], 2),
+        7 => (16, &[3, 3, 7, 7, 7, 7, 7, 6, 6, 4, 5, 7, 7, 7, 7, 4], 2),
+        _ => return Err(Error("unsupported BC format")),
+    })
+}
+
+/// Bytes `src` (BC number `bc`) unpacks to: every block its lanes deliver
+/// before the input runs out. A stream says nothing of its size, the
+/// request does; this is for unpacking ahead of the title (a texture
+/// file's chunks), where a stream whose lanes all stop together after its
+/// last block gives its exact size. Costs about one [`decode`].
+pub fn unpacked_size(bc: u8, src: &[u8], tables: &Tables) -> Result<usize, Error> {
+    let (block, widths, per) = layout(bc)?;
+    let stride = widths.len() * per;
+    // Blocks can take less than a byte each (references): grow until the
+    // lanes stop by themselves.
+    let mut limit = src.len().max(64);
+    loop {
+        let mut records = vec![0u8; limit * stride];
+        let mut next = src.iter().copied();
+        let n = lanes(
+            tables,
+            widths,
+            per,
+            limit,
+            |_| next.next(),
+            &mut records,
+            true,
+        )?;
+        if n < limit {
+            return if n == 0 {
+                Err(Error("no whole block"))
+            } else {
+                Ok(n * block)
+            };
+        }
+        if limit >= 1 << 24 {
+            return Err(Error("more than 16 Mi blocks"));
+        }
+        limit *= 4;
     }
 }
 
@@ -413,7 +452,8 @@ fn lanes(
     blocks: usize,
     mut fetch: impl FnMut(usize) -> Option<u8>,
     records: &mut [u8],
-) -> Result<(), Error> {
+    to_end: bool,
+) -> Result<usize, Error> {
     let mut lanes = [Lane::default(); 16];
     let lanes = &mut lanes[..widths.len()];
     for (lane, &width) in lanes.iter_mut().zip(widths) {
@@ -463,10 +503,14 @@ fn lanes(
         // Nothing read and nothing delivered for a few rounds: no lane can go on.
         idle = if taken > 0 || moved { 0 } else { idle + 1 };
         if idle > 3 {
+            // Counting ([`unpacked_size`]): the blocks every lane delivered.
+            if to_end {
+                return Ok(pos / per);
+            }
             return Err(Error("the stream ends early or is corrupt"));
         }
     }
-    Ok(())
+    Ok(blocks)
 }
 
 // Blocks.
@@ -1252,7 +1296,7 @@ mod tests {
             out.push(b);
             Some(b)
         };
-        lanes(t, widths, per, records.len(), fetch, &mut check).unwrap();
+        lanes(t, widths, per, records.len(), fetch, &mut check, false).unwrap();
         assert_eq!(check, records.concat());
         out
     }
@@ -1301,7 +1345,7 @@ mod tests {
         let src = stream(&t, &BC4_LANES, 1, &records);
         let mut got = vec![0u8; records.len() * 12];
         let mut next = src.iter().copied();
-        lanes(&t, &BC4_LANES, 1, records.len(), |_| next.next(), &mut got).unwrap();
+        lanes(&t, &BC4_LANES, 1, records.len(), |_| next.next(), &mut got, false).unwrap();
         assert_eq!(got, records.concat());
     }
 
@@ -1529,10 +1573,43 @@ mod tests {
                 let src = stream(&t, widths, per, &records);
                 let mut got = vec![0u8; records.concat().len()];
                 let mut next = src.iter().copied();
-                lanes(&t, widths, per, blocks, |_| next.next(), &mut got).unwrap();
+                lanes(&t, widths, per, blocks, |_| next.next(), &mut got, false).unwrap();
                 assert_eq!(got, records.concat(), "{widths:?} x{per}, {blocks} blocks");
             }
         }
+    }
+
+    #[test]
+    fn a_stream_says_how_many_blocks_it_holds() {
+        let t = Tables::parse(&tables()).unwrap();
+        let formats: [(u8, &[u8], usize, usize); 6] = [
+            (1, &[7, 7, 4, 5, 4, 4, 5, 4, 7, 7, 7, 7], 1, 8),
+            (3, &[3, 3, 7, 5, 5, 5, 5, 4, 5, 4, 7, 7], 2, 16),
+            (4, &BC4_LANES, 1, 8),
+            (5, &[3, 3, 7, 7, 5, 5, 5, 5, 5, 5, 5, 5], 2, 16),
+            (6, &[3, 3, 7, 7, 7, 4, 4, 4, 5, 5, 5, 7, 7, 7, 7, 4], 2, 16),
+            (7, &[3, 3, 7, 7, 7, 7, 7, 6, 6, 4, 5, 7, 7, 7, 7, 4], 2, 16),
+        ];
+        for (bc, widths, per, block) in formats {
+            for blocks in [1, 2, 17, 300, 5000] {
+                let records = random_records(widths, per, blocks, false);
+                let mut src = stream(&t, widths, per, &records);
+                assert_eq!(
+                    unpacked_size(bc, &src, &t),
+                    Ok(blocks * block),
+                    "bc{bc}, {blocks} blocks"
+                );
+                // Files pad chunks to 256 bytes with zeros.
+                src.resize(src.len().next_multiple_of(256) + 256, 0);
+                assert_eq!(
+                    unpacked_size(bc, &src, &t),
+                    Ok(blocks * block),
+                    "bc{bc}, {blocks} blocks, padded"
+                );
+            }
+        }
+        assert!(unpacked_size(1, &[], &t).is_err());
+        assert!(unpacked_size(2, &[0; 64], &t).is_err());
     }
 
     /// Decode throughput on synthetic streams (no game data):

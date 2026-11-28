@@ -13,6 +13,7 @@ mod inspect;
 mod replay;
 mod run;
 mod shader;
+mod textures;
 mod translate;
 #[cfg(windows)]
 mod warm;
@@ -129,6 +130,17 @@ enum Command {
         /// -Prepare` does): some of them are part of the translation.
         #[arg(long, default_value = "auto")]
         gpu: String,
+    },
+    /// Unpack the BCPack chunks of the title's texture files (`*.ttpf`
+    /// under the paths, default the game folder) into the BCPack cache,
+    /// which runs read with `VICTORY_BCPACK_CACHE=1` instead of unpacking
+    /// them on the CPU while streaming: once per copy, about 10 GB, goes on
+    /// where it stopped.
+    Textures {
+        paths: Vec<PathBuf>,
+        /// Worker threads (default: every logical core).
+        #[arg(long, value_parser = parse_jobs)]
+        jobs: Option<usize>,
     },
     /// Make the host pipelines of every pipeline the title ever created
     /// (runs with `VICTORY_PIPELINE_BOOK=1` write them down), so that the
@@ -252,6 +264,7 @@ fn main() -> Result<()> {
             translate::run(paths, validate, pipelines, list, jobs, wave)
         }
         Command::Shaders { paths, jobs, list, gpu } => translate::precompile(paths, jobs, list, &gpu),
+        Command::Textures { paths, jobs } => textures::run(paths, jobs),
         #[cfg(windows)]
         Command::Warm { jobs, limit, again, used, these } => warm::run(jobs, limit, again, used, these),
         Command::Run {

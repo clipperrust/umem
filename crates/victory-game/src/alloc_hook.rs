@@ -214,6 +214,8 @@ pub fn ring_init() {
 /// Bit of `b` that says a record is a free.
 const FREE: u64 = 1 << 63;
 
+// Called by the notes, which exist on x86-64 only.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 fn put(this: usize, a: u64, b: u64) {
     let Some(slots) = SLOTS.get() else { return };
     let n = HEAD.fetch_add(1, Ordering::Relaxed);
@@ -417,7 +419,7 @@ impl Tally {
 }
 
 /// The ring is one for the process: tests that use it take turns.
-#[cfg(test)]
+#[cfg(all(test, target_arch = "x86_64"))]
 static RING_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]

@@ -5,6 +5,7 @@
 
 pub mod alloc_hook;
 pub mod allocators;
+pub mod rds5;
 pub mod sgd5;
 
 /// A specific build of the title executable we know how to run.
