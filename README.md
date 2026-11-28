@@ -48,6 +48,7 @@ Everything here is off by default or only measures, until a run says it helps.
 | A commit reserve: an allocation Windows refuses at its limit is tried again instead of ending the run | `VICTORY_COMMIT_RESERVE_MB` | off, 512 in `-Memory` |
 | The unified-memory plan in shadow mode: what reading title memory in place would save, logged every 10 s | `VICTORY_UMEM=shadow` | measures only, in `-Memory` |
 | Which of the title's functions make its list calls; what its allocator table holds | `VICTORY_CALLERS`, `VICTORY_ALLOCATORS` | measure only, in `-Census` |
+| The allocator hook: every block the title's heaps hand out and take back, counted per allocator | `VICTORY_ALLOC_HOOK`, `play.ps1 -AllocHook` | off; observation only; its stubs tested by running them (Rosetta), not yet in the title |
 | Launchers, a menu and a window, with a test run that saves its log | `VIctory.cmd`, `VIctory-GUI.cmd` | new |
 
 ### RX 7900 XTX (Belobug's `a-publier`, 2026-11-26)
@@ -131,6 +132,7 @@ offers to build VIctory if it is not built yet. Then:
 | 4 Test run | `-Memory -Census` with the log at info level, written by `victory.exe` to `%LOCALAPPDATA%\VIctory\runs\test-<date>-<time>\` (`log.txt`, `output.txt`, and `pc.txt`: Windows, CPU, RAM, GPU and driver, the VIctory commit, the run's length; no names of the PC or its user). Play about ten minutes, most of it in the open world, then quit; it counts the measuring lines, shows the last shadow-mode line and opens the folder |
 | 5 | choose another game folder |
 | 6 | build (`cargo build --locked --profile diag -p victory --features diagnostics`) |
+| 7 Test run with the allocator hook | the same as 4 plus `-AllocHook`, into `runs\hook-<date>-<time>\`; make a plain test run (4) first, so that one log stands if this one does not |
 
 `VIctory.cmd 4` starts the test run directly. The log can hold paths of your
 PC (the game folder): look it over before sending it to anyone.
@@ -261,10 +263,17 @@ Commands and debugging switches: [docs/README-fxceless.md](docs/README-fxceless.
 
 The executable keeps no names (299,257 functions, no class names, no
 messages), so its graphics layer and its allocators are found by what they do.
+What its code showed so far: the allocators are objects with a 39-entry
+function table (13 tables), entry 0 allocate(size, alignment), entry 2
+free(pointer), 24 owns, 25 a block's header is valid, 33 a block's start;
+every allocate and free of a heap takes one lock (the engine's spin lock,
+14,456 call sites); the frame allocator and three others free nothing one
+block at a time.
 
 | Switch | What it does |
 |---|---|
 | `VICTORY_CALLERS=<n>` | One list call in `n` per thread is traced to the title's code: once a minute the log has the most frequent (operation, calling function, its caller) as image offsets ("caller census"). Needs `VICTORY_THIN=1` (the launcher's default). About 200 stack walks a frame at 256 |
+| `VICTORY_ALLOC_HOOK=1` | The allocator hook (`victory_game::alloc_hook`): entry 0 (allocate) of the title's 13 allocator function tables, and entry 2 (free) of the 9 that free, point at stubs of ours that call the title's function and note the call in a ring that never allocates or locks; every 10 s a line per allocator: allocations and frees a second, MB a second, blocks and MB alive. The entries are checked against build 1.0.2.1 first; the stubs keep the Windows x64 convention and are described to Windows' unwinder. Observation only |
 | `VICTORY_ALLOCATORS=1` | 30 and 150 s in, the title's allocator table is read (game 1.0.2.1 only: the lookup's bytes are checked first, and reads that would fault fail instead) and each allocator's function table and first fields logged ("allocator census"): what the allocator hook will be written from |
 
 ### From codec_d's tree, switches here

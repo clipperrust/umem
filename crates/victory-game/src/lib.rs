@@ -3,6 +3,7 @@
 //! offsets or byte-pattern signatures). What may and may not be stored here
 //! is defined in docs/asset-policy.md.
 
+pub mod alloc_hook;
 pub mod allocators;
 pub mod sgd5;
 

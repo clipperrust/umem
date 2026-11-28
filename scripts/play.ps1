@@ -17,6 +17,9 @@
 # -Census       a mapping run of the title's own code, nothing changed: which of its functions make the
 #               list calls (VICTORY_CALLERS=256, a line a minute) and what its allocator table holds
 #               (VICTORY_ALLOCATORS=1, at 30 s and 150 s). For the allocator hook and the port.
+# -AllocHook    the allocator hook (VICTORY_ALLOC_HOOK=1): every block the title's heaps hand out and
+#               take back is counted, a line every 10 s. It places code of ours in the title's
+#               allocator calls (observation only, byte-checked for build 1.0.2.1); new, not run yet.
 # -More         other settings: -More @{VICTORY_PANEL='1'}
 # -LogTo        a folder: the run's output goes to output.txt there and its log to log.txt, written by
 #               victory.exe itself (the launcher's test run uses it).
@@ -35,6 +38,7 @@ param(
     [switch]$RayTracing,
     [switch]$Memory,
     [switch]$Census,
+    [switch]$AllocHook,
     [ValidateSet('quality', 'balanced', 'performance')][string]$Fsr4K,
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
     [hashtable]$More = @{},
@@ -62,6 +66,7 @@ if ($Memory) {
     if ($Build -eq 'diag') { $settings.VICTORY_MEMORY_MAP = '12' }
 }
 if ($Census) { $settings.VICTORY_CALLERS = '256'; $settings.VICTORY_ALLOCATORS = '1' }
+if ($AllocHook) { $settings.VICTORY_ALLOC_HOOK = '1' }
 if ($Fsr4K) { $settings.VICTORY_FSR_4K = $Fsr4K.ToLowerInvariant() }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 

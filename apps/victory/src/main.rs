@@ -4,6 +4,8 @@
 //! the user's cache directory (outside the repository).
 
 #[cfg(windows)]
+mod alloc_hook;
+#[cfg(windows)]
 mod allocators;
 mod census;
 mod inspect;

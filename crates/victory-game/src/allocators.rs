@@ -10,9 +10,11 @@
 //! +0x4fc99c0 returns allocator `type` of `master`:
 //! `table[master * 9 + 1 + type]` of 8-byte entries, the table at
 //! +0xaad45b0 (taken from the function's own `lea`, after its bytes were
-//! checked). Its general free (+0xbc0e0, 211 callers) asks allocators 1 and
-//! 3 of master 0 whether a block is theirs, through their function tables
-//! (+0xc0, +0x108, +0xc8).
+//! checked). +0xbc0e0 (211 callers) asks allocators 1 and 3 of master 0
+//! whether a block is theirs and valid, through their function tables
+//! (+0xc0 owns, +0x108 block start, +0xc8 valid header), and hands
+//! pointers that are no heap's to +0x4d9c130. The allocate and free entries
+//! are 0 and 2 (`alloc_hook`).
 //!
 //! Everything is read through [`Memory`], which on Windows is
 //! `ReadProcessMemory` on our own process: memory that is not readable

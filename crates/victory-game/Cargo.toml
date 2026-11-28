@@ -11,5 +11,9 @@ publish.workspace = true
 memchr.workspace = true
 zlib-rs.workspace = true
 
+# The allocator hook's stubs run for real in tests on x86-64 hosts (Rosetta on an Arm Mac).
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2.191"
+
 [lints]
 workspace = true
