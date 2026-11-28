@@ -102,6 +102,9 @@ pub(crate) struct Shadow {
     /// and the bytes from the buffer's first byte to `start` (the heap
     /// begins on a 64 KiB line; a title buffer need not).
     place: Option<(windows::Win32::Graphics::Direct3D12::ID3D12Heap, u64)>,
+    /// With unified memory shadow mode (`crate::umem`): the copy as a
+    /// region of the plan's, counted as it is used.
+    umem: Option<Arc<victory_umem::regions::Region>>,
 }
 
 /// What a copy in the card's memory ([`cards`]) has beside the buffer
@@ -2633,6 +2636,9 @@ static LIVE: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::Ato
 
 impl Drop for Shadow {
     fn drop(&mut self) {
+        if self.umem.is_some() {
+            crate::umem::copy_gone(self.id);
+        }
         if self.place.is_some() {
             // Never counted with the copies (`Shadow::placed`).
             crate::inplace::gone(self.window, self.len);
@@ -3170,6 +3176,10 @@ impl Shadow {
         *shadow.watched.get_mut() = NOT_WATCHED;
         shadow.window = window;
         shadow.place = Some((placed.heap, placed.bias));
+        // In place already: none of the plan's copies.
+        if shadow.umem.take().is_some() {
+            crate::umem::copy_gone(shadow.id);
+        }
         shadow
     }
 
@@ -3190,6 +3200,10 @@ impl Shadow {
         let pages = (start + len).div_ceil(PAGE as u64) - start / PAGE as u64;
         LIVE[0].fetch_add(1, Ordering::Relaxed);
         LIVE[1].fetch_add(len, Ordering::Relaxed);
+        let id = {
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        };
         Shadow {
             landings: Mutex::default(),
             landing: Default::default(),
@@ -3211,15 +3225,13 @@ impl Shadow {
             asked: [AtomicU64::new(u64::MAX), AtomicU64::new(0)],
             unsized_asks: AtomicU64::new(0),
             written: Default::default(),
-            id: {
-                static NEXT: AtomicU64 = AtomicU64::new(1);
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            },
+            id,
             card: None,
             window: false,
             changes_only: Default::default(),
             mapped: false,
             place: None,
+            umem: crate::umem::copy_made(id, start, len),
         }
     }
 
@@ -3247,6 +3259,9 @@ impl Shadow {
         // told: the card's writes are not seen by write watching.
         if self.place.is_some() {
             return;
+        }
+        if let Some(region) = &self.umem {
+            region.gpu_wrote();
         }
         self.written.store(true, Ordering::Relaxed);
         let len = len.min(self.left(address));
@@ -3967,6 +3982,18 @@ impl Shadow {
         if from >= to {
             return 0;
         }
+        let copied = self.update_range(from, to);
+        // Shadow mode: the submission reads the range; the title's writes
+        // cost what was copied.
+        if let Some(region) = &self.umem {
+            region.gpu_read((to - from) as u64);
+            region.cpu_wrote_bytes(copied as u64);
+        }
+        copied
+    }
+
+    /// [`Shadow::update`] of `[from, to)`, inside the copy and not empty.
+    fn update_range(&self, from: usize, to: usize) -> usize {
         let mut busy: Vec<(usize, usize)> = self
             .pending
             .lock()

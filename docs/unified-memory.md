@@ -77,20 +77,23 @@ Rust (`#![forbid(unsafe_code)]`), tested on any host:
 
 ## Steps
 
-Each needs the run named under it before the next. The step switches are
-planned, not read by the code yet; they are written here without their
-`VICTORY` prefix (`…_UMEM`).
+Each needs the run named under it before the next. Step 1's switch is
+`VICTORY_UMEM=shadow`; the later steps' values are planned, not read by the
+code yet, and written here without the prefix (`…_UMEM=uma`).
 
 0. **The core and a line in the log** (done). `victory_umem`, and at start
    the line "memory architecture: ... (victory_umem's plan; not applied
    yet)" saying what kind of PC the planner takes the adapter for.
    *Run:* any; check the line names the adapter's kind correctly.
 
-1. **Shadow mode** (`…_UMEM=shadow`). The title's GPU memory regions
-   registered in a `RegionTable` as xmem makes them; the write watch's
-   written pages and the draws' reads counted on them; `replan` at each
-   frame's end; once every few seconds a line with what the plan would hold
-   and move against what the layer holds and moves. Nothing placed.
+1. **Shadow mode** (`VICTORY_UMEM=shadow`; built, `victory-gpu`'s `umem`).
+   Every host copy of title memory is a region of a `RegionSet` (copies
+   overlap, so by the copy's number); each refresh counts the range the
+   submission reads and the bytes copied because the title wrote them, and
+   shader writes mark it; once a second the plan places them all on the
+   adapter, and every ten seconds a line ("unified memory shadow") says
+   what the plan would hold and move against everything copied. Nothing
+   placed. `-Memory` in `scripts/play.ps1` turns it on.
    *Run:* ten minutes in the world on each GPU kind there is (NVIDIA, AMD,
    unified if one can be had). Does the model's "PC memory beside the
    title's" match the memory map (`VICTORY_MEMORY_MAP=1`) within some 20 %?

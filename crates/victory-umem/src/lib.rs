@@ -22,8 +22,10 @@
 //! - [`place`]: where each region lives on a given adapter, and what that
 //!   costs, as a model to be checked against runs.
 //!
-//! Nothing in the runtime is driven by it yet: `victory-gpu` only asks it
-//! what kind of adapter it runs on and says so in the log.
+//! Nothing in the runtime is driven by it yet: `victory-gpu` asks it what
+//! kind of adapter it runs on and says so in the log, and with
+//! `VICTORY_UMEM=shadow` counts its copies of title memory as
+//! [`regions::RegionSet`] regions and logs what the plan would do with them.
 
 #![forbid(unsafe_code)]
 

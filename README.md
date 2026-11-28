@@ -130,7 +130,8 @@ scripts\play.ps1 -Exe <path of your copy's executable>
   DRED (needs `--features diagnostics`).
 - `-Memory` is a measuring run of the ways to free memory that are built but
   off: title memory read in place (`VICTORY_INPLACE=1`), the allocator trim,
-  residency, the commit reserve, and a memory map once a minute.
+  residency, the commit reserve, and a memory map once a minute; and what
+  the unified-memory plan would save (`VICTORY_UMEM=shadow`).
 - `-Census` is a mapping run of the title's own code that changes nothing:
   `VICTORY_CALLERS=256` and `VICTORY_ALLOCATORS=1` (below).
 - `-More @{VICTORY_...='...'}` passes other settings.
@@ -204,6 +205,7 @@ Commands and debugging switches: [docs/README-fxceless.md](docs/README-fxceless.
 | `VICTORY_LEVELS_ON_DEMAND=1` | Host textures take the card's memory level by level |
 | `VICTORY_TEXTURE_STORE=<folder>` | Larger texture levels kept between runs (about 8 ms a frame for now: off) |
 | `VICTORY_MEMORY_MAP=1` | Lists what holds the memory |
+| `VICTORY_UMEM=shadow` | Unified memory step 1 ([docs/unified-memory.md](docs/unified-memory.md)): every copy of title memory counted as `victory_umem` sees it, and every ten seconds a line ("unified memory shadow") says how many copies the plan would read in place, put in the BAR or keep, and what a frame would copy and move and what would be held, against today. Nothing is placed; on in `-Memory` |
 | `VICTORY_COMMIT_RESERVE_MB=<n>` | Holds that much commit from the start (committed, never touched: no physical memory). When Windows refuses memory at its commit limit, the reserve is given up and the allocation tried again, the title's (it traps on the null it would get) and our own (Rust would abort); idle scratch storage goes too, and the reserve is taken again 30 s later once there is room. **Not measured yet**: off by default, 512 in `-Memory` |
 
 ### Mapping the title's code (nothing changed, for the port)
@@ -270,7 +272,8 @@ memory: the title's memory used where it lies whenever that costs less than a
 copy, in steps that are each a switch and each measured before the next.
 `crates/victory-umem` is its core, in safe Rust only; at start the log says
 what kind of PC (one memory, a discrete card, a resizable BAR) it takes the
-adapter for, and nothing is placed by it yet.
+adapter for. Step 1, shadow mode (`VICTORY_UMEM=shadow`), is built: it
+counts the copies and logs what the plan would save; nothing is placed yet.
 
 Every change since the merge waits for a run on Windows: a memory map with and
 without `VICTORY_ALLOCATOR_TRIM=300`, and the log of a `-Prepare` and of ten

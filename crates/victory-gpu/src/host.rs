@@ -573,6 +573,7 @@ fn sweep() {
         trim_spare_chunks();
     }
     crate::pool::room(host().and_then(|h| h.video_memory()));
+    crate::umem::tick();
     crate::pipeline::trim_library();
     crate::shadow::let_go_idle();
     crate::texture::let_go_idle();
@@ -10297,6 +10298,7 @@ impl Host {
             "memory architecture: {} (victory_umem's plan; not applied yet)",
             adapter.describe()
         );
+        crate::umem::set_adapter(adapter);
     }
 
     /// Whether buffers can lie in the card's memory and be mapped by the CPU

@@ -11,6 +11,8 @@
 #               back under pressure (VICTORY_RESIDENCY=1), a 512 MiB commit reserve given up when Windows
 #               refuses memory, so that the allocation goes on instead of the run ending
 #               (VICTORY_COMMIT_RESERVE_MB), and the address-space map once a minute (diag build).
+#               With it the unified-memory plan's shadow mode (VICTORY_UMEM=shadow): a line every ten
+#               seconds says what the plan would save; nothing is placed.
 #               Compare its memory lines with a run without it, same place in the game.
 # -Census       a mapping run of the title's own code, nothing changed: which of its functions make the
 #               list calls (VICTORY_CALLERS=256, a line a minute) and what its allocator table holds
@@ -53,7 +55,7 @@ if ($Memory) {
     # late waiting (inplace.rs), and the relay above turns that on.
     $settings.VICTORY_INPLACE = '1'; $settings.VICTORY_INPLACE_PROBE = '1'
     $settings.VICTORY_ALLOCATOR_TRIM = '64'; $settings.VICTORY_RESIDENCY = '1'
-    $settings.VICTORY_COMMIT_RESERVE_MB = '512'
+    $settings.VICTORY_COMMIT_RESERVE_MB = '512'; $settings.VICTORY_UMEM = 'shadow'
     if ($Build -eq 'diag') { $settings.VICTORY_MEMORY_MAP = '12' }
 }
 if ($Census) { $settings.VICTORY_CALLERS = '256'; $settings.VICTORY_ALLOCATORS = '1' }

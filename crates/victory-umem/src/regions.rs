@@ -75,6 +75,12 @@ impl Region {
         self.cpu_reads.store(true, Ordering::Relaxed);
     }
 
+    /// The CPU's writes cost `bytes` to bring a copy up to date (counted,
+    /// no page marked: for copies that find the written pages themselves).
+    pub fn cpu_wrote_bytes(&self, bytes: u64) {
+        self.cpu_written.fetch_add(bytes, Ordering::Relaxed);
+    }
+
     /// The GPU read `bytes` of it.
     pub fn gpu_read(&self, bytes: u64) {
         self.gpu_read.fetch_add(bytes, Ordering::Relaxed);
@@ -227,6 +233,87 @@ impl RegionTable {
     }
 }
 
+/// Regions that may overlap (copies of the same title memory: a buffer
+/// inside another, a window over buffers), by a number of the caller's.
+pub struct RegionSet {
+    regions: RwLock<BTreeMap<u64, Arc<Region>>>,
+}
+
+impl Default for RegionSet {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A frame's (or any period's) use of a [`RegionSet`], placed by the plan
+/// and as today (everything copied).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Comparison {
+    pub regions: usize,
+    pub bytes: u64,
+    /// Regions and their bytes the plan puts in place, in the BAR, copied
+    /// and converted, by [`Placement`] order.
+    pub placed: [(usize, u64); 4],
+    pub plan: crate::place::Cost,
+    pub today: crate::place::Cost,
+}
+
+impl RegionSet {
+    pub const fn new() -> Self {
+        Self { regions: RwLock::new(BTreeMap::new()) }
+    }
+
+    /// Adds `region` as `id` (one already there by that number is let go).
+    pub fn insert(&self, id: u64, region: Region) -> Arc<Region> {
+        let region = Arc::new(region);
+        self.regions
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, Arc::clone(&region));
+        region
+    }
+
+    pub fn remove(&self, id: u64) -> Option<Arc<Region>> {
+        self.regions.write().unwrap_or_else(|e| e.into_inner()).remove(&id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.regions.read().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Takes every region's use since the last call, places it on
+    /// `adapter`, notes the placement on each, and says what the plan
+    /// costs against every region copied.
+    pub fn compare(&self, adapter: &crate::place::Adapter) -> Comparison {
+        let regions: Vec<Arc<Region>> =
+            self.regions.read().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+        let uses: Vec<Use> = regions.iter().map(|r| r.take_use()).collect();
+        let plan = crate::place::place(adapter, &uses);
+        let today: Vec<Placement> = uses
+            .iter()
+            .map(|u| if u.kind == Kind::TiledTexture { Placement::Converted } else { Placement::Copy })
+            .collect();
+        let mut placed = [(0usize, 0u64); 4];
+        for ((r, u), &p) in regions.iter().zip(&uses).zip(&plan) {
+            r.set_placement(p);
+            let slot = &mut placed[code(p) as usize];
+            slot.0 += 1;
+            slot.1 += u.bytes;
+        }
+        Comparison {
+            regions: regions.len(),
+            bytes: uses.iter().map(|u| u.bytes).sum(),
+            placed,
+            plan: crate::place::cost(adapter, &uses, &plan),
+            today: crate::place::cost(adapter, &uses, &today),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -317,5 +404,30 @@ mod tests {
         assert_eq!(hot.placement(), Placement::Bar);
         assert_eq!(texture.placement(), Placement::Converted);
         assert_eq!(cost.ram_extra, 1 << 20, "only the texture's staging");
+    }
+
+    #[test]
+    fn a_set_holds_overlapping_regions_and_compares_the_plan_with_copies() {
+        let set = RegionSet::new();
+        // A buffer read about once for each byte written, and one inside it
+        // read many times: both are copies today.
+        let once = set.insert(1, Region::new(0x10_0000, 1 << 20, Kind::Buffer, 16));
+        let hot = set.insert(2, Region::new(0x10_0000, 1 << 16, Kind::Buffer, 16));
+        once.cpu_wrote_bytes(1 << 20);
+        once.gpu_read(1 << 20);
+        hot.cpu_wrote_bytes(1 << 10);
+        hot.gpu_read(1 << 24);
+        assert_eq!(set.len(), 2);
+        let c = set.compare(&Adapter::discrete());
+        assert_eq!(c.regions, 2);
+        assert_eq!(c.placed[0], (1, 1 << 20), "the read-once one in place");
+        assert_eq!(c.placed[2], (1, 1 << 16), "the hot one stays copied without a BAR");
+        assert_eq!(once.placement(), Placement::InPlace);
+        assert!(c.plan.ram_extra < c.today.ram_extra);
+        assert!(c.plan.cpu_copied < c.today.cpu_copied);
+        // The counts start again; a copy let go is gone.
+        assert_eq!(set.compare(&Adapter::discrete()).plan.cpu_copied, 0);
+        assert!(set.remove(1).is_some() && set.remove(1).is_none());
+        assert_eq!(set.len(), 1);
     }
 }
