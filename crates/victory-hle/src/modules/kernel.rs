@@ -434,6 +434,109 @@ pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> 
     unsafe { windows_sys::Win32::System::Threading::SetThreadPriority(thread, priority) }
 }
 
+/// `GROUP_AFFINITY`.
+#[repr(C)]
+pub struct GroupAffinity {
+    mask: usize,
+    group: u16,
+    reserved: [u16; 3],
+}
+
+/// Logical processors the console's masks speak of (eight cores, two
+/// threads each; a title's masks use the low 16 bits).
+const CONSOLE_CPUS: u32 = 16;
+
+/// How the title's thread masks are applied (`VICTORY_AFFINITY`):
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Affinity {
+    /// `title` (the default): as given, the console's processor numbers
+    /// taken for the PC's. The title's thread wrapper (+0x1ad0fd0 in
+    /// 1.0.2.1) pins every thread it makes; its five list-recording
+    /// threads ("Subrender:00"-"04") get 0x1f00, processors 8-12: on a
+    /// 24-thread PC two and a half cores, sharing their second threads,
+    /// while processors 13 and up run none of the title.
+    Title,
+    /// `free`: not applied; Windows places the title's threads where it
+    /// likes (on two kinds of cores, by its own measure of them).
+    Free,
+    /// `spread`: each console processor stands for an equal share of the
+    /// PC's ([`spread`]).
+    Spread,
+}
+
+fn affinity() -> Affinity {
+    static MODE: std::sync::OnceLock<Affinity> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("VICTORY_AFFINITY").as_deref() {
+        Ok("free") => Affinity::Free,
+        Ok("spread") => Affinity::Spread,
+        _ => Affinity::Title,
+    })
+}
+
+/// A console mask over `host` processors: console processor `b` becomes
+/// processors `b * host / 16` up to `(b + 1) * host / 16` (at least one).
+/// A mask naming no console processor is left as it is.
+pub fn spread(mask: u64, host: u32) -> u64 {
+    let host = host.clamp(1, 64);
+    let mut out = 0u64;
+    for b in 0..CONSOLE_CPUS {
+        if mask >> b & 1 == 0 {
+            continue;
+        }
+        let first = b * host / CONSOLE_CPUS;
+        let end = ((b + 1) * host / CONSOLE_CPUS).max(first + 1).min(host);
+        for p in first..end {
+            out |= 1 << p;
+        }
+    }
+    if out == 0 { mask } else { out }
+}
+
+/// [`Affinity`].
+pub extern "system" fn SetThreadGroupAffinity(
+    thread: *mut c_void,
+    new: *const GroupAffinity,
+    previous: *mut GroupAffinity,
+) -> i32 {
+    use windows_sys::Win32::System::SystemInformation::GROUP_AFFINITY;
+    use windows_sys::Win32::System::Threading::{GetThreadGroupAffinity, SetThreadGroupAffinity};
+    let mode = affinity();
+    // SAFETY: the title passes a mask (null tolerated).
+    let Some(asked) = (unsafe { new.as_ref() }) else {
+        return 0;
+    };
+    let host = std::thread::available_parallelism().map_or(1, |n| n.get()) as u32;
+    let mask = match mode {
+        Affinity::Title => asked.mask as u64,
+        Affinity::Spread => spread(asked.mask as u64, host),
+        Affinity::Free => {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| tracing::info!("title threads: their processor masks are not applied (VICTORY_AFFINITY=free)"));
+            // As if applied: the previous mask is the thread's own.
+            // SAFETY: the title's thread handle and its room for the mask.
+            return match unsafe { previous.as_mut() } {
+                Some(out) => unsafe { GetThreadGroupAffinity(thread, std::ptr::from_mut(out).cast()) },
+                None => 1,
+            };
+        }
+    };
+    if mode == Affinity::Spread {
+        static SEEN: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        if !seen.contains(&asked.mask) && seen.len() < 64 {
+            seen.push(asked.mask);
+            tracing::info!(
+                console = format_args!("{:#x}", asked.mask),
+                host = format_args!("{mask:#x}"),
+                "title threads: a processor mask spread over the PC's {host}"
+            );
+        }
+    }
+    let given = GROUP_AFFINITY { Mask: mask as usize, Group: asked.group, Reserved: [0; 3] };
+    // SAFETY: the title's thread handle, a mask of ours, its room (or null).
+    unsafe { SetThreadGroupAffinity(thread, &given, previous.cast()) }
+}
+
 pub(crate) fn module() -> HleModule {
     HleModule {
         name: "kernel",
@@ -442,6 +545,8 @@ pub(crate) fn module() -> HleModule {
             "kernelbase.dll",
             "api-ms-win-core-libraryloader-*",
             "api-ms-win-core-processthreads-*",
+            // SetThreadGroupAffinity; the rest of it passes through.
+            "api-ms-win-core-processtopology-*",
             "api-ms-win-core-debug-*",
             "api-ms-win-core-errorhandling-*",
             "api-ms-win-crt-runtime-*",
@@ -469,6 +574,7 @@ pub(crate) fn module() -> HleModule {
             hle_export!(TerminateProcess),
             hle_export!(SetUnhandledExceptionFilter),
             hle_export!(SetThreadPriority),
+            hle_export!(SetThreadGroupAffinity),
         ],
     }
 }
@@ -682,6 +788,22 @@ mod host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn console_masks_spread_over_the_pc() {
+        // The subrender threads' mask on a 24-thread PC: processors 12-18.
+        assert_eq!(spread(0x1f00, 24), 0x7f000);
+        // Every console processor: every one of the PC's.
+        assert_eq!(spread(0xffff, 24), (1 << 24) - 1);
+        assert_eq!(spread(0xffff, 64), u64::MAX);
+        // Fewer PC processors than the console's: at least one each.
+        assert_eq!(spread(0x1, 4), 0x1);
+        assert_eq!(spread(0x8000, 4), 0x8);
+        // On a 16-thread PC nothing moves.
+        assert_eq!(spread(0x1f00, 16), 0x1f00);
+        // A mask beyond the console's processors stays as it is.
+        assert_eq!(spread(1 << 20, 24), 1 << 20);
+    }
 
     /// The title's idle and lowest threads run below normal; the others as
     /// it sets them.

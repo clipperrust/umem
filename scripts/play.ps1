@@ -24,6 +24,9 @@
 #               hardware unpacks and we unpack on the CPU while streaming, are read already unpacked from
 #               the cache folder; chunks unpacked in a run are added. With -Prepare, first unpacks all of
 #               them (victory textures: about 10 GB on disk, a few minutes, once per copy). New, not run yet.
+# -Affinity     where the title's threads run (VICTORY_AFFINITY): title (as it asks, console processor
+#               numbers taken for the PC's: its five list-recording threads on processors 8-12), free (Windows
+#               places them) or spread (each console processor an equal share of the PC's). New, not run yet.
 # -More         other settings: -More @{VICTORY_PANEL='1'}
 # -LogTo        a folder: the run's output goes to output.txt there and its log to log.txt, written by
 #               victory.exe itself (the launcher's test run uses it).
@@ -44,6 +47,7 @@ param(
     [switch]$Census,
     [switch]$AllocHook,
     [switch]$Textures,
+    [ValidateSet('title', 'free', 'spread')][string]$Affinity,
     [ValidateSet('quality', 'balanced', 'performance')][string]$Fsr4K,
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
     [hashtable]$More = @{},
@@ -73,6 +77,7 @@ if ($Memory) {
 if ($Census) { $settings.VICTORY_CALLERS = '256'; $settings.VICTORY_ALLOCATORS = '1' }
 if ($AllocHook) { $settings.VICTORY_ALLOC_HOOK = '1' }
 if ($Textures) { $settings.VICTORY_BCPACK_CACHE = '1' }
+if ($Affinity) { $settings.VICTORY_AFFINITY = $Affinity }
 if ($Fsr4K) { $settings.VICTORY_FSR_4K = $Fsr4K.ToLowerInvariant() }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 

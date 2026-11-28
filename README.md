@@ -50,6 +50,7 @@ Everything here is off by default or only measures, until a run says it helps.
 | Which of the title's functions make its list calls; what its allocator table holds | `VICTORY_CALLERS`, `VICTORY_ALLOCATORS` | measure only, in `-Census` |
 | The allocator hook: every block the title's heaps hand out and take back, counted per allocator | `VICTORY_ALLOC_HOOK`, `play.ps1 -AllocHook` | off; observation only; its stubs tested by running them (Rosetta), not yet in the title |
 | The BCPack cache: texture chunks the console's hardware unpacks are unpacked once ahead (`victory textures`) instead of on the CPU while streaming | `VICTORY_BCPACK_CACHE`, `play.ps1 -Textures` | off; tested on the title's files on a Mac (all 3,675 chunks of one file), not yet in a run |
+| The title's threads placed on the PC's processors, not on the console's numbers | `VICTORY_AFFINITY`, `play.ps1 -Affinity free` or `spread` | off (`title`); found in the title's thread code, not yet in a run |
 | Launchers, a menu and a window, with a test run that saves its log | `VIctory.cmd`, `VIctory-GUI.cmd` | new |
 
 ### RX 7900 XTX (Belobug's `a-publier`, 2026-11-26)
@@ -260,6 +261,7 @@ Commands and debugging switches: [docs/README-fxceless.md](docs/README-fxceless.
 | `VICTORY_UMEM=shadow` | Unified memory step 1 ([docs/unified-memory.md](docs/unified-memory.md)): every copy of title memory counted as `victory_umem` sees it, and every ten seconds a line ("unified memory shadow") says how many copies the plan would read in place, put in the BAR or keep, and what a frame would copy and move and what would be held, against today. Nothing is placed; on in `-Memory` |
 | `VICTORY_COMMIT_RESERVE_MB=<n>` | Holds that much commit from the start (committed, never touched: no physical memory). When Windows refuses memory at its commit limit, the reserve is given up and the allocation tried again, the title's (it traps on the null it would get) and our own (Rust would abort); idle scratch storage goes too, and the reserve is taken again 30 s later once there is room. **Not measured yet**: off by default, 512 in `-Memory` |
 | `VICTORY_BCPACK_CACHE=1` | BCPack texture chunks read already unpacked from the cache folder's `bcpack` (`victory_core::chunk_store`), and those unpacked in a run added. The title's texture files hold 10 GB of BCPack (BC1 and BC7) among 33 GB of zlib; the console's DirectStorage hardware unpacks it, our decoder manages 20-60 MB/s a core (`bcpack_workers` in the DirectStorage debug line says how many cores it takes). Unpacked it is 5-35% larger. `victory textures` (or `play.ps1 -Prepare -Textures`) unpacks all of it ahead, once per copy: about 10 GB on disk. The debug line's `store_hits` and `store_misses` say whether the title asks for the chunks as stored |
+| `VICTORY_AFFINITY=free` or `spread` | The title pins every thread it makes (`SetThreadGroupAffinity`, from its thread wrapper at +0x1ad0fd0) to console processor numbers, which Windows took as the PC's: its five list-recording threads ("Subrender:00"-"04", made at +0x43c38a0) all on processors 8-12, two and a half cores of a 24-thread PC sharing their second threads, and nothing of the title above processor 13. `free`: the masks are not applied, Windows places the threads; `spread`: console processor *b* becomes the PC's *b·n/16* up to *(b+1)·n/16* (the subrender threads on 12-18 of 24). `title` (the default): as given |
 
 ### Mapping the title's code (nothing changed, for the port)
 
@@ -277,6 +279,12 @@ from the title's opener and checked against all 733,010 chunks of the
 package: a header, a table of 64-bit entries (offset in 256-byte units, how
 the chunk is packed, where it unpacks to), then zlib chunks (84%) and BCPack
 chunks (BC1 9.2 GB, BC7 1.0 GB).
+
+The title records its frame's lists on five threads of its own
+("Subrender:00"-"04", +0x43c38a0 in 1.0.2.1): its render thread takes the
+frame's draw lists from a ring of 128 and hands them out through a queue of
+128; the table of those threads has room for five. Its threads are pinned
+to console processor numbers (`VICTORY_AFFINITY`).
 
 | Switch | What it does |
 |---|---|
