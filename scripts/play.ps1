@@ -5,6 +5,11 @@
 # -Fsr4K        PC FidelityFX at 3840x2160 (quality, balanced or performance): FSR 4.1.2 where AMD's SDK offers it for the card, FSR 3.1 otherwise
 # -Build        target\diag (the default, the build all measurements are of) or target\release
 #               Light DRED is requested by default for diag and requires --features diagnostics.
+# -Memory       a measuring run of the ways to free memory that are built but off by default: title
+#               memory the card reads in place instead of copied (VICTORY_INPLACE=1, with its probe and
+#               census), host lists' allocators made afresh (VICTORY_ALLOCATOR_TRIM=64), memory given
+#               back under pressure (VICTORY_RESIDENCY=1), and the address-space map once a minute
+#               (diag build). Compare its memory lines with a run without it, same place in the game.
 # -More         other settings: -More @{VICTORY_PANEL='1'}
 # -Prepare      instead of playing, translate every shader of your copy into the cache (victory shaders),
 #               then make the pipelines earlier runs drew with (victory warm --used), with the same
@@ -19,6 +24,7 @@ param(
     [ValidateSet('auto', 'nvidia', 'amd')][string]$Gpu = 'auto',
     [switch]$Safe,
     [switch]$RayTracing,
+    [switch]$Memory,
     [ValidateSet('quality', 'balanced', 'performance')][string]$Fsr4K,
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
     [hashtable]$More = @{}
@@ -36,6 +42,13 @@ if ($Safe) {
     $settings.VICTORY_THIN = '1'; $settings.VICTORY_JOIN_PARTS = '8'; $settings.VICTORY_UPLOAD_AHEAD = '1'
 }
 if ($RayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
+if ($Memory) {
+    # Level 1 only: windows, which shaders do not write. Level 2 (title buffers) must not meet
+    # late waiting (inplace.rs), and the relay above turns that on.
+    $settings.VICTORY_INPLACE = '1'; $settings.VICTORY_INPLACE_PROBE = '1'
+    $settings.VICTORY_ALLOCATOR_TRIM = '64'; $settings.VICTORY_RESIDENCY = '1'
+    if ($Build -eq 'diag') { $settings.VICTORY_MEMORY_MAP = '12' }
+}
 if ($Fsr4K) { $settings.VICTORY_FSR_4K = $Fsr4K.ToLowerInvariant() }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 
