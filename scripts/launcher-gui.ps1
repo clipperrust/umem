@@ -50,6 +50,7 @@ function Save-Settings {
     foreach ($name in $checks.Keys) { $s[$name] = $checks[$name].Checked }
     foreach ($name in $combos.Keys) { $s[$name] = $combos[$name].SelectedIndex }
     $s.More = $more.Text
+    foreach ($name in $folders.Keys) { $s[$name] = $folders[$name].Text }
     $s.Profile = $profileBox.SelectedIndex
     New-Item -ItemType Directory -Force $home_ | Out-Null
     $s | ConvertTo-Json | Set-Content -Path $settingsFile -Encoding UTF8
@@ -59,8 +60,8 @@ function Save-Settings {
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'VIctory'
-$form.ClientSize = New-Object System.Drawing.Size(980, 700)
-$form.MinimumSize = New-Object System.Drawing.Size(900, 640)
+$form.ClientSize = New-Object System.Drawing.Size(980, 772)
+$form.MinimumSize = New-Object System.Drawing.Size(900, 712)
 $form.StartPosition = 'CenterScreen'
 $font = New-Object System.Drawing.Font('Segoe UI', 9)
 $form.Font = $font
@@ -144,8 +145,35 @@ $tips.SetToolTip($more, 'Other VICTORY_ settings, for example VICTORY_FRAME_INTE
 $optHelp = New-Label $optBox 'Point at an option for what it does. They are kept for next time.' 630 146 316
 $optHelp.ForeColor = [System.Drawing.Color]::DimGray
 
+# Upscaling: FSR at 4K (above) and, on an NVIDIA RTX card, DLSS.
+$upBox = New-Group 'Upscaling (with FSR at 4K; F4 in the game switches between DLSS and FSR)' 12 312 956 66
+$folders = [ordered]@{}
+function New-Folder([string]$name, [string]$text, [int]$x, [string]$tip) {
+    New-Label $upBox $text $x 30 104 | Out-Null
+    $t = Add-To $upBox (New-Object System.Windows.Forms.TextBox) ($x + 106) 27 196 23
+    $tips.SetToolTip($t, $tip)
+    $b = Add-To $upBox (New-Object System.Windows.Forms.Button) ($x + 306) 25 34 27
+    $b.Text = '...'
+    $b.Tag = $t
+    $b.Add_Click({
+        $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+        $dialog.Description = $tips.GetToolTip($this.Tag)
+        if ($dialog.ShowDialog($form) -eq 'OK') { $this.Tag.Text = $dialog.SelectedPath }
+    })
+    $folders[$name] = $t
+}
+New-Folder 'FsrDir' 'AMD FSR folder' 12 'The folder of amd_fidelityfx_upscaler_dx12.dll (AMD''s FidelityFX SDK), which FSR at 4K needs.'
+New-Folder 'DlssDir' 'DLSS folder' 362 'The folder of a Streamline release''s DLLs: sl.interposer.dll, sl.common.dll, sl.dlss.dll and nvngx_dlss.dll (NVIDIA RTX cards).'
+New-Label $upBox 'Start with' 724 30 74 | Out-Null
+$startWith = Add-To $upBox (New-Object System.Windows.Forms.ComboBox) 800 27 144 23
+$startWith.DropDownStyle = 'DropDownList'
+[void]$startWith.Items.AddRange([string[]]@('DLSS if there', 'FSR'))
+$startWith.SelectedIndex = 0
+$tips.SetToolTip($startWith, 'Which upscaler the game starts with when both are there; F4 in the game switches.')
+$combos['Upscaler'] = $startWith
+
 # The actions.
-$actBox = New-Group 'Run' 12 312 956 64
+$actBox = New-Group 'Run' 12 384 956 64
 $buttons = [ordered]@{}
 function New-Action([string]$name, [string]$text, [int]$x, [int]$w, [string]$tip) {
     $b = Add-To $actBox (New-Object System.Windows.Forms.Button) $x 22 $w 32
@@ -162,9 +190,9 @@ New-Action 'Runs' 'Open runs folder' 662 130 'The folders of earlier runs, with 
 New-Action 'Shortcut' 'Desktop shortcut' 798 146 'A shortcut on the desktop that opens this window.'
 
 # What is running, and what it says.
-$status = Add-To $form (New-Object System.Windows.Forms.Label) 12 384 956 20
+$status = Add-To $form (New-Object System.Windows.Forms.Label) 12 456 956 20
 $status.Text = 'Ready.'
-$log = Add-To $form (New-Object System.Windows.Forms.TextBox) 12 406 956 282
+$log = Add-To $form (New-Object System.Windows.Forms.TextBox) 12 478 956 282
 $log.Multiline = $true
 $log.ReadOnly = $true
 $log.ScrollBars = 'Both'
@@ -172,7 +200,7 @@ $log.WordWrap = $false
 $log.Font = New-Object System.Drawing.Font('Consolas', 9)
 $log.BackColor = [System.Drawing.Color]::White
 $log.Anchor = 'Top, Bottom, Left, Right'
-foreach ($c in @($optBox, $actBox, $status)) { $c.Anchor = 'Top, Left, Right' }
+foreach ($c in @($optBox, $upBox, $actBox, $status)) { $c.Anchor = 'Top, Left, Right' }
 $engineBox.Anchor = 'Top, Left, Right'
 
 # Settings back as they were.
@@ -185,6 +213,7 @@ foreach ($name in $combos.Keys) {
     }
 }
 if ($kept.ContainsKey('More')) { $more.Text = [string]$kept.More }
+foreach ($name in $folders.Keys) { if ($kept.ContainsKey($name)) { $folders[$name].Text = [string]$kept[$name] } }
 $profileBox.SelectedIndex = 0
 if ($kept.ContainsKey('Profile')) { $profileBox.SelectedIndex = [Math]::Max(0, [Math]::Min(1, [int]$kept.Profile)) }
 
@@ -353,6 +382,9 @@ function Get-PlayArgs([hashtable]$add) {
     if ($umem) { $a += " -Umem $umem" }
     $fsr = @('', 'quality', 'balanced', 'performance')[$combos.Fsr.SelectedIndex]
     if ($fsr) { $a += " -Fsr4K $fsr" }
+    if ($folders.FsrDir.Text.Trim()) { $a += " -FsrDir $(Q $folders.FsrDir.Text.Trim())" }
+    if ($folders.DlssDir.Text.Trim()) { $a += " -DlssDir $(Q $folders.DlssDir.Text.Trim())" }
+    if ($combos.Upscaler.SelectedIndex -eq 1) { $a += ' -Upscaler fsr' }
     # More settings, and the log level.
     $pairs = @("'VICTORY_LOG' = '$(if ($checks.Debug.Checked) { 'debug' } else { 'info' })'")
     foreach ($line in ($more.Text -split "`r?`n")) {

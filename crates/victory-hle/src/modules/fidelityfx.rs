@@ -24,7 +24,7 @@ use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use victory_gpu::object::Object;
-use windows::Win32::Graphics::Direct3D12::ID3D12Device;
+use windows::Win32::Graphics::Direct3D12::{ID3D12Device, ID3D12Resource};
 use windows::core::Interface;
 
 use crate::{HleModule, hle_export};
@@ -48,7 +48,20 @@ const OVERRIDE_VERSION: u64 = 5;
 const GET_PROVIDER_VERSION: u64 = 6;
 const MEMORY_USAGE_WITH_DEVICE: u64 = 0x1_0009;
 const GET_RENDER_RESOLUTION: u64 = 0x1_0003;
+// Upscaler creation flags (`ffx_api_upscale.h`).
+const HIGH_DYNAMIC_RANGE: u32 = 1 << 0;
 const DISPLAY_RESOLUTION_MOTION_VECTORS: u32 = 1 << 1;
+const MOTION_VECTORS_JITTER_CANCELLATION: u32 = 1 << 2;
+const DEPTH_INVERTED: u32 = 1 << 3;
+const AUTO_EXPOSURE: u32 = 1 << 5;
+/// Settings words of a dispatch (after the sizes): sharpening on, its
+/// amount, frame time, pre-exposure, reset, near, far, vertical field of
+/// view, metres per unit, flags.
+const PRE_EXPOSURE: usize = 3;
+const RESET: usize = 4;
+const NEAR: usize = 5;
+const FAR: usize = 6;
+const FOV: usize = 7;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -244,6 +257,7 @@ pub fn use_host_dir(dir: &Path) -> Result<(), String> {
         );
     }
     tracing::info!(folder = %dir.display(), version, "FidelityFX: selected PC upscaler");
+    victory_core::live::fsr_ready();
     Ok(())
 }
 
@@ -678,6 +692,8 @@ fn record_dispatch(
     // Alive for the call (the list holds them too).
     let mut textures = Vec::new();
     let mut backing_extents = [None; 7];
+    // The host textures by FidelityFX's order, and their states (for DLSS).
+    let mut by_index: [Option<(ID3D12Resource, u32)>; 7] = Default::default();
     for (index, r) in dispatch.resources.iter_mut().enumerate() {
         if r.resource.is_null() {
             continue;
@@ -724,12 +740,25 @@ fn record_dispatch(
             return PARAMETER;
         }
         r.resource = texture.as_raw();
+        by_index[index] = wanted.map(|w| (texture.clone(), w));
         textures.push(texture);
     }
     once!(info, formats = ?textures.iter().map(|t| {
         // SAFETY: a live texture.
         unsafe { t.GetDesc() }.Format.0
     }).collect::<Vec<_>>(), "FidelityFX: first upscaling, host formats of its textures");
+    // DLSS, if chosen in the in-game menu and there (else, or if it refuses, FSR).
+    if victory_core::live::upscaler() == victory_core::live::Upscaler::Dlss
+        && by_dlss(list, ctx, dispatch, output_size, &by_index) == Some(OK)
+    {
+        victory_gpu::external::output_written(output);
+        return OK;
+    }
+    // Coming back from DLSS (or another setting): FSR's history starts again.
+    let generation = victory_core::live::generation();
+    if FSR_GENERATION.swap(generation, std::sync::atomic::Ordering::Relaxed) != generation {
+        dispatch.settings[RESET] |= 1;
+    }
     dispatch.list = list.commands().as_raw();
     // SAFETY: the PC dispatch on host objects. The context is live and locked.
     let code = unsafe { (host.dispatch)(context, &raw mut dispatch.header) };
@@ -748,6 +777,57 @@ fn record_dispatch(
         );
     }
     code
+}
+
+/// The history generation FSR's last dispatch was for (`victory_core::live`).
+static FSR_GENERATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The title's upscaling done by DLSS (`super::dlss`): `None` if a texture
+/// it needs is missing, else DLSS's answer (`OK`, or the refusal, after which
+/// FSR does it).
+fn by_dlss(
+    list: &victory_gpu::external::Recording<'_>,
+    ctx: &Context,
+    dispatch: &DispatchUpscale,
+    output_size: [u32; 2],
+    by_index: &[Option<(ID3D12Resource, u32)>; 7],
+) -> Option<u32> {
+    let texture = |i: usize| by_index[i].as_ref().map(|(resource, state)| super::dlss::Texture { resource, state: *state });
+    let flags = ctx.creation.description.flags;
+    let motion_size = if flags & DISPLAY_RESOLUTION_MOTION_VECTORS != 0 { output_size } else { dispatch.render_size };
+    let s = &dispatch.settings;
+    let upscale = super::dlss::Upscale {
+        color: texture(0)?,
+        depth: texture(1)?,
+        motion: texture(2)?,
+        exposure: texture(3),
+        output: texture(6)?,
+        render: dispatch.render_size,
+        output_size,
+        jitter: dispatch.jitter,
+        // FidelityFX scales them to pixels; DLSS wants them to [-1, 1] of their texture.
+        motion_scale: [
+            dispatch.motion_scale[0] / motion_size[0].max(1) as f32,
+            dispatch.motion_scale[1] / motion_size[1].max(1) as f32,
+        ],
+        motion_size,
+        reset: s[RESET] & 0xff != 0,
+        hdr: flags & HIGH_DYNAMIC_RANGE != 0,
+        depth_inverted: flags & DEPTH_INVERTED != 0,
+        auto_exposure: flags & AUTO_EXPOSURE != 0,
+        motion_jittered: flags & MOTION_VECTORS_JITTER_CANCELLATION != 0,
+        pre_exposure: match f32::from_bits(s[PRE_EXPOSURE]) {
+            p if p.is_finite() && p > 0.0 => p,
+            _ => 1.0,
+        },
+        near: f32::from_bits(s[NEAR]),
+        far: f32::from_bits(s[FAR]),
+        fov: f32::from_bits(s[FOV]),
+    };
+    Some(match super::dlss::evaluate(list.commands(), &upscale) {
+        Ok(()) => OK,
+        Err(_) => PARAMETER,
+    })
 }
 
 pub(crate) fn module() -> HleModule {

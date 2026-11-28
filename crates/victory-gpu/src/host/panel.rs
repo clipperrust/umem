@@ -1,3 +1,9 @@
+//! The in-game menu (F4 while our window has the focus: arrows choose and
+//! change, F4 again closes; `victory_core::live` holds what it changes:
+//! the upscaler, DLSS's preset and jitter, this panel), drawn in the same
+//! box as the panel, and the title gets no keyboard or mouse while it is
+//! open.
+//!
 //! Diagnostics: the run's numbers on the picture (`VICTORY_PANEL=1`; off by
 //! default; F3 shows and hides it while our window has the focus): a sleek
 //! dark HUD in the upper left corner with large coloured FPS, live frame-time
@@ -13,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F3};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_DOWN, VK_F3, VK_F4, VK_LEFT, VK_RIGHT, VK_UP};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 use super::{Host, HostList, transition};
@@ -58,18 +64,24 @@ fn asked() -> bool {
     *ON.get_or_init(|| crate::switch::on("VICTORY_PANEL"))
 }
 
-/// Whether it is shown now.
-fn shown() -> &'static AtomicBool {
-    static SHOWN: OnceLock<AtomicBool> = OnceLock::new();
-    SHOWN.get_or_init(|| AtomicBool::new(asked()))
+/// Whether it is shown now (the menu's setting; `VICTORY_PANEL` at start).
+fn shown() -> bool {
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    FIRST.call_once(|| victory_core::live::set_panel(asked()));
+    victory_core::live::panel()
 }
 
-/// F3 was pressed since the last call, with one of our windows in front.
-fn pressed() -> bool {
-    static DOWN: AtomicBool = AtomicBool::new(false);
+/// The keys the panel and the menu take, and whether each was down at the
+/// last look.
+const KEYS: [u16; 6] = [VK_F3, VK_F4, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT];
+static DOWN: [AtomicBool; 6] = [const { AtomicBool::new(false) }; 6];
+
+/// Key `KEYS[i]` was pressed since the last look, with one of our windows
+/// in front.
+fn pressed(i: usize) -> bool {
     // SAFETY: a plain query.
-    let down = unsafe { GetAsyncKeyState(i32::from(VK_F3)) } < 0;
-    if DOWN.swap(down, Ordering::Relaxed) || !down {
+    let down = unsafe { GetAsyncKeyState(i32::from(KEYS[i])) } < 0;
+    if DOWN[i].swap(down, Ordering::Relaxed) || !down {
         return false;
     }
     let mut process = 0;
@@ -125,6 +137,14 @@ const fn glyph(c: u8) -> [u8; 7] {
         b'%' => [0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011],
         b':' => [0, 0b00100, 0b00100, 0, 0b00100, 0b00100, 0],
         b' ' => [0; 7],
+        b'<' => [0b00010, 0b00100, 0b01000, 0b10000, 0b01000, 0b00100, 0b00010],
+        b'>' => [0b01000, 0b00100, 0b00010, 0b00001, 0b00010, 0b00100, 0b01000],
+        b'(' => [0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010],
+        b')' => [0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000],
+        b'\'' => [0b00100, 0b00100, 0b01000, 0, 0, 0, 0],
+        b',' => [0, 0, 0, 0, 0b01100, 0b00100, 0b01000],
+        b'_' => [0, 0, 0, 0, 0, 0, 0b11111],
+        b'=' => [0, 0, 0b11111, 0, 0b11111, 0, 0],
         _ => [0b11111, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11111],
     }
 }
@@ -535,6 +555,33 @@ fn trunc(s: &str, max: usize) -> String {
     if s.len() <= max { s.to_owned() } else { s[..max].to_owned() }
 }
 
+/// At most `max` characters of `s` (whatever their bytes).
+fn chars(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+/// The in-game menu, in the panel's box.
+fn paint_menu() -> Canvas {
+    let mut c = Canvas::new(BASE_W, BASE_H, BG);
+    c.border(0, 0, BASE_W, BASE_H, BORDER);
+    c.text(14, 12, 3, WHITE, "VICTORY");
+    c.text(14 + 8 * 18, 18, 2, MUTED, "F4 CLOSES");
+    let mut y = 56;
+    for row in victory_core::live::rows() {
+        if row.selected {
+            c.rect(8, y - 6, BASE_W - 16, 52, BAR_BG);
+            c.rect(8, y - 6, 4, 52, LABEL);
+        }
+        let color = if row.enabled { WHITE } else { MUTED };
+        c.text(20, y, 2, if row.selected { LABEL } else { MUTED }, &chars(row.label, 41));
+        let value = if row.enabled && row.selected { format!("< {} >", row.value) } else { row.value.clone() };
+        c.text(20, y + 20, 2, color, &chars(&value, 41));
+        y += 62;
+    }
+    c.text(14, BASE_H - 22, 2, SEP, "UP DOWN CHOOSE   LEFT RIGHT CHANGE");
+    c
+}
+
 /// Paints the full colour HUD canvas.
 fn paint_hud(s: &Snapshot) -> Canvas {
     let mut c = Canvas::new(BASE_W, BASE_H, BG);
@@ -706,8 +753,8 @@ impl Buffers {
         Some(Buffers { format, scale, pitch, uploads, card: card?, turn: 0, fresh: false, uploaded: false })
     }
 
-    fn write(&mut self, snap: &Snapshot) {
-        let picture = paint_hud(snap).pack(self.scale, self.format, self.pitch as usize);
+    fn write(&mut self, canvas: &Canvas) {
+        let picture = canvas.pack(self.scale, self.format, self.pitch as usize);
         self.turn = (self.turn + 1) % UPLOADS;
         // SAFETY: a mapped upload buffer of the picture's size, which the card read a second or more ago.
         unsafe { std::ptr::copy_nonoverlapping(picture.as_ptr(), self.uploads[self.turn].1, picture.len()) };
@@ -756,10 +803,24 @@ impl Panel {
     /// A frame was presented; `line`: the counters go back to 0 right behind
     /// this call. (Not shown it asks for the key's state and no more.)
     pub(super) fn frame(&mut self, line: bool) {
-        if pressed() {
-            shown().fetch_xor(true, Ordering::Relaxed);
+        if pressed(0) {
+            victory_core::live::set_panel(!shown());
+            self.changed = true;
         }
-        if !shown().load(Ordering::Relaxed) {
+        if pressed(1) {
+            victory_core::live::toggle_menu();
+            self.changed = true;
+        }
+        if victory_core::live::menu_open() {
+            use victory_core::live::Key;
+            for (i, key) in [(2, Key::Up), (3, Key::Down), (4, Key::Left), (5, Key::Right)] {
+                if pressed(i) {
+                    victory_core::live::key(key);
+                    self.changed = true;
+                }
+            }
+        }
+        if !shown() {
             self.frames = 0;
             return;
         }
@@ -865,12 +926,13 @@ impl Panel {
         format: DXGI_FORMAT,
     ) {
         self.last_size = (width, height);
-        if !shown().load(Ordering::Relaxed) || self.failed {
+        let menu = victory_core::live::menu_open();
+        if !(shown() || menu) || self.failed {
             return;
         }
-        let Some(snap) = self.snap.as_ref() else {
+        if !menu && self.snap.is_none() {
             return;
-        };
+        }
         let began = Instant::now();
         // Not the title's: the frame recorder leaves it out.
         #[cfg(feature = "diagnostics")]
@@ -885,7 +947,11 @@ impl Panel {
         }
         let Some(buffers) = &mut self.buffers else { return };
         if std::mem::take(&mut self.changed) {
-            buffers.write(snap);
+            // The menu while it is open, else the panel.
+            let canvas = if menu { Some(paint_menu()) } else { self.snap.as_ref().map(paint_hud) };
+            if let Some(canvas) = canvas {
+                buffers.write(&canvas);
+            }
         }
         let (w, h) = size(scale);
         let list = &list.list;

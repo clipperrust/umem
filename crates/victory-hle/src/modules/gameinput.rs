@@ -1434,7 +1434,8 @@ mod host {
 
         fn keys(&mut self) -> Vec<KeyState> {
             let mut down = scripted();
-            if focused() {
+            // The in-game menu (F4) has the keyboard while it is open.
+            if focused() && !victory_core::live::menu_open() {
                 // Left/right modifier keys only, as devices report them; no
                 // mouse buttons (below 0x08).
                 let held: Vec<u8> = (0x08..=0xFE_u8)
@@ -1466,7 +1467,7 @@ mod host {
         }
 
         fn mouse_pad(&mut self, active: bool) -> PadState {
-            if !gta_kbm() || !active {
+            if !gta_kbm() || !active || victory_core::live::menu_open() {
                 self.disarm_mouse(foreground_window(), "stand-in inactive");
                 return PadState::default();
             }

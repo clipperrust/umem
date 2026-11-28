@@ -83,6 +83,13 @@ pub fn run(
         let dir = cfg.fidelityfx_dir.as_deref().context(
             "FSR 4K requires amd_fidelityfx_upscaler_dx12.dll. Set VICTORY_FIDELITYFX_DIR or [paths].fidelityfx_dir to its folder.",
         )?;
+        // DLSS (VICTORY_DLSS_DIR, a Streamline release's folder), before the
+        // host device is made (FidelityFX's loading makes it): the in-game
+        // menu (F4) then switches the title's upscaling between DLSS and FSR.
+        #[cfg(windows)]
+        if let Some(sl) = std::env::var_os("VICTORY_DLSS_DIR").filter(|v| !v.is_empty()) {
+            victory_hle::modules::dlss::use_streamline_dir(std::path::Path::new(&sl));
+        }
         // Select the provider before the first lookup builds the import registry.
         victory_hle::modules::fidelityfx::use_host_dir(dir)
             .map_err(anyhow::Error::msg)
@@ -93,6 +100,9 @@ pub fn run(
         let cache = cfg.cache_subdir(&format!("images/fsr-{}-4k-sdr", preset.name()))?;
         victory_loader::load(&prepared, &cache)?
     } else {
+        if std::env::var_os("VICTORY_DLSS_DIR").is_some_and(|v| !v.is_empty()) {
+            println!("DLSS: not used: it serves the title's upscaling, which runs with FSR at 4K (-Fsr4K, VICTORY_FSR_4K) only");
+        }
         victory_loader::load(&prepared, &images)?
     };
     // The program is mapped from the copy `load` wrote: the file's bytes

@@ -3,6 +3,10 @@
 # -Safe         without the newer, faster ways (the first thing to try when something is wrong)
 # -RayTracing   the title's own ray-traced indirect light: lit interiors, about a third slower
 # -Fsr4K        PC FidelityFX at 3840x2160 (quality, balanced or performance): FSR 4.1.2 where AMD's SDK offers it for the card, FSR 3.1 otherwise
+# -FsrDir       the folder of AMD's amd_fidelityfx_upscaler_dx12.dll (VICTORY_FIDELITYFX_DIR), which -Fsr4K needs.
+# -DlssDir      with -Fsr4K: the folder of a Streamline release's DLLs (sl.interposer.dll, sl.common.dll,
+#               sl.dlss.dll, nvngx_dlss.dll; VICTORY_DLSS_DIR): DLSS does the upscaling on an NVIDIA RTX card,
+#               and the in-game menu (F4) switches between DLSS and FSR. -Upscaler fsr starts with FSR.
 # -Build        target\diag (the default, the build all measurements are of) or target\release
 #               Light DRED is requested by default for diag and requires --features diagnostics.
 # -Memory       a measuring run of the ways to free memory that are built but off by default: title
@@ -56,6 +60,9 @@ param(
     [ValidateSet('shadow', 'place')][string]$Umem,
     [switch]$Port,
     [ValidateSet('quality', 'balanced', 'performance')][string]$Fsr4K,
+    [string]$FsrDir,
+    [string]$DlssDir,
+    [ValidateSet('dlss', 'fsr')][string]$Upscaler,
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
     [hashtable]$More = @{},
     [string]$LogTo
@@ -90,6 +97,9 @@ if ($Port) {
     foreach ($k in 'CONSTANTS', 'DESCRIPTORS', 'CBV', 'GUARD', 'JOURNAL') { $settings["VICTORY_PORT_$k"] = '1' }
 }
 if ($Fsr4K) { $settings.VICTORY_FSR_4K = $Fsr4K.ToLowerInvariant() }
+if ($FsrDir) { $settings.VICTORY_FIDELITYFX_DIR = $FsrDir }
+if ($DlssDir) { $settings.VICTORY_DLSS_DIR = $DlssDir }
+if ($Upscaler) { $settings.VICTORY_UPSCALER = $Upscaler }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 
 $victory = Join-Path $PSScriptRoot "..\target\$Build\victory.exe"
@@ -97,7 +107,7 @@ if (-not (Test-Path $victory)) { Write-Host "No $victory. Build it first (README
 if (-not $Prepare -and -not $Exe) { Write-Host "Give -Exe <path of your copy's executable>, or -Prepare."; exit 1 }
 if ($Exe -and -not (Test-Path $Exe)) { Write-Host "No $Exe."; exit 1 }
 # (Other settings left over in this window go; where your files are stays.)
-$paths = 'VICTORY_CONFIG', 'VICTORY_GAME_DIR', 'VICTORY_CACHE_DIR', 'VICTORY_DATA_DIR', 'VICTORY_FIDELITYFX_DIR'
+$paths = 'VICTORY_CONFIG', 'VICTORY_GAME_DIR', 'VICTORY_CACHE_DIR', 'VICTORY_DATA_DIR', 'VICTORY_FIDELITYFX_DIR', 'VICTORY_DLSS_DIR'
 $inherited = @(Get-ChildItem Env:VICTORY_* | Where-Object { $_.Name -notin $paths })
 foreach ($entry in $inherited) { Remove-Item "Env:$($entry.Name)" }
 foreach ($k in $settings.Keys) { Set-Item "Env:$k" $settings[$k] }

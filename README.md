@@ -158,6 +158,8 @@ window:
   Detailed log; Game threads (`-Affinity`), Unified memory (`-Umem`), FSR at
   4K, the GPU to prepare shaders for, and more `VICTORY_` settings one a
   line. Each says what it does when pointed at.
+- **Upscaling**: the folders of AMD's FSR DLL and of NVIDIA's Streamline
+  (DLSS), and which to start with; F4 in the game switches (below).
 - **Run**: Play, Prepare shaders (and the texture cache with that option),
   Test run, Memory plan test (two runs, the second asked for when the first
   ends), Stop, the runs folder. What a build or a run says shows below as it
@@ -243,6 +245,33 @@ profile, `balanced` 2258×1270 and `performance` 1920×1080; all three output
 FSR 4.1.2 for the card, the newest FSR 3.1 it offers is used and the log says
 so; where it offers neither, the run stops before the title starts. The title
 profile and the bridge come from [DexNom/VIctory](https://github.com/DexNom/VIctory/commit/ab34a8b21477c94da2a6cf07249138e8bc84602e).
+
+### NVIDIA DLSS, and the in-game menu (F4)
+
+On an NVIDIA RTX card DLSS (Super Resolution) can do the title's upscaling in
+FSR's place: set `VICTORY_DLSS_DIR` (`play.ps1 -DlssDir`, the window's *DLSS
+folder*) to a folder holding a release of NVIDIA's
+[Streamline SDK](https://github.com/NVIDIA-RTX/Streamline) (`sl.interposer.dll`,
+`sl.common.dll`, `sl.dlss.dll`, `nvngx_dlss.dll`; MIT licensed, not in this
+repository), and play with FSR at 4K as above (DLSS takes the same inputs:
+the title's colour, depth, motion vectors, jitter and output). DLSS's mode
+follows the render size `-Fsr4K` chose (quality, balanced, performance).
+With both there DLSS is used; `VICTORY_UPSCALER=fsr` (`-Upscaler fsr`) starts
+with FSR. If DLSS does not load, the log and the menu say why, and FSR
+serves (`DLSS: not available`). **Not run yet.**
+
+**F4** in the game opens VIctory's menu (in the panel's corner; the game gets
+no keyboard or mouse while it is open): arrows up and down choose, left and
+right change, F4 closes.
+
+| Item | What it changes |
+|---|---|
+| Upscaler | DLSS or FSR, at once (the new one starts its history afresh) |
+| DLSS preset | default, J, K (transformer), L, M |
+| DLSS jitter | as the game gives it, or flipped (if DLSS shimmers or smears) |
+| Performance panel (F3) | the numbers in the corner, on or off |
+
+Frame generation is not in it: neither FSR's nor DLSS's yet.
 
 ### Hybrid graphics
 

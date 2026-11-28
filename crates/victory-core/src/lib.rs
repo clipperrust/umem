@@ -10,6 +10,7 @@
 pub mod census;
 pub mod chunk_store;
 pub mod config;
+pub mod live;
 pub mod logging;
 pub mod policy;
 pub mod reserve;
