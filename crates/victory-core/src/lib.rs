@@ -4,10 +4,14 @@
 //! * [`policy`]: the runtime half of rule #1, refusing to write
 //!   game-derived data into the source tree.
 //! * [`logging`]: one tracing setup for all binaries.
+//! * [`census`]: bounded counts for sampled diagnostics.
+//! * [`reserve`]: memory held back to give up when Windows refuses some.
 
+pub mod census;
 pub mod config;
 pub mod logging;
 pub mod policy;
+pub mod reserve;
 
 pub use config::Config;
 pub use policy::{PolicyError, ensure_outside_repo};

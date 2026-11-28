@@ -567,7 +567,9 @@ fn sweep() {
     #[cfg(feature = "diagnostics")]
     crate::book::check();
     crate::residency::refresh();
-    if crate::residency::pressured() {
+    // (Both asked: taking the shed flag clears it.)
+    let shed = crate::residency::take_shed();
+    if crate::residency::pressured() || shed {
         trim_spare_chunks();
     }
     crate::pool::room(host().and_then(|h| h.video_memory()));
@@ -2181,7 +2183,8 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
 }
 
 /// Lets go of the scratch chunks kept idle, when the system is short of
-/// memory (`VICTORY_RESIDENCY=1`, [`crate::residency::pressured`]).
+/// memory (`VICTORY_RESIDENCY=1`, [`crate::residency::pressured`]) or the
+/// commit reserve was given up ([`crate::residency::take_shed`]).
 fn trim_spare_chunks() {
     let freed: Vec<(Chunk, u64)> = {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());

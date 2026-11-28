@@ -8,8 +8,13 @@
 # -Memory       a measuring run of the ways to free memory that are built but off by default: title
 #               memory the card reads in place instead of copied (VICTORY_INPLACE=1, with its probe and
 #               census), host lists' allocators made afresh (VICTORY_ALLOCATOR_TRIM=64), memory given
-#               back under pressure (VICTORY_RESIDENCY=1), and the address-space map once a minute
-#               (diag build). Compare its memory lines with a run without it, same place in the game.
+#               back under pressure (VICTORY_RESIDENCY=1), a 512 MiB commit reserve given up when Windows
+#               refuses memory, so that the allocation goes on instead of the run ending
+#               (VICTORY_COMMIT_RESERVE_MB), and the address-space map once a minute (diag build).
+#               Compare its memory lines with a run without it, same place in the game.
+# -Census       a mapping run of the title's own code, nothing changed: which of its functions make the
+#               list calls (VICTORY_CALLERS=256, a line a minute) and what its allocator table holds
+#               (VICTORY_ALLOCATORS=1, at 30 s and 150 s). For the allocator hook and the port.
 # -More         other settings: -More @{VICTORY_PANEL='1'}
 # -Prepare      instead of playing, translate every shader of your copy into the cache (victory shaders),
 #               then make the pipelines earlier runs drew with (victory warm --used), with the same
@@ -25,6 +30,7 @@ param(
     [switch]$Safe,
     [switch]$RayTracing,
     [switch]$Memory,
+    [switch]$Census,
     [ValidateSet('quality', 'balanced', 'performance')][string]$Fsr4K,
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
     [hashtable]$More = @{}
@@ -47,8 +53,10 @@ if ($Memory) {
     # late waiting (inplace.rs), and the relay above turns that on.
     $settings.VICTORY_INPLACE = '1'; $settings.VICTORY_INPLACE_PROBE = '1'
     $settings.VICTORY_ALLOCATOR_TRIM = '64'; $settings.VICTORY_RESIDENCY = '1'
+    $settings.VICTORY_COMMIT_RESERVE_MB = '512'
     if ($Build -eq 'diag') { $settings.VICTORY_MEMORY_MAP = '12' }
 }
+if ($Census) { $settings.VICTORY_CALLERS = '256'; $settings.VICTORY_ALLOCATORS = '1' }
 if ($Fsr4K) { $settings.VICTORY_FSR_4K = $Fsr4K.ToLowerInvariant() }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 

@@ -100,6 +100,7 @@ impl Front {
         if self.closed || self.recording.is_none() {
             return;
         }
+        crate::callers::note(op, op_name);
         self.words.push(op | (args.len() as u64) << 16);
         self.words.extend_from_slice(args);
         if self.words.len() >= CHUNK {
@@ -112,6 +113,7 @@ impl Front {
         if self.closed || self.recording.is_none() {
             return;
         }
+        crate::callers::note(op, op_name);
         let at = self.words.len();
         self.words.push(0);
         self.words.extend_from_slice(args);
@@ -428,6 +430,8 @@ macro_rules! plain {
         #[allow(clippy::upper_case_acronyms, non_camel_case_types)]
         #[repr(u64)]
         enum Plain { $($op),* , END }
+        /// The calls' names, by [`Plain`] value (for the caller census).
+        const PLAIN_NAMES: &[&str] = &[$(stringify!($name)),*];
         $(extern "system" fn $name(this: This $(, $a: $t)*) {
             front(this).put(Plain::$op as u64, &[$(Word::word($a)),*]);
         })*
@@ -499,6 +503,19 @@ const TARGETS: u64 = after(13);
 const CLEAR_RTV: u64 = after(14);
 const CLEAR_DSV: u64 = after(15);
 const COPY_TEXTURE: u64 = after(16);
+/// The names of the operations from [`RESET`] on, in order.
+const AFTER_NAMES: [&str; 17] = [
+    "reset", "close", "upload", "barrier", "barrier_groups", "viewports", "scissors", "blend_factor", "heaps",
+    "compute_constants", "graphics_constants", "index_buffer", "vertex_buffers", "targets", "clear_rtv", "clear_dsv",
+    "copy_texture",
+];
+
+/// An operation's name, for the caller census (`crate::callers`).
+fn op_name(op: u64) -> &'static str {
+    let end = Plain::END as u64;
+    let at = |names: &[&'static str], i: u64| usize::try_from(i).ok().and_then(|i| names.get(i).copied());
+    if op < end { at(PLAIN_NAMES, op) } else { at(&AFTER_NAMES, op - end) }.unwrap_or("?")
+}
 
 /// The bytes of `count` things at `items` (none if null).
 fn bytes_of<'a, T>(items: *const T, count: usize) -> &'a [u8] {

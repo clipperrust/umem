@@ -128,6 +128,11 @@ scripts\play.ps1 -Exe <path of your copy's executable>
 - `-Fsr4K quality|balanced|performance`: PC FidelityFX at 3840×2160 (below).
 - `-Build release` uses `target\release`; `diag`, the default, requests light
   DRED (needs `--features diagnostics`).
+- `-Memory` is a measuring run of the ways to free memory that are built but
+  off: title memory read in place (`VICTORY_INPLACE=1`), the allocator trim,
+  residency, the commit reserve, and a memory map once a minute.
+- `-Census` is a mapping run of the title's own code that changes nothing:
+  `VICTORY_CALLERS=256` and `VICTORY_ALLOCATORS=1` (below).
 - `-More @{VICTORY_...='...'}` passes other settings.
 
 ### Before the first run: every shader ahead of time
@@ -199,6 +204,17 @@ Commands and debugging switches: [docs/README-fxceless.md](docs/README-fxceless.
 | `VICTORY_LEVELS_ON_DEMAND=1` | Host textures take the card's memory level by level |
 | `VICTORY_TEXTURE_STORE=<folder>` | Larger texture levels kept between runs (about 8 ms a frame for now: off) |
 | `VICTORY_MEMORY_MAP=1` | Lists what holds the memory |
+| `VICTORY_COMMIT_RESERVE_MB=<n>` | Holds that much commit from the start (committed, never touched: no physical memory). When Windows refuses memory at its commit limit, the reserve is given up and the allocation tried again, the title's (it traps on the null it would get) and our own (Rust would abort); idle scratch storage goes too, and the reserve is taken again 30 s later once there is room. **Not measured yet**: off by default, 512 in `-Memory` |
+
+### Mapping the title's code (nothing changed, for the port)
+
+The executable keeps no names (299,257 functions, no class names, no
+messages), so its graphics layer and its allocators are found by what they do.
+
+| Switch | What it does |
+|---|---|
+| `VICTORY_CALLERS=<n>` | One list call in `n` per thread is traced to the title's code: once a minute the log has the most frequent (operation, calling function, its caller) as image offsets ("caller census"). Needs `VICTORY_THIN=1` (the launcher's default). About 200 stack walks a frame at 256 |
+| `VICTORY_ALLOCATORS=1` | 30 and 150 s in, the title's allocator table is read (game 1.0.2.1 only: the lookup's bytes are checked first, and reads that would fault fail instead) and each allocator's function table and first fields logged ("allocator census"): what the allocator hook will be written from |
 
 ### From codec_d's tree, switches here
 
@@ -258,7 +274,9 @@ adapter for, and nothing is placed by it yet.
 
 Every change since the merge waits for a run on Windows: a memory map with and
 without `VICTORY_ALLOCATOR_TRIM=300`, and the log of a `-Prepare` and of ten
-minutes in the world, on each GPU there is.
+minutes in the world, on each GPU there is. A `-Census` run's log is what the
+allocator hook (every block the title allocates and frees told to the layer)
+and the map of the title's graphics layer are made from.
 
 ## Credits
 

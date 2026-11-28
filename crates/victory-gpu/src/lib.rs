@@ -26,10 +26,18 @@ mod texstore;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod capture;
 #[cfg(windows)]
+pub mod callers;
+#[cfg(windows)]
 mod compose;
 pub mod console;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod copystat;
+/// Release builds' heap: the system's, with a refused allocation asked again
+/// once the commit reserve is given up (`VICTORY_COMMIT_RESERVE_MB`), where
+/// Rust would abort the process. Diagnostics builds have `copystat`'s.
+#[cfg(all(windows, not(feature = "diagnostics")))]
+#[global_allocator]
+static HEAP: victory_core::reserve::Heap = victory_core::reserve::Heap;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod faultbook;
 #[cfg(windows)]

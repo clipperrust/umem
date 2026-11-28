@@ -77,14 +77,16 @@ Rust (`#![forbid(unsafe_code)]`), tested on any host:
 
 ## Steps
 
-Each needs the run named under it before the next.
+Each needs the run named under it before the next. The step switches are
+planned, not read by the code yet; they are written here without their
+`VICTORY` prefix (`…_UMEM`).
 
 0. **The core and a line in the log** (done). `victory_umem`, and at start
    the line "memory architecture: ... (victory_umem's plan; not applied
    yet)" saying what kind of PC the planner takes the adapter for.
    *Run:* any; check the line names the adapter's kind correctly.
 
-1. **Shadow mode** (`VICTORY_UMEM=shadow`). The title's GPU memory regions
+1. **Shadow mode** (`…_UMEM=shadow`). The title's GPU memory regions
    registered in a `RegionTable` as xmem makes them; the write watch's
    written pages and the draws' reads counted on them; `replan` at each
    frame's end; once every few seconds a line with what the plan would hold
@@ -94,7 +96,7 @@ Each needs the run named under it before the next.
    title's" match the memory map (`VICTORY_MEMORY_MAP=1`) within some 20 %?
    If not, the model is fixed first.
 
-2. **In place on unified memory** (`VICTORY_UMEM=uma`, only where the
+2. **In place on unified memory** (`…_UMEM=uma`, only where the
    adapter says UMA). Buffers opened where they lie instead of mirrored.
    The title's page pool is a `SEC_RESERVE` section today (xmem), which
    `OpenExistingHeapFromFileMapping` refuses; it must become `SEC_COMMIT`
@@ -102,7 +104,7 @@ Each needs the run named under it before the next.
    *Run:* a unified-memory PC; picture right, memory and frame times
    against step 1.
 
-3. **Read-once buffers in place on discrete cards** (`VICTORY_UMEM=place`):
+3. **Read-once buffers in place on discrete cards** (`…_UMEM=place`):
    `VICTORY_PORT_CONSTANTS` made general, the plan choosing the regions.
    *Run:* NVIDIA and AMD; frame times, the card's time for the lists that
    read them (`VICTORY_GPU_TIMING`), memory.

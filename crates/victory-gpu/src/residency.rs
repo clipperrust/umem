@@ -131,6 +131,7 @@ fn next_pressure(was: bool, physical: u64, commit: u64) -> bool {
 
 /// Called by the once-per-second submission sweep. A failed sample keeps the last good state.
 pub(crate) fn refresh() {
+    keep_reserve();
     if !on() {
         return;
     }
@@ -157,6 +158,44 @@ pub(crate) fn refresh() {
             tracing::info!(physical_free_mib = physical >> 20, available_commit_mib = commit >> 20, "host memory pressure cleared");
         }
     }
+}
+
+/// The commit reserve (`victory_core::reserve`, `VICTORY_COMMIT_RESERVE_MB`):
+/// says when something gave it up (it cannot say so itself: it may be given
+/// up inside the heap), stops speculative uploads for a moment then, and
+/// takes it again once there is room. Nothing without a reserve.
+fn keep_reserve() {
+    use victory_core::reserve::{RESERVE, clock_ms};
+    if RESERVE.wanted() == 0 {
+        return;
+    }
+    let given_up = RESERVE.take_unreported();
+    if given_up > 0 {
+        // As after a refusal of the card's: no texture pass for a moment;
+        // and idle storage of ours goes ([`take_shed`]).
+        RETRY_UPLOAD_AT.fetch_max(crate::host::coarse_ms().saturating_add(500), Ordering::Relaxed);
+        SHED.store(true, Ordering::Relaxed);
+        tracing::warn!(
+            times = given_up,
+            reserve_mib = RESERVE.wanted() >> 20,
+            "Windows refused memory at its commit limit: the commit reserve was given up so that the allocation could go on (close other programs or enlarge the paging file)"
+        );
+    }
+    if !RESERVE.held()
+        && let Some(status) = memory_status()
+        && RESERVE.retake(status.ullAvailPageFile, clock_ms())
+    {
+        tracing::info!(reserve_mib = RESERVE.wanted() >> 20, "commit reserve taken again");
+    }
+}
+
+/// Set when the commit reserve was given up ([`keep_reserve`]).
+static SHED: AtomicBool = AtomicBool::new(false);
+
+/// Whether idle storage of ours should go now because the commit reserve
+/// was given up since the last call (whatever `VICTORY_RESIDENCY` says).
+pub(crate) fn take_shed() -> bool {
+    SHED.swap(false, Ordering::Relaxed)
 }
 
 pub(crate) fn headroom() -> Option<u64> {

@@ -440,7 +440,9 @@ fn big_blocks() -> String {
 }
 
 /// The system's allocator with every block counted in [`OWN`] (two atomic
-/// additions per allocation and per release: diagnostics builds only).
+/// additions per allocation and per release: diagnostics builds only), and
+/// a refused allocation asked again once the commit reserve is given up
+/// (`victory_core::reserve`; release builds have `crate::HEAP`).
 struct Counting;
 
 // SAFETY: every call goes to the system's allocator unchanged; only
@@ -448,7 +450,7 @@ struct Counting;
 unsafe impl std::alloc::GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
         // SAFETY: the caller's contract, passed on.
-        let at = unsafe { std::alloc::System.alloc(layout) };
+        let at = victory_core::reserve::retrying(&victory_core::reserve::RESERVE, || unsafe { std::alloc::System.alloc(layout) });
         if !at.is_null() {
             own(layout.size(), true);
             big(at, layout.size(), true);
@@ -458,7 +460,7 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
 
     unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
         // SAFETY: the caller's contract, passed on.
-        let at = unsafe { std::alloc::System.alloc_zeroed(layout) };
+        let at = victory_core::reserve::retrying(&victory_core::reserve::RESERVE, || unsafe { std::alloc::System.alloc_zeroed(layout) });
         if !at.is_null() {
             own(layout.size(), true);
             big(at, layout.size(), true);
@@ -475,7 +477,9 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
 
     unsafe fn realloc(&self, at: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
         // SAFETY: the caller's contract, passed on.
-        let moved = unsafe { std::alloc::System.realloc(at, layout, size) };
+        // (A refused realloc leaves the block as it was: it may be asked again
+        // once the commit reserve is given up.)
+        let moved = victory_core::reserve::retrying(&victory_core::reserve::RESERVE, || unsafe { std::alloc::System.realloc(at, layout, size) });
         if !moved.is_null() {
             own(layout.size(), false);
             own(size, true);

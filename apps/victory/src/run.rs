@@ -238,6 +238,23 @@ pub fn run(
         println!("not executing (pass --execute to start the title)");
         return Ok(());
     }
+    // Diagnostics of the title's own code (each off without its switch):
+    // which of its functions make the list calls (VICTORY_CALLERS), and its
+    // allocator table (VICTORY_ALLOCATORS).
+    {
+        let size = image.info().size_of_image as usize;
+        victory_hle::callers::set_title(image.base(), size);
+        crate::allocators::start(image.base(), size);
+    }
+    // The commit reserve (VICTORY_COMMIT_RESERVE_MB): given up, and the
+    // allocation tried again, where Windows refuses memory at its limit.
+    match victory_core::reserve::arm_from_env() {
+        Some(bytes) => println!("commit reserve {} MiB held: given up if Windows refuses memory at its limit", bytes >> 20),
+        None if std::env::var_os("VICTORY_COMMIT_RESERVE_MB").is_some() => {
+            println!("commit reserve: not taken (0, unreadable, or Windows refused it)")
+        }
+        None => {}
+    }
     victory_loader::report_crashes();
     victory_loader::set_before_thread_shutdown(victory_hle::known_pipelines::flush);
     victory_loader::log_crashes_to(temp.with_file_name("crashes.log"));

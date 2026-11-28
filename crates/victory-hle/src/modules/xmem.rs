@@ -139,7 +139,7 @@ pub extern "system" fn XMemVirtualAlloc(
     }
     // SAFETY: the title's own arguments, cleaned of console bits; the
     // parameter points at `requirements`, which outlives the call.
-    let at = unsafe {
+    let mut allocate = || unsafe {
         VirtualAlloc2(
             GetCurrentProcess(),
             base,
@@ -154,6 +154,12 @@ pub extern "system" fn XMemVirtualAlloc(
             constrained.into(),
         )
     };
+    let mut at = allocate();
+    // The title traps on a null here: at the commit limit, once more after
+    // giving up the commit reserve.
+    if at.is_null() && kind & MEM_COMMIT != 0 && reserve_given_up(size, "virtual memory") {
+        at = allocate();
+    }
     if at.is_null() {
         let error = std::io::Error::last_os_error();
         if kind & MEM_COMMIT != 0 {
@@ -1786,11 +1792,28 @@ fn commit(base: usize, len: usize) -> bool {
         return true; // sections are committed whole there
     }
     // SAFETY: `[base, base + len)` is a view of a reserved section.
-    if !unsafe { VirtualAlloc(base as *const c_void, len, MEM_COMMIT, PAGE_READWRITE) }.is_null() {
+    let allocate = || unsafe { VirtualAlloc(base as *const c_void, len, MEM_COMMIT, PAGE_READWRITE) };
+    if !allocate().is_null() || (reserve_given_up(len, "physical pages") && !allocate().is_null()) {
         return true;
     }
     commit_refused(len, "physical pages", std::io::Error::last_os_error());
     false
+}
+
+/// After a commit Windows just refused: if it was at the commit limit and
+/// the commit reserve was held (`VICTORY_COMMIT_RESERVE_MB`), gives it up so
+/// that the caller can try once more, and says so.
+fn reserve_given_up(len: usize, what: &str) -> bool {
+    let at_limit = std::io::Error::last_os_error().raw_os_error() == Some(ERROR_COMMITMENT_LIMIT as i32);
+    if !at_limit || !victory_core::reserve::RESERVE.give_up() {
+        return false;
+    }
+    tracing::warn!(
+        len,
+        reserve_mib = victory_core::reserve::RESERVE.wanted() >> 20,
+        "Windows commit limit reached committing {what}: the commit reserve was given up, trying again"
+    );
+    true
 }
 
 /// Reports memory the host would not give: at the Windows commit limit to
