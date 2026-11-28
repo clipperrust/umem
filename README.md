@@ -48,7 +48,7 @@ Everything here is off by default or only measures, until a run says it helps.
 | A commit reserve: an allocation Windows refuses at its limit is tried again instead of ending the run | `VICTORY_COMMIT_RESERVE_MB` | off, 512 in `-Memory` |
 | The unified-memory plan in shadow mode: what reading title memory in place would save, logged every 10 s | `VICTORY_UMEM=shadow` | measures only, in `-Memory` |
 | Which of the title's functions make its list calls; what its allocator table holds | `VICTORY_CALLERS`, `VICTORY_ALLOCATORS` | measure only, in `-Census` |
-| A launcher with a test run that saves its log | `VIctory.cmd` | new |
+| Launchers, a menu and a window, with a test run that saves its log | `VIctory.cmd`, `VIctory-GUI.cmd` | new |
 
 ### RX 7900 XTX (Belobug's `a-publier`, 2026-11-26)
 
@@ -135,9 +135,18 @@ offers to build VIctory if it is not built yet. Then:
 `VIctory.cmd 4` starts the test run directly. The log can hold paths of your
 PC (the game folder): look it over before sending it to anyone.
 
-The launcher runs PowerShell with `-ExecutionPolicy Bypass` for its own two
-scripts only. **It has not been run on Windows yet** (written and reviewed on
-macOS); `scripts\play.ps1` and `Play-VIctory.cmd` work without it.
+**In a window:** `VIctory-GUI.cmd` opens the same launcher as a small window
+(`scripts\launcher-gui.ps1`, Windows Forms: nothing to install): the game
+folder with a folder picker, the build, Safe mode and Ray tracing boxes, the
+GPU to prepare shaders for, and buttons for Play, Prepare shaders, Test run,
+Build and the folder of test runs. Each runs in a console window of its own
+that stays open afterwards, so what it said can be read. Both launchers keep
+the same game folder. If the window does not open, `VIctory.cmd` shows the
+same in a console.
+
+The launchers run PowerShell with `-ExecutionPolicy Bypass` for their own
+scripts only. **They have not been run on Windows yet** (written and reviewed
+on macOS); `scripts\play.ps1` and `Play-VIctory.cmd` work without them.
 
 ### The RTX launcher (`Play-VIctory.cmd`)
 

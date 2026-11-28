@@ -142,6 +142,9 @@ function Show-Menu {
     Write-Host '  Q  Quit'
 }
 
+# Dot-sourced (the window, launcher-gui.ps1, takes its functions): no menu.
+if ($MyInvocation.InvocationName -eq '.') { return }
+
 while ($true) {
     if ($Choice) { $c = $Choice; $Choice = $null; $once = $true } else { Show-Menu; $c = (Read-Host 'Choice').Trim(); $once = $false }
     switch -regex ($c) {
