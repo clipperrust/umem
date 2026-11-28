@@ -5,6 +5,8 @@
 #   4 Test run: one run that measures memory and maps the game's code, its log
 #     saved in a folder of its own to send to the developers.
 #   7 The same with the allocator hook (code of ours in the game's allocator calls).
+#   8 Memory plan test: two runs at the same place, the first learns where the game's memory is to
+#     live, the second puts it there (-Umem place), both with the renderer patches (-Port).
 # The game folder is asked for once and kept in %LOCALAPPDATA%\VIctory\game-dir.txt
 # (VICTORY_GAME_DIR, if set, wins). Nothing of the game is copied anywhere.
 param([string]$Choice)
@@ -93,9 +95,9 @@ function Write-PcInfo([string]$path) {
     Set-Content -Path $path -Value $lines
 }
 
-function Start-TestRun($ready, [switch]$Hook) {
+function Start-TestRun($ready, [switch]$Hook, [string]$Umem, [string]$Folder, [switch]$NoOpen) {
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    $dir = Join-Path $home_ $(if ($Hook) { "runs\hook-$stamp" } else { "runs\test-$stamp" })
+    $dir = if ($Folder) { $Folder } else { Join-Path $home_ $(if ($Hook) { "runs\hook-$stamp" } else { "runs\test-$stamp" }) }
     New-Item -ItemType Directory -Force $dir | Out-Null
     Write-PcInfo (Join-Path $dir 'pc.txt')
     $log = Join-Path $dir 'log.txt'
@@ -106,12 +108,11 @@ function Start-TestRun($ready, [switch]$Hook) {
     Write-Host ''
     # play.ps1 drops inherited VICTORY_* settings, so the log level goes in -More; -LogTo has
     # victory.exe write output.txt and log.txt itself.
+    $options = @{ Exe = $ready.Exe; Build = $ready.Build; Memory = $true; Census = $true; More = @{ VICTORY_LOG = 'info' }; LogTo = $dir }
+    if ($Hook) { $options.AllocHook = $true }
+    if ($Umem) { $options.Umem = $Umem; $options.Port = $true }
     $started = Get-Date
-    if ($Hook) {
-        & $play -Exe $ready.Exe -Build $ready.Build -Memory -Census -AllocHook -More @{ VICTORY_LOG = 'info' } -LogTo $dir
-    } else {
-        & $play -Exe $ready.Exe -Build $ready.Build -Memory -Census -More @{ VICTORY_LOG = 'info' } -LogTo $dir
-    }
+    & $play @options
     $code = $LASTEXITCODE
     $minutes = ((Get-Date) - $started).TotalMinutes
     Add-Content -Path (Join-Path $dir 'pc.txt') -Value ('Run: {0:N1} minutes, exit code {1}' -f $minutes, $code)
@@ -121,12 +122,30 @@ function Start-TestRun($ready, [switch]$Hook) {
         $count = { param($pattern) @($text | Select-String -SimpleMatch $pattern).Count }
         Write-Host ("Lines in the log: unified memory shadow {0}, caller census {1}, allocator census {2}, allocator hook {3}, commit reserve given up {4}." -f `
             (& $count 'unified memory shadow'), (& $count 'caller census'), (& $count 'allocator census'), (& $count 'allocator hook'), (& $count 'commit reserve was given up'))
-        $last = $text | Select-String -SimpleMatch 'unified memory shadow' | Select-Object -Last 1
-        if ($last) { Write-Host ''; Write-Host "Last shadow line: $($last.Line)" }
+        foreach ($what in 'unified memory shadow', 'unified memory plan (', 'unified memory placed by the plan') {
+            $last = $text | Select-String -SimpleMatch $what | Select-Object -Last 1
+            if ($last) { Write-Host ''; Write-Host "Last '$what' line: $($last.Line)" }
+        }
     }
     Write-Host ''
-    Write-Host "Send the folder $dir (pc.txt, output.txt, log.txt)."
-    Write-Host 'The log can hold paths of your PC (the game folder); look it over before you send it.'
+    if (-not $NoOpen) {
+        Write-Host "Send the folder $dir (pc.txt, output.txt, log.txt)."
+        Write-Host 'The log can hold paths of your PC (the game folder); look it over before you send it.'
+        try { Start-Process explorer.exe $dir } catch { }
+    }
+}
+
+# The memory plan test (choice 8): a run that learns, then one that applies what was learned.
+function Start-PlanTest($ready) {
+    $dir = Join-Path $home_ ("runs\umem-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    Write-Host ''
+    Write-Host 'Memory plan test, two runs. Play both at the SAME place (load the same save), about ten minutes each.'
+    Write-Host 'Run 1 learns where the game''s memory is to live; run 2 puts it there.'
+    Start-TestRun $ready -Umem 'shadow' -Folder (Join-Path $dir '1-learn') -NoOpen
+    Read-Host 'Run 1 done. Press Enter to start run 2 (same save, same place)' | Out-Null
+    Start-TestRun $ready -Umem 'place' -Folder (Join-Path $dir '2-place') -NoOpen
+    Write-Host "Send the folder $dir (both runs: pc.txt, output.txt, log.txt)."
+    Write-Host 'The logs can hold paths of your PC (the game folder); look them over before you send them.'
     try { Start-Process explorer.exe $dir } catch { }
 }
 
@@ -145,6 +164,7 @@ function Show-Menu {
     Write-Host '  5  Choose the game folder'
     Write-Host '  6  Build VIctory (cargo, diag build)'
     Write-Host '  7  Test run with the allocator hook (new: code of ours in the game''s allocator calls; run 4 first)'
+    Write-Host '  8  Memory plan test: two runs, the second puts the game''s memory where the first learned (new)'
     Write-Host '  Q  Quit'
 }
 
@@ -154,7 +174,7 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 while ($true) {
     if ($Choice) { $c = $Choice; $Choice = $null; $once = $true } else { Show-Menu; $c = (Read-Host 'Choice').Trim(); $once = $false }
     switch -regex ($c) {
-        '^[1-47]$' {
+        '^[1-478]$' {
             $ready = Get-Ready
             if (-not $ready) { break }
             switch ($c) {
@@ -163,6 +183,7 @@ while ($true) {
                 '3' { & $play -Prepare -Exe $ready.Exe -Build $ready.Build }
                 '4' { Start-TestRun $ready }
                 '7' { Start-TestRun $ready -Hook }
+                '8' { Start-PlanTest $ready }
             }
         }
         '^5$' { Set-GameDir | Out-Null }

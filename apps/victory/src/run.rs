@@ -70,6 +70,9 @@ pub fn run(
     victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
     // `VICTORY_BCPACK_CACHE=1`: BCPack chunks from the BCPack cache
     // (`victory textures` fills it; runs add what they unpack). Off without it.
+    // The unified-memory plan learned and applied by `VICTORY_UMEM`.
+    #[cfg(windows)]
+    victory_hle::use_umem_plan_dir(cfg.cache_subdir("umem")?);
     #[cfg(windows)]
     if std::env::var_os("VICTORY_BCPACK_CACHE").is_some_and(|v| v == "1") {
         victory_hle::modules::dstorage::use_bcpack_cache(cfg.cache_subdir("bcpack")?);

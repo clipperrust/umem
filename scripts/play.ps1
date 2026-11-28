@@ -27,6 +27,11 @@
 # -Affinity     where the title's threads run (VICTORY_AFFINITY): title (as it asks, console processor
 #               numbers taken for the PC's: its five list-recording threads on processors 8-12), free (Windows
 #               places them) or spread (each console processor an equal share of the PC's). New, not run yet.
+# -Umem         the unified-memory plan (VICTORY_UMEM): shadow (counted and learned, nothing placed; what
+#               -Memory turns on) or place (also applied: copies the plan learned in earlier runs put in
+#               place or in the BAR are made there; the first run with it only learns). New, not run yet.
+# -Port         the renderer patches built and measured but off by default (VICTORY_PORT_CONSTANTS,
+#               _DESCRIPTORS, _CBV, _GUARD, _JOURNAL: 57-75 ms frames to about 45 when they were measured).
 # -More         other settings: -More @{VICTORY_PANEL='1'}
 # -LogTo        a folder: the run's output goes to output.txt there and its log to log.txt, written by
 #               victory.exe itself (the launcher's test run uses it).
@@ -48,6 +53,8 @@ param(
     [switch]$AllocHook,
     [switch]$Textures,
     [ValidateSet('title', 'free', 'spread')][string]$Affinity,
+    [ValidateSet('shadow', 'place')][string]$Umem,
+    [switch]$Port,
     [ValidateSet('quality', 'balanced', 'performance')][string]$Fsr4K,
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
     [hashtable]$More = @{},
@@ -78,6 +85,10 @@ if ($Census) { $settings.VICTORY_CALLERS = '256'; $settings.VICTORY_ALLOCATORS =
 if ($AllocHook) { $settings.VICTORY_ALLOC_HOOK = '1' }
 if ($Textures) { $settings.VICTORY_BCPACK_CACHE = '1' }
 if ($Affinity) { $settings.VICTORY_AFFINITY = $Affinity }
+if ($Umem) { $settings.VICTORY_UMEM = $Umem }
+if ($Port) {
+    foreach ($k in 'CONSTANTS', 'DESCRIPTORS', 'CBV', 'GUARD', 'JOURNAL') { $settings["VICTORY_PORT_$k"] = '1' }
+}
 if ($Fsr4K) { $settings.VICTORY_FSR_4K = $Fsr4K.ToLowerInvariant() }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 

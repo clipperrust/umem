@@ -542,6 +542,30 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     made
 }
 
+/// A buffer in card memory the CPU maps for a copy the learned plan puts in
+/// the BAR (`crate::umem::planned`), of `size` bytes holding `len` of title
+/// memory: within the BAR's share the plan has and while a fifth of the
+/// card's budget is free. Counted with the windows there (so that a copy's
+/// drop gives `len` back).
+fn planned_mapped_for(size: u64, len: u64) -> Option<(ID3D12Resource, *mut u8)> {
+    let host = host()?;
+    if let Some([budget, used, ..]) = host.video_memory()
+        && used + size > budget / 10 * 8
+    {
+        return None;
+    }
+    let most = crate::umem::bar_bytes();
+    if WINDOW_MAPPED_BYTES.fetch_add(len, Ordering::Relaxed) + len > most {
+        WINDOW_MAPPED_BYTES.fetch_sub(len, Ordering::Relaxed);
+        return None;
+    }
+    let made = host.mapped_card_buffer(size, true);
+    if made.is_none() {
+        WINDOW_MAPPED_BYTES.fetch_sub(len, Ordering::Relaxed);
+    }
+    made
+}
+
 /// Whether windows outside buffers have two sides too, so that submissions
 /// in the air read the bytes they were prepared with (`VICTORY_WINDOWS_OWN=1`;
 /// off by default: it takes the windows' bytes again, 3.3 GB in capture
@@ -5290,6 +5314,29 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
             entry.shadow = Some(Arc::new(Shadow::placed(placed, key.0, len, false)));
             return entry.shadow.clone();
         }
+        // Where the learned plan puts it (`crate::umem`, `VICTORY_UMEM=place`).
+        match crate::umem::planned(key.0, len) {
+            Some(victory_umem::place::Placement::InPlace) => {
+                if let Some(placed) = crate::inplace::place_planned(key.0, len, false) {
+                    crate::umem::planned_made(false);
+                    entry.shadow = Some(Arc::new(Shadow::placed(placed, key.0, len, false)));
+                    return entry.shadow.clone();
+                }
+            }
+            Some(victory_umem::place::Placement::Bar) => {
+                if let Some((buffer, data)) = planned_mapped_for(size, len) {
+                    crate::umem::planned_made(true);
+                    crate::host::name(&buffer, || format!("title buffer {:#x}+{len:#x} mapped on the card", key.0));
+                    // SAFETY: a live buffer.
+                    let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+                    let mut shadow = Shadow::new(buffer, data, gpu, key.0, len);
+                    shadow.mapped = true;
+                    entry.shadow = Some(Arc::new(shadow));
+                    return entry.shadow.clone();
+                }
+            }
+            _ => {}
+        }
         if !big && let Some(placed) = crate::inplace::place_for(key.0, len, false) {
             entry.shadow = Some(Arc::new(Shadow::placed(placed, key.0, len, false)));
             return entry.shadow.clone();
@@ -5606,14 +5653,36 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
     }
     // In place, if asked for and the window's memory can be opened: the
     // window is the title's own memory, with nothing to copy.
-    if let Some(placed) = crate::port::place_for(start, len, true).or_else(|| crate::inplace::place_for(start, len, true)) {
+    // The learned plan's place for it first (`crate::umem`, `VICTORY_UMEM=place`).
+    let planned = crate::umem::planned(start, len);
+    let in_place = || {
+        if planned == Some(victory_umem::place::Placement::InPlace) {
+            let placed = crate::inplace::place_planned(start, len, true);
+            if placed.is_some() {
+                crate::umem::planned_made(false);
+            }
+            placed
+        } else {
+            None
+        }
+    };
+    if let Some(placed) = crate::port::place_for(start, len, true).or_else(in_place).or_else(|| crate::inplace::place_for(start, len, true)) {
         let shadow = Arc::new(Shadow::placed(placed, start, len, true));
         note(&shadow);
         map.insert((start, len), shadow.clone());
         return Some(shadow);
     }
+    let bar = if planned == Some(victory_umem::place::Placement::Bar) {
+        let made = planned_mapped_for(len, len);
+        if made.is_some() {
+            crate::umem::planned_made(true);
+        }
+        made
+    } else {
+        None
+    };
     // One buffer in the card's memory, filled by the CPU through the bus.
-    if let Some((buffer, data)) = window_mapped_for(len) {
+    if let Some((buffer, data)) = bar.or_else(|| window_mapped_for(len)) {
         crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x} mapped on the card"));
         // SAFETY: a live buffer.
         let gpu = unsafe { buffer.GetGPUVirtualAddress() };

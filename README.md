@@ -47,6 +47,8 @@ Everything here is off by default or only measures, until a run says it helps.
 | Host lists' allocators made afresh (they held 9 GB) | `VICTORY_ALLOCATOR_TRIM` | off, in `-Memory` |
 | A commit reserve: an allocation Windows refuses at its limit is tried again instead of ending the run | `VICTORY_COMMIT_RESERVE_MB` | off, 512 in `-Memory` |
 | The unified-memory plan in shadow mode: what reading title memory in place would save, logged every 10 s | `VICTORY_UMEM=shadow` | measures only, in `-Memory` |
+| The unified-memory plan applied: copies of title memory a learned plan names made in place (the card reads the title's bytes where they lie) or in the BAR, from the run after the one that learned it | `VICTORY_UMEM=place`, `play.ps1 -Umem place`, launcher 8 | off; not yet in a run |
+| The renderer patches together | `play.ps1 -Port` | off; each measured before (57-75 ms to about 45) |
 | Which of the title's functions make its list calls; what its allocator table holds | `VICTORY_CALLERS`, `VICTORY_ALLOCATORS` | measure only, in `-Census` |
 | The allocator hook: every block the title's heaps hand out and take back, counted per allocator | `VICTORY_ALLOC_HOOK`, `play.ps1 -AllocHook` | off; observation only; its stubs tested by running them (Rosetta), not yet in the title |
 | The BCPack cache: texture chunks the console's hardware unpacks are unpacked once ahead (`victory textures`) instead of on the CPU while streaming | `VICTORY_BCPACK_CACHE`, `play.ps1 -Textures` | off; tested on the title's files on a Mac (all 3,675 chunks of one file), not yet in a run |
@@ -135,6 +137,7 @@ offers to build VIctory if it is not built yet. Then:
 | 5 | choose another game folder |
 | 6 | build (`cargo build --locked --profile diag -p victory --features diagnostics`) |
 | 7 Test run with the allocator hook | the same as 4 plus `-AllocHook`, into `runs\hook-<date>-<time>\`; make a plain test run (4) first, so that one log stands if this one does not |
+| 8 Memory plan test | two runs of 4 with the renderer patches (`-Port`), into `runs\umem-<date>-<time>\1-learn` and `2-place`: the first learns where each copy of the game's memory is to live (`-Umem shadow`), the second puts them there (`-Umem place`). Play both at the same place, from the same save |
 
 `VIctory.cmd 4` starts the test run directly. The log can hold paths of your
 PC (the game folder): look it over before sending it to anyone.
@@ -258,7 +261,8 @@ Commands and debugging switches: [docs/README-fxceless.md](docs/README-fxceless.
 | `VICTORY_LEVELS_ON_DEMAND=1` | Host textures take the card's memory level by level |
 | `VICTORY_TEXTURE_STORE=<folder>` | Larger texture levels kept between runs (about 8 ms a frame for now: off) |
 | `VICTORY_MEMORY_MAP=1` | Lists what holds the memory |
-| `VICTORY_UMEM=shadow` | Unified memory step 1 ([docs/unified-memory.md](docs/unified-memory.md)): every copy of title memory counted as `victory_umem` sees it, and every ten seconds a line ("unified memory shadow") says how many copies the plan would read in place, put in the BAR or keep, and what a frame would copy and move and what would be held, against today. Nothing is placed; on in `-Memory` |
+| `VICTORY_UMEM=shadow` | Unified memory step 1 ([docs/unified-memory.md](docs/unified-memory.md)): every copy of title memory counted as `victory_umem` sees it, and every ten seconds a line ("unified memory shadow") says how many copies the plan would read in place, put in the BAR or keep, and what a frame would copy and move and what would be held, against today. Nothing is placed. The plan's verdicts are learned and kept in the cache folder's `umem\plan-<adapter>.txt` (once a minute, added to run after run); on in `-Memory` |
+| `VICTORY_UMEM=place` | Steps 2-4 ([docs/unified-memory.md](docs/unified-memory.md)): as `shadow`, and a copy the learned plan names is made where it says when first used: in place (a heap opened on the title's pages, through a view of ours for view memory, anywhere in the address space: no copy, no watching, no refresh) or in the card's memory written by the CPU through a resizable BAR (within the plan's share of it). A region is planned after ten seconds of being read by the GPU with four in five of them the same verdict; shader-written regions stay copies on a discrete card, as do those the CPU reads back from the BAR. Title buffers are put in place only while submissions are waited for (not with the relay or `VICTORY_LATE_WAIT`); windows either way. The first run learns; the next applies. Lines: "unified memory plan (...)" at the first copy, "placed by the plan so far" every ten seconds |
 | `VICTORY_COMMIT_RESERVE_MB=<n>` | Holds that much commit from the start (committed, never touched: no physical memory). When Windows refuses memory at its commit limit, the reserve is given up and the allocation tried again, the title's (it traps on the null it would get) and our own (Rust would abort); idle scratch storage goes too, and the reserve is taken again 30 s later once there is room. **Not measured yet**: off by default, 512 in `-Memory` |
 | `VICTORY_BCPACK_CACHE=1` | BCPack texture chunks read already unpacked from the cache folder's `bcpack` (`victory_core::chunk_store`), and those unpacked in a run added. The title's texture files hold 10 GB of BCPack (BC1 and BC7) among 33 GB of zlib; the console's DirectStorage hardware unpacks it, our decoder manages 20-60 MB/s a core (`bcpack_workers` in the DirectStorage debug line says how many cores it takes). Unpacked it is 5-35% larger. `victory textures` (or `play.ps1 -Prepare -Textures`) unpacks all of it ahead, once per copy: about 10 GB on disk. The debug line's `store_hits` and `store_misses` say whether the title asks for the chunks as stored |
 | `VICTORY_AFFINITY=free` or `spread` | The title pins every thread it makes (`SetThreadGroupAffinity`, from its thread wrapper at +0x1ad0fd0) to console processor numbers, which Windows took as the PC's: its five list-recording threads ("Subrender:00"-"04", made at +0x43c38a0) all on processors 8-12, two and a half cores of a 24-thread PC sharing their second threads, and nothing of the title above processor 13. `free`: the masks are not applied, Windows places the threads; `spread`: console processor *b* becomes the PC's *b·n/16* up to *(b+1)·n/16* (the subrender threads on 12-18 of 24). `title` (the default): as given |
@@ -346,8 +350,10 @@ memory: the title's memory used where it lies whenever that costs less than a
 copy, in steps that are each a switch and each measured before the next.
 `crates/victory-umem` is its core, in safe Rust only; at start the log says
 what kind of PC (one memory, a discrete card, a resizable BAR) it takes the
-adapter for. Step 1, shadow mode (`VICTORY_UMEM=shadow`), is built: it
-counts the copies and logs what the plan would save; nothing is placed yet.
+adapter for. Step 1, shadow mode (`VICTORY_UMEM=shadow`), counts the copies,
+logs what the plan would save and learns where each is to live; steps 2-4
+(`VICTORY_UMEM=place`) put the copies a learned plan names in place or in
+the BAR from the next run on (launcher choice 8 makes both runs).
 
 Every change since the merge waits for a run on Windows: the launcher's test
 run (choice 4: `-Memory -Census`, ten minutes in the world) on each GPU there

@@ -289,6 +289,12 @@ impl RegionSet {
     /// `adapter`, notes the placement on each, and says what the plan
     /// costs against every region copied.
     pub fn compare(&self, adapter: &crate::place::Adapter) -> Comparison {
+        self.compare_each(adapter, |_, _, _| {})
+    }
+
+    /// [`compare`](Self::compare), telling `each` every region with its use
+    /// and the plan's placement for it (what [`crate::plan::Learner`] takes).
+    pub fn compare_each(&self, adapter: &crate::place::Adapter, mut each: impl FnMut(&Region, &Use, Placement)) -> Comparison {
         let regions: Vec<Arc<Region>> =
             self.regions.read().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
         let uses: Vec<Use> = regions.iter().map(|r| r.take_use()).collect();
@@ -300,6 +306,7 @@ impl RegionSet {
         let mut placed = [(0usize, 0u64); 4];
         for ((r, u), &p) in regions.iter().zip(&uses).zip(&plan) {
             r.set_placement(p);
+            each(r, u, p);
             let slot = &mut placed[code(p) as usize];
             slot.0 += 1;
             slot.1 += u.bytes;

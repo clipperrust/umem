@@ -3,8 +3,9 @@
 The plan for the layer's memory: the title's memory treated as the one
 memory it is on the console, the GPU given the title's bytes where they lie
 whenever that costs less than a copy, and a copy kept only where a PC's two
-memories make one necessary. The core is `crates/victory-umem`; nothing in
-the runtime is driven by it yet.
+memories make one necessary. The core is `crates/victory-umem`; the runtime
+counts by it (`VICTORY_UMEM=shadow`) and, with `VICTORY_UMEM=place`, places
+by what it learned.
 
 Every step below is behind a switch that is off by default, and none is made
 the default before a run on real hardware has measured it. This was written
@@ -78,8 +79,8 @@ Rust (`#![forbid(unsafe_code)]`), tested on any host:
 ## Steps
 
 Each needs the run named under it before the next. Step 1's switch is
-`VICTORY_UMEM=shadow`; the later steps' values are planned, not read by the
-code yet, and written here without the prefix (`…_UMEM=uma`).
+`VICTORY_UMEM=shadow`; steps 2-4 are built as one, `VICTORY_UMEM=place`
+(below), and wait for their runs.
 
 0. **The core and a line in the log** (done). `victory_umem`, and at start
    the line "memory architecture: ... (victory_umem's plan; not applied
@@ -98,6 +99,25 @@ code yet, and written here without the prefix (`…_UMEM=uma`).
    unified if one can be had). Does the model's "PC memory beside the
    title's" match the memory map (`VICTORY_MEMORY_MAP=1`) within some 20 %?
    If not, the model is fixed first.
+
+**Built for steps 2-4 (`VICTORY_UMEM=place`, `victory_umem::plan`):** the
+plan is learned, not computed on the spot. Shadow mode notes each second
+where the model puts each copy that the GPU read in that second (an idle
+second says nothing), and keeps the counts in the cache folder's
+`umem\plan-<adapter>.txt`, by the copy's first byte and length: the title
+makes the same regions at the same addresses run after run. With `place`
+a copy whose region was counted ten seconds, one placement in four of five,
+is made that way when the title first uses it: in place through
+`crate::inplace::place_planned` (view memory through a view of ours, as
+renderer port 1 does, but anywhere in the address space; private memory
+where it lies), or through the BAR (`D3D12_HEAP_TYPE_GPU_UPLOAD`, one side,
+within the adapter's share). On a discrete card shader-written regions stay
+copies and none the CPU reads back goes in the BAR; on one memory everything
+is in place. Title buffers go in place only with submissions waited for
+(windows either way), as for `VICTORY_INPLACE=2`. The same mechanism covers
+step 2 (the plan learned on a unified adapter has one file of its own) and
+steps 3 and 4 (a discrete card's). *Run:* launcher choice 8: one run that
+learns, one that applies, at the same place.
 
 2. **In place on unified memory** (`…_UMEM=uma`, only where the
    adapter says UMA). Buffers opened where they lie instead of mirrored.

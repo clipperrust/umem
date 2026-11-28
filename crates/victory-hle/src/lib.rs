@@ -35,6 +35,8 @@ pub use victory_gpu::port_descriptors;
 /// The caller census (`VICTORY_CALLERS`), told where the title is.
 #[cfg(windows)]
 pub use victory_gpu::callers;
+#[cfg(windows)]
+pub use victory_gpu::use_umem_plan_dir;
 
 use victory_loader::{ImportResolver, Provenance, Resolution};
 use victory_pe::ImportSymbol;

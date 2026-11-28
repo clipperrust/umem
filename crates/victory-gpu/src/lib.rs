@@ -114,6 +114,8 @@ pub mod titlewrite;
 #[cfg(windows)]
 mod umem;
 #[cfg(windows)]
+pub use umem::use_plan_dir as use_umem_plan_dir;
+#[cfg(windows)]
 mod upload;
 #[cfg(windows)]
 mod watch;

@@ -37,7 +37,7 @@ function Get-Checked {
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'VIctory'
-$form.ClientSize = New-Object System.Drawing.Size(560, 330)
+$form.ClientSize = New-Object System.Drawing.Size(560, 362)
 $form.FormBorderStyle = 'FixedDialog'
 $form.MaximizeBox = $false
 $form.StartPosition = 'CenterScreen'
@@ -81,13 +81,16 @@ $runsButton = Add-At (New-Object System.Windows.Forms.Button) 420 122 128 40
 $runsButton.Text = 'Open test runs'
 $hook = Add-At (New-Object System.Windows.Forms.CheckBox) 284 166 264 22
 $hook.Text = 'with the allocator hook (new)'
+$plan = Add-At (New-Object System.Windows.Forms.CheckBox) 12 166 264 22
+$plan.Text = 'memory plan test: two runs (new)'
 
-$help = Add-At (New-Object System.Windows.Forms.Label) 12 198 536 124
+$help = Add-At (New-Object System.Windows.Forms.Label) 12 198 536 156
 $help.Text = "Play: the game with the usual settings (Safe mode: without the newest, faster ways; try it when something is wrong).`r`n`r`n" +
     "Prepare shaders: every shader translated ahead of time, before the first run ('auto' is this PC's GPU). It can be stopped and go on later.`r`n`r`n" +
     "Test run: one run that measures memory and maps the game's code. Play about ten minutes, most of it in the open world, then quit the game: " +
     "its log is saved under $runs (look it over before you send it: it can hold paths of your PC). " +
-    "With the allocator hook: the same, and code of ours counts every block the game's heaps hand out; make a plain test run first."
+    "With the allocator hook: the same, and code of ours counts every block the game's heaps hand out; make a plain test run first. " +
+    "Memory plan test: two runs at the same place, the second puts the game's memory where the first learned it should live."
 
 function Update-State {
     $dir = Get-GameDir
@@ -128,8 +131,8 @@ $prepareButton.Add_Click({
 
 $testButton.Add_Click({
     if (-not (Get-Checked)) { return }
-    # The console launcher's test run (choice 4, or 7 with the hook): it saves the folder and opens it.
-    Start-Console "& $(Q $menu) $(if ($hook.Checked) { '7' } else { '4' })"
+    # The console launcher's test run (choice 4, 7 with the hook, 8 the plan test): it saves the folder and opens it.
+    Start-Console "& $(Q $menu) $(if ($plan.Checked) { '8' } elseif ($hook.Checked) { '7' } else { '4' })"
 })
 
 $runsButton.Add_Click({

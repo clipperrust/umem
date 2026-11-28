@@ -167,6 +167,47 @@ pub(crate) fn place_for(start: u64, len: u64, window: bool) -> Option<Placed> {
     }
 }
 
+/// Title memory `[start, start + len)` in place because the learned plan
+/// puts it there (`VICTORY_UMEM=place`, `crate::umem::planned`), whatever
+/// [`level`] says: view memory through a view of ours over the same pages
+/// (`crate::port::place_in`, anywhere in the address space, so the title's
+/// own views stay free to change), private memory committed whole opened
+/// where it lies. Within [`most`]. `None`: a copy, as before.
+///
+/// A title buffer only while submissions are waited for (not with
+/// `crate::host::late`), as for [`level`] 2: the plan keeps regions shaders
+/// write out of place on a discrete card, but it knows them only from what
+/// earlier runs saw. Windows (which shaders do not write) either way.
+pub(crate) fn place_planned(start: u64, len: u64, window: bool) -> Option<Placed> {
+    if !window && crate::host::late() {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::info!("title buffers the plan puts in place are copied: submissions are not waited for (VICTORY_LATE_WAIT or the relay); windows are placed"));
+        return None;
+    }
+    if STATS[1].load(Ordering::Relaxed) + STATS[3].load(Ordering::Relaxed) + len > most() {
+        STATS[6].fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
+    let host = crate::host::host()?;
+    let placed = if cover(start as usize, len as usize) != Cover::None {
+        crate::port::place_in(&host.device, start, len, false).map_err(|(_, why)| why)
+    } else {
+        place_part(&host.device, start, len).map_err(|e| e.map_or_else(|| "not private memory committed whole".to_owned(), |e| e.to_string()))
+    };
+    match placed {
+        Ok(placed) => {
+            counted(window, len);
+            Some(placed)
+        }
+        Err(why) => {
+            if STATS[5].fetch_add(1, Ordering::Relaxed) < 16 {
+                tracing::info!(start = format_args!("{start:#x}"), len, window, why, "planned in place, but not opened: a copy instead");
+            }
+            None
+        }
+    }
+}
+
 /// Something placed elsewhere (`crate::port`) in the same form: counted as
 /// [`place_for`] counts, so that [`gone`] takes it off again.
 pub(crate) fn counted(window: bool, bytes: u64) {

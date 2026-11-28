@@ -21,16 +21,20 @@
 //! - [`regions::RegionTable`]: the title's memory regions by address.
 //! - [`place`]: where each region lives on a given adapter, and what that
 //!   costs, as a model to be checked against runs.
+//! - [`plan`]: the placements learned from runs, kept on disk, that the
+//!   next run applies when it makes the regions.
 //!
-//! Nothing in the runtime is driven by it yet: `victory-gpu` asks it what
-//! kind of adapter it runs on and says so in the log, and with
-//! `VICTORY_UMEM=shadow` counts its copies of title memory as
-//! [`regions::RegionSet`] regions and logs what the plan would do with them.
+//! `victory-gpu` asks it what kind of adapter it runs on and says so in the
+//! log; with `VICTORY_UMEM=shadow` counts its copies of title memory as
+//! [`regions::RegionSet`] regions, logs what the plan would do with them and
+//! learns the plan ([`plan::Learner`]); with `VICTORY_UMEM=place` also puts
+//! the regions a learned plan names where it says when they are made.
 
 #![forbid(unsafe_code)]
 
 pub mod budget;
 pub mod pages;
 pub mod place;
+pub mod plan;
 pub mod regions;
 pub mod shared;
