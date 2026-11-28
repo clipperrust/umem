@@ -33,7 +33,22 @@ default.
 
 **The merged tree has not been run yet.** It type-checks for Windows and passes
 the CI lint checks; the tests that run outside Windows pass. Every number below
-was measured on one of the two forks before the merge.
+was measured on one of the two forks before the merge. What was added since is
+in "New since the merge"; one test run (`VIctory.cmd`, choice 4) measures it.
+
+### New since the merge
+
+Everything here is off by default or only measures, until a run says it helps.
+
+| What | Switch | State |
+|---|---|---|
+| Every shader translated ahead of time, for this PC's GPU or another's | `victory shaders --gpu`, `play.ps1 -Prepare` | 98.4% of the title's 26,099 programs on NVIDIA, 98.5% on AMD (translated, not yet validated on Windows); left: 195 voxelization pipelines, 26 wave64 compute shaders on NVIDIA |
+| A leak fixed: placed textures' filler set grew for the whole run | — | on |
+| Host lists' allocators made afresh (they held 9 GB) | `VICTORY_ALLOCATOR_TRIM` | off, in `-Memory` |
+| A commit reserve: an allocation Windows refuses at its limit is tried again instead of ending the run | `VICTORY_COMMIT_RESERVE_MB` | off, 512 in `-Memory` |
+| The unified-memory plan in shadow mode: what reading title memory in place would save, logged every 10 s | `VICTORY_UMEM=shadow` | measures only, in `-Memory` |
+| Which of the title's functions make its list calls; what its allocator table holds | `VICTORY_CALLERS`, `VICTORY_ALLOCATORS` | measure only, in `-Census` |
+| A launcher with a test run that saves its log | `VIctory.cmd` | new |
 
 ### RX 7900 XTX (Belobug's `a-publier`, 2026-11-26)
 
@@ -101,6 +116,29 @@ Install the pinned Rust toolchain and the MSVC C++ build tools with a Windows
 SDK. Copy `victory.example.toml` to `victory.toml` and set your paths there,
 outside this folder.
 
+### The launcher (`VIctory.cmd`)
+
+Double-click `VIctory.cmd` (or run it from a terminal). It asks once for the
+folder of your copy of the game and keeps it in
+`%LOCALAPPDATA%\VIctory\game-dir.txt` (`VICTORY_GAME_DIR` wins if set), and
+offers to build VIctory if it is not built yet. Then:
+
+| Choice | What it does |
+|---|---|
+| 1 Play | `scripts\play.ps1` with its settings |
+| 2 Play, safe mode | `-Safe`: without the newest, faster ways (try it when something is wrong) |
+| 3 Prepare | `-Prepare`: every shader translated ahead of time, then the pipelines earlier runs used (before the first run; can be stopped and go on later) |
+| 4 Test run | `-Memory -Census` with the log at info level, written by `victory.exe` to `%LOCALAPPDATA%\VIctory\runs\test-<date>-<time>\` (`log.txt`, `output.txt`, and `pc.txt`: Windows, CPU, RAM, GPU and driver, the VIctory commit, the run's length; no names of the PC or its user). Play about ten minutes, most of it in the open world, then quit; it counts the measuring lines, shows the last shadow-mode line and opens the folder |
+| 5 | choose another game folder |
+| 6 | build (`cargo build --locked --profile diag -p victory --features diagnostics`) |
+
+`VIctory.cmd 4` starts the test run directly. The log can hold paths of your
+PC (the game folder): look it over before sending it to anyone.
+
+The launcher runs PowerShell with `-ExecutionPolicy Bypass` for its own two
+scripts only. **It has not been run on Windows yet** (written and reviewed on
+macOS); `scripts\play.ps1` and `Play-VIctory.cmd` work without it.
+
 ### The RTX launcher (`Play-VIctory.cmd`)
 
 ```powershell
@@ -135,6 +173,8 @@ scripts\play.ps1 -Exe <path of your copy's executable>
 - `-Census` is a mapping run of the title's own code that changes nothing:
   `VICTORY_CALLERS=256` and `VICTORY_ALLOCATORS=1` (below).
 - `-More @{VICTORY_...='...'}` passes other settings.
+- `-LogTo <folder>`: `victory.exe` writes its output to `output.txt` and its
+  log to `log.txt` there (what the launcher's test run uses).
 
 ### Before the first run: every shader ahead of time
 
@@ -275,11 +315,18 @@ what kind of PC (one memory, a discrete card, a resizable BAR) it takes the
 adapter for. Step 1, shadow mode (`VICTORY_UMEM=shadow`), is built: it
 counts the copies and logs what the plan would save; nothing is placed yet.
 
-Every change since the merge waits for a run on Windows: a memory map with and
-without `VICTORY_ALLOCATOR_TRIM=300`, and the log of a `-Prepare` and of ten
-minutes in the world, on each GPU there is. A `-Census` run's log is what the
-allocator hook (every block the title allocates and frees told to the layer)
-and the map of the title's graphics layer are made from.
+Every change since the merge waits for a run on Windows: the launcher's test
+run (choice 4: `-Memory -Census`, ten minutes in the world) on each GPU there
+is, and a run without those switches at the same place to compare. Its log
+gives the memory the switches free, what shadow mode says the plan would save,
+and the census from which the allocator hook (every block the title allocates
+and frees told to the layer) and the map of the title's graphics layer are
+made.
+
+After that, in order: the allocator hook; placing memory where shadow mode
+showed it pays (unified-memory steps 2-4); the title's list recording on
+several threads at the engine's level, so the one submitting thread stops
+setting the frame; the slowest shaders rewritten for the PC.
 
 ## Credits
 

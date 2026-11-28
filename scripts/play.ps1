@@ -18,6 +18,8 @@
 #               list calls (VICTORY_CALLERS=256, a line a minute) and what its allocator table holds
 #               (VICTORY_ALLOCATORS=1, at 30 s and 150 s). For the allocator hook and the port.
 # -More         other settings: -More @{VICTORY_PANEL='1'}
+# -LogTo        a folder: the run's output goes to output.txt there and its log to log.txt, written by
+#               victory.exe itself (the launcher's test run uses it).
 # -Prepare      instead of playing, translate every shader of your copy into the cache (victory shaders),
 #               then make the pipelines earlier runs drew with (victory warm --used), with the same
 #               settings as a run with the same switches, so that the run finds all of them made.
@@ -35,7 +37,8 @@ param(
     [switch]$Census,
     [ValidateSet('quality', 'balanced', 'performance')][string]$Fsr4K,
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
-    [hashtable]$More = @{}
+    [hashtable]$More = @{},
+    [string]$LogTo
 )
 $settings = @{
     VICTORY_TEXTURE_NO_WAIT = '1'; VICTORY_RELAY = '2'; VICTORY_WIDE_BACK = '1'; VICTORY_CARD_REHASH_RUNS = '1'
@@ -93,6 +96,16 @@ try {
         }
     } else {
         $Exe = (Resolve-Path $Exe).Path
-        & $victory run $Exe --execute
+        if ($LogTo) {
+            # Straight to the files: through PowerShell, Windows PowerShell 5.1 would wrap each
+            # line of the log as an error record. Start-Process does not quote its arguments.
+            New-Item -ItemType Directory -Force $LogTo | Out-Null
+            $run = Start-Process -FilePath (Resolve-Path $victory).Path -ArgumentList "run `"$Exe`" --execute" `
+                -WorkingDirectory (Get-Location).Path -NoNewWindow -Wait -PassThru `
+                -RedirectStandardOutput (Join-Path $LogTo 'output.txt') -RedirectStandardError (Join-Path $LogTo 'log.txt')
+            $global:LASTEXITCODE = $run.ExitCode
+        } else {
+            & $victory run $Exe --execute
+        }
     }
 } finally { Pop-Location }
