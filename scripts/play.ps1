@@ -34,7 +34,7 @@
 #               _DESCRIPTORS, _CBV, _GUARD, _JOURNAL: 57-75 ms frames to about 45 when they were measured).
 # -More         other settings: -More @{VICTORY_PANEL='1'}
 # -LogTo        a folder: the run's output goes to output.txt there and its log to log.txt, written by
-#               victory.exe itself (the launcher's test run uses it).
+#               victory.exe itself (the launchers use it); with -Prepare what it says goes to output.txt.
 # -Prepare      instead of playing, translate every shader of your copy into the cache (victory shaders),
 #               then make the pipelines earlier runs drew with (victory warm --used), with the same
 #               settings as a run with the same switches, so that the run finds all of them made.
@@ -107,6 +107,18 @@ $discarded = $inherited | Where-Object {
 if ($discarded) {
     Write-Host "Discarded inherited values for $($discarded.Name -join ', '). Use -More to pass them explicitly."
 }
+# A command of victory.exe. With -LogTo, what it says (both streams) is added to output.txt there,
+# through cmd.exe: Windows PowerShell 5.1 would wrap each line of a native program's errors.
+function Invoke-Victory([string[]]$arguments) {
+    if ($LogTo) {
+        New-Item -ItemType Directory -Force $LogTo | Out-Null
+        $out = Join-Path $LogTo 'output.txt'
+        $line = (@((Resolve-Path $victory).Path) + $arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
+        & cmd.exe /s /c " $line >> `"$out`" 2>&1 "
+    } else {
+        & $victory @arguments
+    }
+}
 Push-Location (Join-Path $PSScriptRoot '..')   # victory.toml is looked for here
 try {
     if ($Prepare) {
@@ -114,13 +126,13 @@ try {
         $where = @()
         if ($Exe) { $where = @(Split-Path (Resolve-Path $Exe).Path) }
         if ($Textures) {
-            & $victory textures @where
+            Invoke-Victory (@('textures') + $where)
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
-        & $victory shaders --gpu $Gpu @where
+        Invoke-Victory (@('shaders', '--gpu', $Gpu) + $where)
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         if ($Gpu -eq 'auto') {
-            & $victory warm --used
+            Invoke-Victory @('warm', '--used')
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         } else {
             Write-Host "Translations for $Gpu made; pipelines are made on a PC with that GPU (-Prepare there, or its first run)."

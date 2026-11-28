@@ -142,14 +142,30 @@ offers to build VIctory if it is not built yet. Then:
 `VIctory.cmd 4` starts the test run directly. The log can hold paths of your
 PC (the game folder): look it over before sending it to anyone.
 
-**In a window:** `VIctory-GUI.cmd` opens the same launcher as a small window
-(`scripts\launcher-gui.ps1`, Windows Forms: nothing to install): the game
-folder with a folder picker, the build, Safe mode and Ray tracing boxes, the
-GPU to prepare shaders for, and buttons for Play, Prepare shaders, Test run,
-Build and the folder of test runs. Each runs in a console window of its own
-that stays open afterwards, so what it said can be read. Both launchers keep
-the same game folder. If the window does not open, `VIctory.cmd` shows the
-same in a console.
+**In a window (no console):** double-click `VIctory-GUI.cmd`
+(`scripts\launcher-gui.ps1`, Windows Forms: nothing to install; its
+*Desktop shortcut* button puts one on the desktop). Everything is in the
+window:
+
+- **Game**: the folder of your copy (as dumped from your console), checked
+  for `game_scarlett_master.exe`, `shaders.rpf`, the archives and texture
+  files, and for `.part` files a copy left unfinished.
+- **VIctory**: *Build VIctory* (diag or release) runs cargo hidden, its output
+  in the window; a link to rustup.rs if Rust is not installed.
+- **Options**, kept for next time in `%LOCALAPPDATA%\VIctory\launcher.json`:
+  Safe mode, Ray tracing, Renderer patches (`-Port`), Texture cache
+  (`-Textures`), Memory measures, Map the game's code, Allocator hook,
+  Detailed log; Game threads (`-Affinity`), Unified memory (`-Umem`), FSR at
+  4K, the GPU to prepare shaders for, and more `VICTORY_` settings one a
+  line. Each says what it does when pointed at.
+- **Run**: Play, Prepare shaders (and the texture cache with that option),
+  Test run, Memory plan test (two runs, the second asked for when the first
+  ends), Stop, the runs folder. What a build or a run says shows below as it
+  goes and is kept in `%LOCALAPPDATA%\VIctory\runs\<kind>-<date>-<time>\`
+  (the last ten plain play sessions; every test run).
+
+Both launchers keep the same game folder. If the window does not open,
+`VIctory.cmd` shows the same in a console.
 
 The launchers run PowerShell with `-ExecutionPolicy Bypass` for their own
 scripts only. **They have not been run on Windows yet** (written and reviewed
