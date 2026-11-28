@@ -72,6 +72,9 @@ $settings = @{
     VICTORY_JOIN_COPIES = '1'; VICTORY_INDIRECT_WINDOW = '1'; VICTORY_RELAY_COPY = '1'; VICTORY_CARD_STEPS = '2'
     VICTORY_INDIRECT_BATCH = '2'; VICTORY_MAP_THREADS = '1'; VICTORY_TITLE_PRIORITIES = '0'; VICTORY_CARD_AWAKE = '1'
     VICTORY_SHOW_AFTER = '1'; VICTORY_AMBIENT = '0.8'
+    # The pipelines the game makes are written down, so that Prepare can make them ahead
+    # (victory warm --used) and a pipeline list can be passed to another PC.
+    VICTORY_PIPELINE_BOOK = '1'
 }
 if ($Build -eq 'diag') { $settings.VICTORY_D3D12_DRED = 'light' }
 if ($Safe) {

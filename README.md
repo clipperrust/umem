@@ -229,8 +229,18 @@ which profile its translations match. A wrong profile only costs cache misses,
 never a wrong shader.
 
 The driver's own pipelines are made on the PC that runs the title: `warm`
-makes those that earlier runs recorded (`VICTORY_PIPELINE_BOOK=1`), so a
-pipeline no run has used yet is still made the first time it is drawn.
+makes those that earlier runs recorded (`VICTORY_PIPELINE_BOOK=1`, on in
+`play.ps1` and the launchers), so a pipeline no run has used yet is still
+made the first time it is drawn.
+
+**A pipeline list from another PC** saves a first run most of that: `victory
+pipelines export <file>` (the window's *Export pipeline list*) writes the
+pipelines runs drew with: their keys, the hashes of the game's shaders they
+use and their graphics states, no code of the game. On another PC `victory
+pipelines import <file>` (*Import pipeline list*) finds those shaders in that
+PC's own copy of the game and adds the pipelines to its book; Prepare then
+makes them for its GPU and driver, and runs start them early while the game
+loads. One list serves NVIDIA and AMD alike. Close the game before importing.
 
 ### PC FidelityFX (FSR)
 

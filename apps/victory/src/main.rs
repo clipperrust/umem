@@ -9,6 +9,7 @@ mod alloc_hook;
 mod allocators;
 mod census;
 mod inspect;
+mod pipelines;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
 mod run;
@@ -142,6 +143,15 @@ enum Command {
         #[arg(long, value_parser = parse_jobs)]
         jobs: Option<usize>,
     },
+    /// Pass the pipelines earlier runs drew with from one PC to another (no
+    /// code of the game in the file): `export <file>` writes them, `import
+    /// <file>` finds their shaders in this PC's copy of the game and adds
+    /// them, so that Prepare (`warm --used`) makes them before the first run.
+    /// Close the game first.
+    Pipelines {
+        #[command(subcommand)]
+        what: PipelinesCommand,
+    },
     /// Make the host pipelines of every pipeline the title ever created
     /// (runs with `VICTORY_PIPELINE_BOOK=1` write them down), so that the
     /// driver's cache on disk has them before a run needs one: once per change
@@ -195,6 +205,19 @@ enum Command {
     Replay(replay::Replay),
     /// Show the resolved configuration and check it.
     Config,
+}
+
+#[derive(Subcommand)]
+enum PipelinesCommand {
+    /// Write the list of pipelines drawn with (every recorded one with --all).
+    Export {
+        file: PathBuf,
+        #[arg(long)]
+        all: bool,
+    },
+    /// Add a list's pipelines whose shaders this copy of the game has
+    /// (paths: the game's folder by default).
+    Import { file: PathBuf, paths: Vec<PathBuf> },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -265,6 +288,8 @@ fn main() -> Result<()> {
         }
         Command::Shaders { paths, jobs, list, gpu } => translate::precompile(paths, jobs, list, &gpu),
         Command::Textures { paths, jobs } => textures::run(paths, jobs),
+        Command::Pipelines { what: PipelinesCommand::Export { file, all } } => pipelines::export(&file, all),
+        Command::Pipelines { what: PipelinesCommand::Import { file, paths } } => pipelines::import(&file, paths),
         #[cfg(windows)]
         Command::Warm { jobs, limit, again, used, these } => warm::run(jobs, limit, again, used, these),
         Command::Run {

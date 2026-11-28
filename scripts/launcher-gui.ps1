@@ -60,7 +60,7 @@ function Save-Settings {
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'VIctory'
-$form.ClientSize = New-Object System.Drawing.Size(980, 772)
+$form.ClientSize = New-Object System.Drawing.Size(980, 812)
 $form.MinimumSize = New-Object System.Drawing.Size(900, 712)
 $form.StartPosition = 'CenterScreen'
 $font = New-Object System.Drawing.Font('Segoe UI', 9)
@@ -188,11 +188,21 @@ New-Action 'Plan' 'Memory plan test (2 runs)' 380 180 'Two runs at the same plac
 New-Action 'Stop' 'Stop' 566 90 'Ends what is running (the game, a build, or a preparation).'
 New-Action 'Runs' 'Open runs folder' 662 130 'The folders of earlier runs, with their logs.'
 New-Action 'Shortcut' 'Desktop shortcut' 798 146 'A shortcut on the desktop that opens this window.'
+# A second row: the pipeline list.
+$actBox.Height = 104
+function New-Action2([string]$name, [string]$text, [int]$x, [int]$w, [string]$tip) {
+    $b = Add-To $actBox (New-Object System.Windows.Forms.Button) $x 62 $w 32
+    $b.Text = $text
+    $tips.SetToolTip($b, $tip)
+    $buttons[$name] = $b
+}
+New-Action2 'Export' 'Export pipeline list...' 12 180 'Saves the pipelines your runs drew with to a file (no game code in it), for another PC: its first run then stutters far less.'
+New-Action2 'Import' 'Import pipeline list...' 198 180 'Adds a pipeline list from another PC: the shaders are taken from your copy of the game. Then press Prepare shaders.'
 
 # What is running, and what it says.
-$status = Add-To $form (New-Object System.Windows.Forms.Label) 12 456 956 20
+$status = Add-To $form (New-Object System.Windows.Forms.Label) 12 496 956 20
 $status.Text = 'Ready.'
-$log = Add-To $form (New-Object System.Windows.Forms.TextBox) 12 478 956 282
+$log = Add-To $form (New-Object System.Windows.Forms.TextBox) 12 518 956 282
 $log.Multiline = $true
 $log.ReadOnly = $true
 $log.ScrollBars = 'Both'
@@ -545,6 +555,40 @@ $buttons.Plan.Add_Click({
             Say "Both runs are done. Send the folder $($script:plan.Base) (look the logs over first: they can hold paths of your PC)."
             Start-Process explorer.exe $script:plan.Base
         }
+    }
+})
+
+# victory.exe with `arguments` (already quoted), hidden, what it says shown here.
+function Start-Victory([string]$name, [string]$arguments, [scriptblock]$done) {
+    $ready = Get-Ready
+    if (-not $ready) { return }
+    $dir = New-RunDir 'pipelines'
+    $out = Join-Path $dir 'output.txt'
+    $exe = Join-Path $root "target\$($ready.Build)\victory.exe"
+    Write-Note "$name"
+    $p = Start-Hidden 'cmd.exe' "/s /c `" `"$exe`" $arguments > `"$out`" 2>&1 `""
+    Start-Job2 $name $p @($out) $done
+}
+
+$buttons.Export.Add_Click({
+    if (Test-Busy) { return }
+    $dialog = New-Object System.Windows.Forms.SaveFileDialog
+    $dialog.Filter = 'Pipeline list (*.txt)|*.txt'
+    $dialog.FileName = 'victory-pipelines.txt'
+    if ($dialog.ShowDialog($form) -ne 'OK') { return }
+    Start-Victory 'Exporting the pipeline list' "pipelines export `"$($dialog.FileName)`"" $null
+})
+
+$buttons.Import.Add_Click({
+    if (Test-Busy) { return }
+    $ready = Get-Ready
+    if (-not $ready) { return }
+    $dialog = New-Object System.Windows.Forms.OpenFileDialog
+    $dialog.Filter = 'Pipeline list (*.txt)|*.txt|All files|*.*'
+    if ($dialog.ShowDialog($form) -ne 'OK') { return }
+    Start-Victory 'Importing the pipeline list' "pipelines import `"$($dialog.FileName)`" `"$($ready.Dir)`"" {
+        param($code)
+        if ($code -eq 0) { Say 'Imported. Press Prepare shaders now: it makes the imported pipelines for this PC.' }
     }
 })
 
