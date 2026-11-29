@@ -4467,7 +4467,7 @@ dependencies = [
 
 [[package]]
 name = "victory-launcher"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "serde",

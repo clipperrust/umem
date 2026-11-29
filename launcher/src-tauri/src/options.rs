@@ -1,0 +1,295 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+
+use crate::session::Action;
+
+pub type Environment = BTreeMap<String, String>;
+const PRESETS: &str = include_str!("../../../scripts/play-presets.json");
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Options {
+    pub console: String,
+    pub gpu: String,
+    pub affinity: String,
+    pub memory_plan: String,
+    pub fsr: String,
+    pub upscaler: String,
+    pub fsr_dir: String,
+    pub dlss_dir: String,
+    pub adapter: String,
+    pub output: String,
+    pub ray_tracing: bool,
+    pub renderer: bool,
+    pub textures: bool,
+    pub wave64: bool,
+    pub memory: bool,
+    pub census: bool,
+    pub alloc_hook: bool,
+    pub debug: bool,
+    pub panel: bool,
+    pub rtx_residency: bool,
+    pub fast_frames: bool,
+    pub keyboard_mouse: bool,
+    pub invert_mouse: bool,
+    pub mouse_sensitivity: String,
+    pub more: String,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            console: "series-s".into(),
+            gpu: "auto".into(),
+            affinity: String::new(),
+            memory_plan: String::new(),
+            fsr: String::new(),
+            upscaler: String::new(),
+            fsr_dir: String::new(),
+            dlss_dir: String::new(),
+            adapter: String::new(),
+            output: String::new(),
+            ray_tracing: false,
+            renderer: false,
+            textures: false,
+            wave64: false,
+            memory: false,
+            census: false,
+            alloc_hook: false,
+            debug: false,
+            panel: false,
+            rtx_residency: false,
+            fast_frames: false,
+            keyboard_mouse: false,
+            invert_mouse: false,
+            mouse_sensitivity: String::new(),
+            more: String::new(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Presets {
+    default: Environment,
+    diagnostics: Environment,
+    safe: Environment,
+    fast: Environment,
+    memory: Environment,
+    memory_diagnostics: Environment,
+    census: Environment,
+    rtx_residency: Environment,
+}
+
+impl Options {
+    pub fn validate(&self) -> Result<()> {
+        for (name, value, allowed) in [
+            (
+                "Console profile",
+                &self.console,
+                &["series-s", "series-x"][..],
+            ),
+            ("Shader target", &self.gpu, &["auto", "nvidia", "amd"]),
+            (
+                "Game threads",
+                &self.affinity,
+                &["", "title", "free", "spread"],
+            ),
+            (
+                "Unified memory",
+                &self.memory_plan,
+                &["", "off", "shadow", "place"],
+            ),
+            (
+                "4K upscaling",
+                &self.fsr,
+                &["", "quality", "balanced", "performance"],
+            ),
+            ("Starting upscaler", &self.upscaler, &["", "fsr", "dlss"]),
+        ] {
+            ensure!(allowed.contains(&value.as_str()), "Invalid {name} option.");
+        }
+        ensure!(
+            self.fsr.is_empty() || self.console == "series-x",
+            "Select Series X to use 4K upscaling."
+        );
+        ensure!(
+            [
+                "",
+                "1280x720",
+                "1664x936",
+                "1920x1080",
+                "2560x1440",
+                "3840x2160"
+            ]
+            .contains(&self.output.as_str()),
+            "Invalid render resolution."
+        );
+        ensure!(
+            self.output.is_empty() || (self.console == "series-x" && self.fsr.is_empty()),
+            "A custom render resolution requires Series X with 4K upscaling off."
+        );
+        ensure!(
+            self.mouse_sensitivity.is_empty()
+                || self
+                    .mouse_sensitivity
+                    .parse::<f32>()
+                    .is_ok_and(|value| value.is_finite() && value > 0.0),
+            "Mouse sensitivity must be greater than zero."
+        );
+        self.overrides()?;
+        Ok(())
+    }
+
+    fn overrides(&self) -> Result<Environment> {
+        let mut result = Environment::new();
+        for (index, line) in self.more.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let error = || {
+                format!(
+                    "Extra switches line {} must use VICTORY_NAME=value.",
+                    index + 1
+                )
+            };
+            let (key, value) = line.split_once('=').with_context(error)?;
+            let key = key.trim();
+            let suffix = key.strip_prefix("VICTORY_").with_context(error)?;
+            ensure!(
+                !suffix.is_empty()
+                    && suffix
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                    && !value.contains('\0'),
+                "{}",
+                error()
+            );
+            ensure!(
+                !matches!(
+                    key,
+                    "VICTORY_GAME_DIR"
+                        | "VICTORY_NO_CONSOLE"
+                        | "VICTORY_RELAUNCHED_FROM"
+                        | "VICTORY_FSR_4K"
+                ),
+                "Use the launcher controls for {key}."
+            );
+            result.insert(key.to_string(), value.trim().to_string());
+        }
+        Ok(result)
+    }
+
+    pub fn environment(&self, action: Action, safe_mode: bool, base: &Path) -> Result<Environment> {
+        self.validate()?;
+        let presets: Presets =
+            serde_json::from_str(PRESETS).context("Could not load the launcher presets")?;
+        let mut environment = presets.default;
+        environment.extend(presets.diagnostics);
+        environment.extend(presets.fast);
+        environment.insert("VICTORY_RESIDENCY".into(), "1".into());
+        if self.rtx_residency {
+            environment.extend(presets.rtx_residency);
+            if std::env::var_os("VICTORY_CACHE_DIR").is_none_or(|path| path.is_empty()) {
+                environment.insert(
+                    "VICTORY_CACHE_DIR".into(),
+                    base.join("cache-pareto").to_string_lossy().into_owned(),
+                );
+            }
+        }
+
+        if self.memory || action.diagnostics() {
+            environment.extend(presets.memory);
+            environment.extend(presets.memory_diagnostics);
+        }
+        if self.census || action.diagnostics() {
+            environment.extend(presets.census);
+        }
+        for (enabled, switch, value) in [
+            (self.ray_tracing, "VICTORY_BVH_BUILDER", "1"),
+            (self.textures, "VICTORY_BCPACK_CACHE", "1"),
+            (self.wave64, "VICTORY_WAVE_WIDE", "safe"),
+            (self.alloc_hook, "VICTORY_ALLOC_HOOK", "1"),
+            (self.panel, "VICTORY_PANEL", "1"),
+            (self.fast_frames, "VICTORY_FRAME_INTERVAL_MS", "16.667"),
+            (self.keyboard_mouse, "VICTORY_KBM_GTA", "1"),
+            (self.invert_mouse, "VICTORY_MOUSE_INVERT_Y", "1"),
+        ] {
+            if enabled {
+                environment.insert(switch.into(), value.into());
+            }
+        }
+        if self.renderer || action.memory_comparison().is_some() {
+            for name in ["CONSTANTS", "DESCRIPTORS", "CBV", "GUARD", "JOURNAL"] {
+                environment.insert(format!("VICTORY_PORT_{name}"), "1".into());
+            }
+        }
+        for (key, value) in [
+            ("VICTORY_AFFINITY", self.affinity.as_str()),
+            ("VICTORY_UMEM", self.memory_plan.as_str()),
+            ("VICTORY_FSR_4K", self.fsr.as_str()),
+            (
+                "VICTORY_UPSCALER",
+                if self.fsr.is_empty() {
+                    ""
+                } else {
+                    self.upscaler.as_str()
+                },
+            ),
+            ("VICTORY_FIDELITYFX_DIR", self.fsr_dir.trim()),
+            ("VICTORY_DLSS_DIR", self.dlss_dir.trim()),
+            ("VICTORY_D3D12_ADAPTER", self.adapter.trim()),
+            ("VICTORY_OUTPUT", self.output.as_str()),
+            ("VICTORY_MOUSE_SENS", self.mouse_sensitivity.as_str()),
+            ("VICTORY_LOG", if self.debug { "debug" } else { "info" }),
+        ] {
+            if !value.is_empty() {
+                environment.insert(key.into(), value.into());
+            }
+        }
+        environment.extend(self.overrides()?);
+        if safe_mode {
+            for key in [
+                "VICTORY_THIN",
+                "VICTORY_JOIN_PARTS",
+                "VICTORY_UPLOAD_AHEAD",
+                "VICTORY_CALLERS",
+            ] {
+                environment.remove(key);
+            }
+            environment.extend(presets.safe);
+        }
+        if let Some(mode) = action.memory_comparison() {
+            environment.insert("VICTORY_UMEM".into(), mode.into());
+        }
+        Ok(environment)
+    }
+
+    pub fn check_upscaling(&self) -> Result<()> {
+        if !self.fsr.is_empty() && !self.fsr_dir.trim().is_empty() {
+            let folder = PathBuf::from(self.fsr_dir.trim());
+            ensure!(
+                folder.join("amd_fidelityfx_upscaler_dx12.dll").is_file(),
+                "Choose the AMD FidelityFX folder containing amd_fidelityfx_upscaler_dx12.dll."
+            );
+        }
+        if !self.fsr.is_empty() && !self.dlss_dir.trim().is_empty() {
+            let folder = PathBuf::from(self.dlss_dir.trim());
+            for file in [
+                "sl.interposer.dll",
+                "sl.common.dll",
+                "sl.dlss.dll",
+                "nvngx_dlss.dll",
+            ] {
+                ensure!(
+                    folder.join(file).is_file(),
+                    "The DLSS folder is missing {file}."
+                );
+            }
+        }
+        Ok(())
+    }
+}

@@ -4,12 +4,20 @@ const primary = byId("primary");
 const details = byId("details");
 const dialog = byId("confirm");
 const safeMode = byId("safe-mode");
-const actionNames = { play: "Game session", test: "Test run", prepare: "Shader preparation" };
+const settings = byId("settings");
+const settingsForm = byId("settings-form");
+const settingsFields = [...settingsForm.querySelectorAll("[name]")];
+const actionNames = {
+  play: "Game session", test: "Test run", prepare: "Shader preparation",
+  memoryLearn: "Memory comparison · Learning", memoryApply: "Memory comparison · Applying",
+  pipelineImport: "Pipeline import", pipelineExport: "Pipeline export",
+};
 
 let snapshot;
 let pending = false;
 let readVersion = 0;
 let priorOutcome;
+let settingsDirty = false;
 
 function error(message) {
   const notice = byId("error");
@@ -24,7 +32,7 @@ function render() {
   const stopping = active && snapshot.run.stage === "Stopping…";
   const available = Boolean(snapshot?.windows);
   const canRun = available && snapshot.engineReady && gameReady && !active && !pending;
-  const canChoose = available && !active && !pending;
+  const canChoose = Boolean(snapshot) && !active && !pending;
 
   let label = "Checking setup";
   let tone = "neutral";
@@ -34,14 +42,20 @@ function render() {
   let kind = "choose";
   let disabled = !canChoose;
   if (snapshot && !available) {
-    label = "Windows PC required";
-    tone = "attention";
-    instructions = "Install VIctory Launcher on a Windows 10 or 11 PC to play.";
+    label = "Desktop preview";
+    instructions = gameFolder
+      ? "Your folder is saved. Open Advanced options to try the settings."
+      : "Choose any folder to try the picker. You can also open Advanced options.";
+    if (gameFolder) {
+      button = "Change game folder";
+    }
   } else if (active) {
     label = actionNames[snapshot.run.action];
     tone = "ready";
     instructions = snapshot.run.action === "prepare"
       ? "You can leave this window open while VIctory prepares your shaders."
+      : snapshot.run.action.startsWith("pipeline")
+      ? "VIctory is processing the pipeline list."
       : "The game opens in its own window. Startup can take a few minutes.";
     button = stopping ? "Stopping…" : "Stop session";
     symbol = "■";
@@ -75,18 +89,27 @@ function render() {
   const folderPath = byId("folder-path");
   folderPath.textContent = gameFolder || "No folder selected";
   folderPath.title = gameFolder || "";
-  byId("change-folder").hidden = !gameReady;
+  byId("change-folder").hidden = !available || !gameReady;
   byId("change-folder").disabled = !canChoose;
+  byId("preview-note").hidden = !snapshot || available;
   byId("prepare").disabled = !canRun || !snapshot?.shadersReady;
   byId("prepare-note").textContent = gameReady && !snapshot.shadersReady
     ? "This folder needs shaders.rpf to prepare shaders."
-    : "Prepare game graphics ahead of time to reduce first-run stutter.";
+    : "Builds graphics shaders ahead of time to reduce stutter. You can stop it and resume later.";
   byId("test").disabled = !canRun;
   safeMode.disabled = !canRun;
   byId("all-logs").disabled = !available;
+  byId("advanced").disabled = !snapshot || active || pending;
+  for (const id of ["memory-learn", "memory-apply", "pipeline-import", "pipeline-export"]) {
+    byId(id).disabled = !canRun || settingsDirty;
+  }
+  byId("memory-apply-setting").hidden = !snapshot?.comparisonReady;
 
   const session = byId("session");
   session.hidden = !snapshot?.run;
+  const continueComparison = byId("continue-comparison");
+  continueComparison.hidden = !snapshot?.comparisonReady || snapshot.run?.action !== "memoryLearn";
+  continueComparison.disabled = !canRun;
   if (snapshot?.run) {
     const { action, outcome, stage } = snapshot.run;
     session.dataset.outcome = outcome || "running";
@@ -150,6 +173,90 @@ function run(action) {
   return perform("start_action", { action, safeMode: safeMode.checked });
 }
 
+function settingsError(message) {
+  byId("settings-error").textContent = message;
+  byId("settings-error").hidden = !message;
+}
+
+function markSettingsDirty() {
+  settingsDirty = true;
+  render();
+}
+
+async function openSettings() {
+  if (pending) return;
+  pending = true;
+  render();
+  try {
+    const options = await invoke("load_options");
+    for (const field of settingsFields) {
+      if (field.type === "checkbox") field.checked = options[field.name];
+      else field.value = options[field.name];
+    }
+    settingsDirty = false;
+    settingsError("");
+    settings.showModal();
+  } catch (failure) {
+    error(String(failure));
+  } finally {
+    pending = false;
+    render();
+  }
+}
+
+settingsForm.addEventListener("input", markSettingsDirty);
+settingsForm.elements.fsr.addEventListener("change", () => {
+  if (settingsForm.elements.fsr.value) {
+    settingsForm.elements.console.value = "series-x";
+    settingsForm.elements.output.value = "";
+  }
+});
+settingsForm.elements.output.addEventListener("change", () => {
+  if (settingsForm.elements.output.value) {
+    settingsForm.elements.console.value = "series-x";
+    settingsForm.elements.fsr.value = "";
+  }
+});
+settingsForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (pending) return;
+  pending = true;
+  render();
+  const options = Object.fromEntries(settingsFields.map((field) => [
+    field.name, field.type === "checkbox" ? field.checked : field.value,
+  ]));
+  settingsError("");
+  try {
+    await invoke("save_options", { options });
+    settings.close();
+  } catch (failure) {
+    settingsError(String(failure));
+  } finally {
+    pending = false;
+    render();
+  }
+});
+for (const button of settingsForm.querySelectorAll("[data-upscaler-folder]")) {
+  button.addEventListener("click", async () => {
+    if (pending) return;
+    pending = true;
+    render();
+    const dlss = button.dataset.upscalerFolder === "dlss";
+    try {
+      const path = await invoke("choose_upscaler_folder", { dlss });
+      if (path) {
+        settingsForm.elements[dlss ? "dlssDir" : "fsrDir"].value = path;
+        markSettingsDirty();
+      }
+    } catch (failure) {
+      settingsError(String(failure));
+    } finally {
+      pending = false;
+      render();
+    }
+  });
+}
+
 function confirmAction(title, text, button, callback) {
   byId("confirm-title").textContent = title;
   byId("confirm-text").textContent = text;
@@ -180,6 +287,26 @@ primary.addEventListener("click", () => {
   }
 });
 byId("change-folder").addEventListener("click", () => perform("choose_game"));
+byId("advanced").addEventListener("click", openSettings);
+byId("settings-cancel").addEventListener("click", () => settings.close());
+byId("memory-learn").addEventListener("click", () => {
+  settings.close();
+  confirmAction("Start a memory learning run", "Play for about ten minutes, then quit normally. For the apply run, load the same save and visit the same place.", "Start learning", () => run("memoryLearn"));
+});
+function applyComparison() {
+  confirmAction("Apply the memory plan", "Load the same save and visit the same place. Use the logs from both runs to compare results.", "Start apply run", () => run("memoryApply"));
+}
+byId("continue-comparison").addEventListener("click", applyComparison);
+byId("memory-apply").addEventListener("click", () => {
+  settings.close();
+  applyComparison();
+});
+for (const [id, shouldImport] of [["pipeline-import", true], ["pipeline-export", false]]) {
+  byId(id).addEventListener("click", () => {
+    settings.close();
+    perform("transfer_pipeline_list", { import: shouldImport });
+  });
+}
 byId("prepare").addEventListener("click", () => run("prepare"));
 byId("test").addEventListener("click", () => {
   confirmAction("Record a test run", "Play for about ten minutes, then quit the game normally. Use Open session folder to find the logs after the run.", "Start test run", () => run("test"));

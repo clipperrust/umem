@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -11,11 +10,11 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::options::{Environment, Options};
 use crate::process::ManagedChild;
 
 pub const GAME_EXE: &str = "game_scarlett_master.exe";
 const SHADERS: &str = "shaders.rpf";
-const PRESETS: &str = include_str!("../../../scripts/play-presets.json");
 const SETTINGS_FILE: &str = "launcher-game.json";
 const PATH_VARIABLES: &[&str] = &[
     "VICTORY_CONFIG",
@@ -26,7 +25,7 @@ const PATH_VARIABLES: &[&str] = &[
     "VICTORY_DLSS_DIR",
 ];
 
-type Environment = BTreeMap<String, String>;
+const OPTIONS_FILE: &str = "launcher-options.json";
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,7 +33,13 @@ pub enum Action {
     Play,
     Prepare,
     Test,
+    MemoryLearn,
+    MemoryApply,
+    PipelineImport,
+    PipelineExport,
 }
+
+type Steps = Vec<(&'static str, Vec<OsString>)>;
 
 impl Action {
     fn name(self) -> &'static str {
@@ -42,31 +47,103 @@ impl Action {
             Self::Play => "play",
             Self::Prepare => "prepare",
             Self::Test => "test",
+            Self::MemoryLearn => "memory-learn",
+            Self::MemoryApply => "memory-apply",
+            Self::PipelineImport => "pipeline-import",
+            Self::PipelineExport => "pipeline-export",
         }
     }
 
-    fn steps(self, game: &Path) -> Vec<(&'static str, Vec<OsString>)> {
+    pub fn diagnostics(self) -> bool {
+        matches!(self, Self::Test | Self::MemoryLearn | Self::MemoryApply)
+    }
+
+    pub fn memory_comparison(self) -> Option<&'static str> {
         match self {
-            Self::Play | Self::Test => vec![(
-                "Game process running",
-                vec![
-                    "run".into(),
-                    game.join(GAME_EXE).into(),
-                    "--console".into(),
-                    "series-s".into(),
-                    "--execute".into(),
-                ],
-            )],
-            Self::Prepare => vec![
-                (
+            Self::MemoryLearn => Some("shadow"),
+            Self::MemoryApply => Some("place"),
+            _ => None,
+        }
+    }
+
+    fn steps(
+        self,
+        game: &Path,
+        options: &Options,
+        file: Option<PathBuf>,
+        environment: &Environment,
+    ) -> Result<Steps> {
+        match self {
+            Self::Play | Self::Test | Self::MemoryLearn | Self::MemoryApply => {
+                options.check_upscaling()?;
+                Ok(vec![(
+                    "Game process running",
+                    vec![
+                        "run".into(),
+                        game.join(GAME_EXE).into(),
+                        "--console".into(),
+                        options.console.as_str().into(),
+                        "--execute".into(),
+                    ],
+                )])
+            }
+            Self::Prepare => {
+                let mut steps = Vec::new();
+                if environment
+                    .get("VICTORY_BCPACK_CACHE")
+                    .is_some_and(|value| value == "1")
+                {
+                    steps.push((
+                        "Preparing the texture cache",
+                        vec!["textures".into(), game.into()],
+                    ));
+                }
+                steps.push((
                     "Translating shaders",
-                    vec!["shaders".into(), "--gpu".into(), "auto".into(), game.into()],
-                ),
-                (
-                    "Preparing saved pipelines",
-                    vec!["warm".into(), "--used".into()],
-                ),
-            ],
+                    vec![
+                        "shaders".into(),
+                        "--gpu".into(),
+                        options.gpu.as_str().into(),
+                        game.into(),
+                    ],
+                ));
+                if options.gpu == "auto" {
+                    steps.push((
+                        "Preparing saved pipelines",
+                        vec!["warm".into(), "--used".into()],
+                    ));
+                }
+                Ok(steps)
+            }
+            Self::PipelineImport | Self::PipelineExport => {
+                let file = file.context("Choose a pipeline list file.")?;
+                let args = if matches!(self, Self::PipelineImport) {
+                    vec![
+                        "pipelines".into(),
+                        "import".into(),
+                        file.into(),
+                        game.into(),
+                    ]
+                } else {
+                    victory_core::ensure_outside_repo(&file)?;
+                    vec!["pipelines".into(), "export".into(), file.into()]
+                };
+                Ok(vec![("Processing the pipeline list", args)])
+            }
+        }
+    }
+
+    fn complete(self) -> &'static str {
+        match self {
+            Self::Play => "Game closed",
+            Self::Prepare => "Shaders are ready",
+            Self::Test => "Test run finished",
+            Self::MemoryLearn => "Learning run finished. Start the apply run from the same save.",
+            Self::MemoryApply => "Memory plan comparison finished",
+            Self::PipelineImport => {
+                "Pipeline list imported. Use Prepare shaders with this PC’s GPU."
+            }
+            Self::PipelineExport => "Pipeline list exported",
         }
     }
 }
@@ -102,12 +179,15 @@ pub struct Snapshot {
     engine_ready: bool,
     windows: bool,
     run: Option<RunStatus>,
+    comparison_ready: bool,
 }
 
 #[derive(Default)]
 struct State {
     game: Option<PathBuf>,
     run: Option<Run>,
+    options: Options,
+    comparison: Option<(Options, bool)>,
 }
 
 pub struct Launcher {
@@ -119,8 +199,12 @@ impl Launcher {
     pub fn new(base: PathBuf) -> Self {
         let game = read_game(&base);
         Self {
+            state: Mutex::new(State {
+                game,
+                options: read_options(&base),
+                ..State::default()
+            }),
             base,
-            state: Mutex::new(State { game, run: None }),
         }
     }
 
@@ -137,6 +221,7 @@ impl Launcher {
             engine_ready: engine(&self.base).is_some(),
             windows: cfg!(windows),
             game_folder,
+            comparison_ready: state.comparison.is_some(),
             run: state.run.as_ref().map(|run| run.status.clone()),
         }
     }
@@ -145,22 +230,46 @@ impl Launcher {
         self.state.lock().unwrap().game.clone()
     }
 
-    pub fn save_game(&self, folder: PathBuf) -> Result<()> {
+    pub fn save_game(&self, folder: PathBuf, require_game_files: bool) -> Result<()> {
         let mut state = self.state.lock().unwrap();
         ensure!(
             !is_running(&state),
             "Wait for the current session to finish."
         );
-        validate_game(&folder)?;
-        let save = || -> Result<()> {
-            fs::create_dir_all(&self.base)?;
-            let mut file = tempfile::NamedTempFile::new_in(&self.base)?;
-            serde_json::to_writer(&mut file, &folder)?;
-            file.persist(self.base.join(SETTINGS_FILE))?;
-            Ok(())
-        };
-        save().context("Could not remember your game folder")?;
+        if require_game_files {
+            validate_game(&folder)?;
+        } else {
+            ensure!(folder.is_dir(), "Choose an existing folder.");
+        }
+        self.save(SETTINGS_FILE, &folder)
+            .context("Could not remember your game folder")?;
         state.game = Some(folder);
+        state.comparison = None;
+        Ok(())
+    }
+
+    pub fn options(&self) -> Options {
+        self.state.lock().unwrap().options.clone()
+    }
+
+    pub fn save_options(&self, options: Options) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        ensure!(
+            !is_running(&state),
+            "Wait for the current session to finish."
+        );
+        options.validate()?;
+        self.save(OPTIONS_FILE, &options)
+            .context("Could not save launcher options")?;
+        state.options = options;
+        Ok(())
+    }
+
+    fn save(&self, name: &str, value: &impl Serialize) -> Result<()> {
+        fs::create_dir_all(&self.base)?;
+        let mut file = tempfile::NamedTempFile::new_in(&self.base)?;
+        serde_json::to_writer(&mut file, value)?;
+        file.persist(self.base.join(name))?;
         Ok(())
     }
 
@@ -168,7 +277,12 @@ impl Launcher {
         is_running(&self.state.lock().unwrap())
     }
 
-    pub fn start(self: &Arc<Self>, action: Action, safe_mode: bool) -> Result<()> {
+    pub fn start(
+        self: &Arc<Self>,
+        action: Action,
+        safe_mode: bool,
+        file: Option<PathBuf>,
+    ) -> Result<()> {
         ensure!(cfg!(windows), "Playing requires a Windows 10 or 11 PC.");
         let mut state = self.state.lock().unwrap();
         ensure!(
@@ -189,7 +303,16 @@ impl Launcher {
         let engine = engine(&self.base).context(
             "The VIctory engine is missing. Reinstall VIctory Launcher using the setup file.",
         )?;
-        let environment = preset(action, safe_mode)?;
+        let (options, safe_mode) = if matches!(action, Action::MemoryApply) {
+            state
+                .comparison
+                .clone()
+                .context("Finish a learning run first.")?
+        } else {
+            (state.options.clone(), safe_mode)
+        };
+        let environment = options.environment(action, safe_mode, &self.base)?;
+        let steps = action.steps(&game, &options, file, &environment)?;
         let runs = self.base.join("runs");
         victory_core::ensure_outside_repo(&runs)?;
         fs::create_dir_all(&runs).context("Could not create your logs folder")?;
@@ -212,8 +335,23 @@ impl Launcher {
         // Keep the lock until the worker is registered, even if it finishes immediately.
         std::thread::Builder::new()
             .name("victory-session".into())
-            .spawn(move || launcher.work(action, &engine, &game, &folder, &environment, &stop))
+            .spawn(move || {
+                launcher.work(Session {
+                    action,
+                    engine,
+                    game,
+                    folder,
+                    options,
+                    environment,
+                    safe_mode,
+                    steps,
+                    stop,
+                })
+            })
             .context("Could not start the session worker")?;
+        if matches!(action, Action::MemoryLearn) {
+            state.comparison = None;
+        }
         state.run = Some(run);
         Ok(())
     }
@@ -249,38 +387,37 @@ impl Launcher {
         Ok(sections.join("\n\n"))
     }
 
-    fn work(
-        &self,
-        action: Action,
-        engine: &Engine,
-        game: &Path,
-        folder: &Path,
-        environment: &Environment,
-        stop: &AtomicBool,
-    ) {
+    fn work(&self, session: Session) {
+        let Session {
+            action,
+            engine,
+            game,
+            folder,
+            options,
+            environment,
+            safe_mode,
+            steps,
+            stop,
+        } = session;
         let started = Instant::now();
         let report = folder.join("session.txt");
         let _ = fs::write(
             &report,
             format!(
-                "VIctory Launcher {}\nAction: {}\nConsole profile: Series S\nSafe mode: {}\n",
+                "VIctory Launcher {}\nAction: {}\nConsole profile: {}\nSafe mode: {}\n",
                 env!("CARGO_PKG_VERSION"),
                 action.name(),
-                environment.contains_key("VICTORY_UNDER_WIDE"),
+                options.console,
+                safe_mode,
             ),
         );
         let (outcome, detail) =
-            match self.run_steps(action, engine, game, folder, environment, stop) {
+            match self.run_steps(&engine, &game, &folder, &environment, steps, &stop) {
                 Ok(outcome) => (outcome, None),
                 Err(error) => (Outcome::Failed, Some(format!("{error:#}"))),
             };
         let stage = match outcome {
-            Outcome::Complete => match action {
-                Action::Play => "Game closed",
-                Action::Prepare => "Shaders are ready",
-                Action::Test => "Test run finished",
-            }
-            .into(),
+            Outcome::Complete => action.complete().into(),
             Outcome::Stopped => "Session stopped".into(),
             Outcome::Failed => detail.expect("failures have a description"),
         };
@@ -291,7 +428,11 @@ impl Launcher {
                 started.elapsed().as_secs()
             );
         }
-        if let Some(run) = self.state.lock().unwrap().run.as_mut() {
+        let mut state = self.state.lock().unwrap();
+        if matches!((action, outcome), (Action::MemoryLearn, Outcome::Complete)) {
+            state.comparison = Some((options, safe_mode));
+        }
+        if let Some(run) = state.run.as_mut() {
             run.status.stage = stage;
             run.status.outcome = Some(outcome);
         }
@@ -299,17 +440,17 @@ impl Launcher {
 
     fn run_steps(
         &self,
-        action: Action,
         engine: &Engine,
         game: &Path,
         folder: &Path,
         environment: &Environment,
+        steps: Steps,
         stop: &AtomicBool,
     ) -> Result<Outcome> {
         let mut output =
             File::create(folder.join("output.txt")).context("Could not open output.txt")?;
         let log = File::create(folder.join("log.txt")).context("Could not open log.txt")?;
-        for (stage, arguments) in action.steps(game) {
+        for (stage, arguments) in steps {
             if stop.load(Ordering::Relaxed) {
                 return Ok(Outcome::Stopped);
             }
@@ -429,38 +570,23 @@ fn engine(base: &Path) -> Option<Engine> {
     None
 }
 
-#[derive(Deserialize)]
-struct Presets {
-    default: Environment,
-    diagnostics: Environment,
-    safe: Environment,
-    fast: Environment,
-    memory: Environment,
-    memory_diagnostics: Environment,
-    census: Environment,
+struct Session {
+    action: Action,
+    engine: Engine,
+    game: PathBuf,
+    folder: PathBuf,
+    options: Options,
+    environment: Environment,
+    safe_mode: bool,
+    steps: Steps,
+    stop: Arc<AtomicBool>,
 }
 
-fn preset(action: Action, safe_mode: bool) -> Result<Environment> {
-    let presets: Presets =
-        serde_json::from_str(PRESETS).context("Could not load the launcher settings")?;
-    let mut environment = presets.default;
-    environment.extend(presets.diagnostics);
-    environment.extend(if safe_mode {
-        presets.safe
-    } else {
-        presets.fast
-    });
-    environment.insert("VICTORY_RESIDENCY".into(), "1".into());
-    environment.insert("VICTORY_LOG".into(), "info".into());
-    if matches!(action, Action::Test) {
-        environment.extend(presets.memory);
-        environment.extend(presets.memory_diagnostics);
-        // The caller census requires VICTORY_THIN, which safe mode leaves off.
-        if !safe_mode {
-            environment.extend(presets.census);
-        }
-    }
-    Ok(environment)
+fn read_options(base: &Path) -> Options {
+    fs::read(base.join(OPTIONS_FILE))
+        .ok()
+        .and_then(|data| serde_json::from_slice(&data).ok())
+        .unwrap_or_default()
 }
 
 fn read_tail(path: &Path) -> io::Result<String> {
@@ -497,32 +623,118 @@ mod tests {
             File::create(path.join(GAME_EXE)).unwrap();
         }
         let launcher = Launcher::new(base.clone());
-        assert!(launcher.save_game(directory.path().into()).is_err());
-        launcher.save_game(first.clone()).unwrap();
+        assert!(launcher.save_game(directory.path().into(), true).is_err());
+        launcher.save_game(first.clone(), true).unwrap();
         assert_eq!(Launcher::new(base.clone()).game_folder(), Some(first));
-        launcher.save_game(second.clone()).unwrap();
+        launcher.save_game(second.clone(), true).unwrap();
         assert_eq!(Launcher::new(base).game_folder(), Some(second));
+    }
+
+    #[test]
+    fn preview_can_remember_a_folder_without_game_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let base = directory.path().join("settings");
+        Launcher::new(base.clone())
+            .save_game(directory.path().into(), false)
+            .unwrap();
+        let launcher = Launcher::new(base);
+        assert_eq!(launcher.game_folder().as_deref(), Some(directory.path()));
+        assert!(!launcher.snapshot().game_ready);
     }
 
     #[test]
     fn launches_the_engine_with_the_game_as_one_argument() {
         let game = Path::new("My game & files");
-        let steps = Action::Play.steps(game);
+        let options = Options::default();
+        let environment = options.environment(Action::Play, false, game).unwrap();
+        let steps = Action::Play
+            .steps(game, &options, None, &environment)
+            .unwrap();
         assert_eq!(steps[0].1[1], game.join(GAME_EXE).into_os_string());
         assert_eq!(steps[0].1[3], "series-s");
-        assert_eq!(Action::Prepare.steps(game)[1].1, ["warm", "--used"]);
+        assert_eq!(
+            Action::Prepare
+                .steps(game, &options, None, &environment)
+                .unwrap()[1]
+                .1,
+            ["warm", "--used"]
+        );
     }
 
     #[test]
     fn picks_matching_shader_and_game_presets() {
-        let play = preset(Action::Play, false).unwrap();
-        assert_eq!(play, preset(Action::Prepare, false).unwrap());
-        let test = preset(Action::Test, false).unwrap();
+        let options = Options::default();
+        let base = Path::new(".");
+        let play = options.environment(Action::Play, false, base).unwrap();
+        assert_eq!(
+            play,
+            options.environment(Action::Prepare, false, base).unwrap()
+        );
+        let test = options.environment(Action::Test, false, base).unwrap();
         assert_eq!(test["VICTORY_CALLERS"], "256");
         assert_eq!(test["VICTORY_UMEM"], "shadow");
-        let safe = preset(Action::Play, true).unwrap();
+        let safe = options.environment(Action::Play, true, base).unwrap();
         assert_eq!(safe["VICTORY_LAND_ECHO"], "0");
         assert!(!safe.contains_key("VICTORY_THIN"));
+    }
+
+    #[test]
+    fn advanced_options_persist_and_drive_shader_preparation() {
+        let directory = tempfile::tempdir().unwrap();
+        let base = directory.path();
+        let options = Options {
+            gpu: "nvidia".into(),
+            wave64: true,
+            textures: true,
+            keyboard_mouse: true,
+            ..Options::default()
+        };
+        Launcher::new(base.into()).save_options(options).unwrap();
+        let options = Launcher::new(base.into()).options();
+        let environment = options.environment(Action::Prepare, false, base).unwrap();
+        let steps = Action::Prepare
+            .steps(base, &options, None, &environment)
+            .unwrap();
+        assert_eq!(environment["VICTORY_WAVE_WIDE"], "safe");
+        assert_eq!(environment["VICTORY_KBM_GTA"], "1");
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].1[0], "textures");
+        assert_eq!(steps[1].1[2], "nvidia");
+    }
+
+    #[test]
+    fn comparison_applies_the_learned_mode_and_rejects_invalid_options() {
+        let options = Options {
+            more: "VICTORY_UMEM=off\nVICTORY_RESIDENCY_LIMITED=1".into(),
+            ..Options::default()
+        };
+        let base = Path::new(".");
+        let learn = options
+            .environment(Action::MemoryLearn, false, base)
+            .unwrap();
+        let apply = options
+            .environment(Action::MemoryApply, false, base)
+            .unwrap();
+        assert_eq!(learn["VICTORY_UMEM"], "shadow");
+        assert_eq!(apply["VICTORY_UMEM"], "place");
+        assert_eq!(apply["VICTORY_PORT_CONSTANTS"], "1");
+        assert_eq!(apply["VICTORY_RESIDENCY_LIMITED"], "1");
+        assert!(
+            Options {
+                fsr: "quality".into(),
+                ..Options::default()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            Options {
+                more: "VICTORY_GAME_DIR=x".into(),
+                ..Options::default()
+            }
+            .validate()
+            .is_err()
+        );
     }
 
     #[test]

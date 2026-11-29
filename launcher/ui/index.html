@@ -11,7 +11,10 @@
     <header class="topbar">
       <div class="shell topbar-inner">
         <div class="brand"><span class="brand-icon" aria-hidden="true">V</span><span>VIctory <span class="brand-secondary">Launcher</span></span></div>
-        <button class="quiet" id="all-logs" type="button" disabled>Open logs <span aria-hidden="true">↗</span></button>
+        <div class="topbar-actions">
+          <button class="quiet" id="advanced" type="button" disabled>Advanced options</button>
+          <button class="quiet" id="all-logs" type="button" title="Open the folder containing all saved session logs" disabled>Open logs <span aria-hidden="true">↗</span></button>
+        </div>
       </div>
     </header>
     <main class="shell">
@@ -34,23 +37,24 @@
 
         <aside class="tools" aria-labelledby="tools-title">
           <h2 id="tools-title">Testing tools</h2>
+          <p class="preview-note" id="preview-note" hidden>Play, shader preparation and test runs require Windows.</p>
           <div class="tool">
             <span class="tool-icon" aria-hidden="true">✦</span>
             <div class="tool-body">
               <button class="tool-button" id="prepare" type="button" disabled>Prepare shaders <span aria-hidden="true">→</span></button>
-              <p id="prepare-note">Prepare game graphics ahead of time to reduce first-run stutter.</p>
+              <p id="prepare-note">Builds graphics shaders ahead of time to reduce stutter. You can stop it and resume later.</p>
             </div>
           </div>
           <div class="tool">
             <span class="tool-icon record" aria-hidden="true">●</span>
             <div class="tool-body">
               <button class="tool-button" id="test" type="button" disabled>Record a test run <span aria-hidden="true">→</span></button>
-              <p>Play with extra diagnostics and get a folder you can share.</p>
+              <p>Play with extra memory and graphics logging. After quitting, open the session folder to share the logs.</p>
             </div>
           </div>
           <label class="safe-option">
             <input id="safe-mode" type="checkbox" disabled>
-            <span><strong>Safe mode</strong><small>Try this if the game crashes or won’t start.</small></span>
+            <span><strong>Safe mode</strong><small>Turns off several fast rendering shortcuts. Try it if the game crashes or fails to start.</small></span>
           </label>
         </aside>
       </div>
@@ -63,6 +67,7 @@
             <h2 id="session-title">Session</h2>
             <p id="session-status"></p>
           </div>
+          <button class="quiet" id="continue-comparison" type="button" hidden>Start apply run →</button>
           <button class="quiet" id="session-logs" type="button">Open session folder <span aria-hidden="true">↗</span></button>
         </div>
         <details id="details">
@@ -73,6 +78,83 @@
 
       <footer>Windows 10 or 11 x64 · 64 GB RAM recommended</footer>
     </main>
+
+    <dialog id="settings" aria-labelledby="settings-title">
+      <form id="settings-form">
+        <header class="settings-heading"><h2 id="settings-title">Advanced options</h2><p>Settings are used the next time you play or prepare shaders.</p></header>
+        <div class="settings-body">
+        <fieldset><legend>Graphics</legend><div class="settings-grid">
+          <label class="setting"><span>Console profile</span><select name="console"><option value="series-s">Series S</option><option value="series-x">Series X</option></select><small>Series S uses less memory. Choose Series X for 4K upscaling or a custom output resolution.</small></label>
+          <label class="setting"><span>Prepare shaders for</span><select name="gpu"><option value="auto">This PC</option><option value="nvidia">NVIDIA</option><option value="amd">AMD</option></select><small>Choose This PC to prepare shaders and saved pipelines locally. AMD and NVIDIA prepare shaders for a specific GPU family.</small></label>
+          <label class="setting"><span>4K upscaling</span><select name="fsr"><option value="">Off</option><option value="quality">Quality</option><option value="balanced">Balanced</option><option value="performance">Performance</option></select><small>Renders at a lower resolution and upscales to 4K. Quality keeps more detail, Balanced is a middle ground, and Performance favors frame rate.</small></label>
+          <label class="setting"><span>Starting upscaler</span><select name="upscaler"><option value="">Automatic</option><option value="fsr">FSR</option><option value="dlss">DLSS</option></select><small>Applies when 4K upscaling is on. Choose FSR or DLSS, or use Automatic to let the launcher pick. Press F4 in-game to switch.</small></label>
+          <div class="setting">
+            <label for="fsrDir">AMD FidelityFX folder</label>
+            <div class="folder-input"><input type="text" name="fsrDir" id="fsrDir" spellcheck="false"><button class="quiet" type="button" data-upscaler-folder="fsr">Browse</button></div>
+            <small>Required for 4K upscaling. Choose the folder containing amd_fidelityfx_upscaler_dx12.dll.</small>
+          </div>
+          <div class="setting">
+            <label for="dlssDir">NVIDIA Streamline folder</label>
+            <div class="folder-input"><input type="text" name="dlssDir" id="dlssDir" spellcheck="false"><button class="quiet" type="button" data-upscaler-folder="dlss">Browse</button></div>
+            <small>Optional. Enables DLSS on compatible NVIDIA RTX cards. Choose the folder containing sl.interposer.dll, sl.common.dll, sl.dlss.dll and nvngx_dlss.dll.</small>
+          </div>
+          <label class="setting"><span>Graphics adapter override</span><input type="text" name="adapter" placeholder="Automatic" spellcheck="false"><small>Use this if a PC has multiple GPUs and the game picks the wrong one. Enter part of a GPU name or its DXGI adapter index.</small></label>
+          <label class="setting check"><input type="checkbox" name="rayTracing"><span><strong>Ray-traced lighting</strong><small>Turns on ray-traced indirect lighting, which can brighten interiors. It costs GPU performance.</small></span></label>
+          <label class="setting check"><input type="checkbox" name="wave64"><span><strong>NVIDIA Wave64 shaders</strong><small>Lets NVIDIA cards translate more particle, decal and water shaders. Run Prepare shaders after changing it.</small></span></label>
+          <label class="setting"><span>Output resolution</span><select name="output"><option value="">Console default</option><option value="1280x720">1280 × 720</option><option value="1664x936">1664 × 936</option><option value="1920x1080">1920 × 1080</option><option value="2560x1440">2560 × 1440</option><option value="3840x2160">3840 × 2160</option></select><small>Changes the game’s output size. Lower resolutions can reduce GPU load. Requires Series X with 4K upscaling off.</small></label>
+          <label class="setting check"><input type="checkbox" name="fastFrames"><span><strong>Allow up to 60 FPS</strong><small>Raises the game’s frame cap from 30 to 60 FPS. Actual frame rate depends on the PC.</small></span></label>
+          <label class="setting check"><input type="checkbox" name="panel"><span><strong>Performance overlay</strong><small>Shows frame timing in the corner while you play. Press F3 to toggle it.</small></span></label>
+        </div></fieldset>
+        <fieldset><legend>Performance and memory</legend><div class="settings-grid">
+          <label class="setting check"><input type="checkbox" name="renderer"><span><strong>Renderer patches</strong><small>Enables experimental graphics optimizations that reduce the work the engine does each frame.</small></span></label>
+          <label class="setting check"><input type="checkbox" name="textures"><span><strong>Texture cache</strong><small>Keeps unpacked textures on disk so the CPU does less work while you play. Prepare shaders can fill the cache ahead of time. Allow about 10 GB.</small></span></label>
+          <label class="setting check"><input type="checkbox" name="rtxResidency"><span><strong>RTX residency preset</strong><small>Applies RTX-tested memory and streaming settings and normally uses its own cache. Enable it to test that tuning on an RTX card.</small></span></label>
+          <label class="setting"><span>Game threads</span><select name="affinity"><option value="">Game default</option><option value="free">Let Windows place threads</option><option value="spread">Spread across CPU cores</option></select><small>Choose who decides which CPU cores the game uses. Game default keeps the title’s original layout. Windows places threads dynamically. Spread distributes them across the PC’s cores.</small></label>
+          <label class="setting"><span>Unified memory</span><select name="memoryPlan"><option value="">Automatic</option><option value="off">Off</option><option value="shadow">Learn</option><option value="place">Learn and apply</option></select><small>Learn records how the game uses memory. Learn and apply also uses a previously recorded plan to reduce copying. Automatic follows the run’s preset.</small></label>
+        </div></fieldset>
+        <fieldset><legend>Controls</legend><div class="settings-grid">
+          <label class="setting check"><input type="checkbox" name="keyboardMouse"><span><strong>PC-style keyboard and mouse</strong><small>Uses a PC-style keyboard and mouse layout. Press F2 in-game to toggle mouse look.</small></span></label>
+          <label class="setting check"><input type="checkbox" name="invertMouse"><span><strong>Invert vertical mouse look</strong><small>Reverses up and down movement in PC-style mouse look.</small></span></label>
+          <label class="setting"><span>Mouse sensitivity</span><input type="number" name="mouseSensitivity" step="any" placeholder="1.0"><small>Adjusts how far the camera turns in PC-style mouse look. 1.0 is the default. Higher values turn faster.</small></label>
+        </div></fieldset>
+        <fieldset><legend>Diagnostics</legend><div class="settings-grid">
+          <label class="setting check"><input type="checkbox" name="memory"><span><strong>Memory diagnostics</strong><small>Logs memory use and enables memory-saving settings, including a small Windows memory reserve to help recover from allocation failures.</small></span></label>
+          <label class="setting check"><input type="checkbox" name="census"><span><strong>Graphics and allocator census</strong><small>Records where graphics calls come from and details about the game’s allocators. Use it for developer troubleshooting.</small></span></label>
+          <label class="setting check"><input type="checkbox" name="allocHook"><span><strong>Allocator tracing</strong><small>Counts allocations and frees on supported game builds. Use it when investigating memory use.</small></span></label>
+          <label class="setting check"><input type="checkbox" name="debug"><span><strong>Detailed logs</strong><small>Adds debug messages to the session logs. Use it when asked for more detail because logs can grow substantially.</small></span></label>
+          <label class="setting wide"><span>Extra engine switches</span><textarea name="more" rows="3" placeholder="VICTORY_RESIDENCY_LIMITED=1" spellcheck="false"></textarea><small>For documented engine settings that aren’t listed here. Enter one VICTORY_NAME=value setting per line.</small></label>
+        </div></fieldset>
+        <fieldset><legend>Testing tools</legend>
+          <p>Save your changes to apply them before starting a tool.</p>
+          <div class="settings-tools">
+            <div class="setting tool-setting">
+              <button class="quiet" id="memory-learn" type="button" aria-describedby="memory-learn-help">Start memory learning run</button>
+              <small id="memory-learn-help">Play from a save to record how the game uses memory. Quit normally when you’re done.</small>
+            </div>
+            <div class="setting tool-setting" id="memory-apply-setting" hidden>
+              <button class="quiet" id="memory-apply" type="button" aria-describedby="memory-apply-help">Start memory apply run</button>
+              <small id="memory-apply-help">Repeat from the same save and location using the learned plan. Compare logs from both runs.</small>
+            </div>
+            <div class="setting tool-setting">
+              <button class="quiet" id="pipeline-import" type="button" aria-describedby="pipeline-import-help">Import pipeline list</button>
+              <small id="pipeline-import-help">Load another player’s pipeline list, then run Prepare shaders to build it for this PC.</small>
+            </div>
+            <div class="setting tool-setting">
+              <button class="quiet" id="pipeline-export" type="button" aria-describedby="pipeline-export-help">Export pipeline list</button>
+              <small id="pipeline-export-help">Save the pipelines your play sessions used so another tester can prepare them on their PC.</small>
+            </div>
+          </div>
+        </fieldset>
+        </div>
+        <div class="settings-footer">
+          <p class="settings-error" id="settings-error" role="alert" hidden></p>
+          <div class="dialog-actions">
+            <button class="quiet" id="settings-cancel" type="button">Cancel</button>
+            <button class="primary" type="submit">Save options</button>
+          </div>
+        </div>
+      </form>
+    </dialog>
 
     <dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-text">
       <form method="dialog">

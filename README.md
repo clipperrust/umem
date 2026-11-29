@@ -132,6 +132,20 @@ stutter. **Safe mode** is available if startup fails. For a bug report, choose
 **Open session folder** to find the logs. Review them before sharing since they
 may contain local paths.
 
+**Advanced options** remembers your console profile, output resolution, 4K
+FSR/DLSS settings, GPU selection, ray-traced lighting, NVIDIA Wave64 shaders,
+renderer patches, texture cache, RTX residency preset, thread placement,
+unified memory, PC-style controls, performance overlay and diagnostics.
+Use **Extra engine switches** for other documented `VICTORY_*` settings.
+When texture caching is enabled, **Prepare shaders** also builds the BCPack
+cache. Import a pipeline list before preparing shaders, or export your own
+recorded list after playing.
+
+To compare unified memory, start a **memory learning run** from Advanced
+options, play for about ten minutes, and quit. Choose **Start apply run**
+and repeat from the same save and location. The launcher reuses the learning
+run’s options and keeps each run’s logs. Keep the launcher open between runs.
+
 Build the installer on Windows with the pinned Rust toolchain, the MSVC C++
 build tools, a Windows SDK, and Node.js 22. From the repository root:
 

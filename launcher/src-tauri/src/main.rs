@@ -1,11 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod options;
 mod process;
 mod session;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use options::Options;
 use session::{Action, GAME_EXE, Launcher, Snapshot};
 use tauri::{AppHandle, Manager, State, WebviewWindow, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
@@ -27,11 +29,12 @@ async fn choose_game(window: WebviewWindow, launcher: LauncherState<'_>) -> Resu
     let previous = launcher.game_folder();
     let selected = tauri::async_runtime::spawn_blocking(move || {
         let app = window.app_handle();
-        let mut picker = app
-            .dialog()
-            .file()
-            .set_title(format!("Choose the folder containing {GAME_EXE}"))
-            .set_parent(&window);
+        let title = if cfg!(windows) {
+            format!("Choose the folder containing {GAME_EXE}")
+        } else {
+            "Choose a folder for the launcher preview".into()
+        };
+        let mut picker = app.dialog().file().set_title(title).set_parent(&window);
         if let Some(folder) = previous.filter(|folder| folder.is_dir()) {
             picker = picker.set_directory(folder);
         }
@@ -41,7 +44,10 @@ async fn choose_game(window: WebviewWindow, launcher: LauncherState<'_>) -> Resu
     .map_err(|error| error.to_string())?;
     if let Some(folder) = selected {
         launcher
-            .save_game(folder.into_path().map_err(|error| error.to_string())?)
+            .save_game(
+                folder.into_path().map_err(|error| error.to_string())?,
+                cfg!(windows),
+            )
             .map_err(message)?;
     }
     Ok(())
@@ -53,7 +59,86 @@ fn start_action(
     action: Action,
     safe_mode: bool,
 ) -> Result<(), String> {
-    launcher.inner().start(action, safe_mode).map_err(message)
+    launcher
+        .inner()
+        .start(action, safe_mode, None)
+        .map_err(message)
+}
+
+#[tauri::command]
+fn load_options(launcher: LauncherState<'_>) -> Options {
+    launcher.options()
+}
+
+#[tauri::command]
+fn save_options(launcher: LauncherState<'_>, options: Options) -> Result<(), String> {
+    launcher.save_options(options).map_err(message)
+}
+
+#[tauri::command]
+async fn choose_upscaler_folder(
+    window: WebviewWindow,
+    dlss: bool,
+) -> Result<Option<PathBuf>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let title = if dlss {
+            "Choose the NVIDIA Streamline folder"
+        } else {
+            "Choose the AMD FidelityFX folder"
+        };
+        window
+            .app_handle()
+            .dialog()
+            .file()
+            .set_title(title)
+            .set_parent(&window)
+            .blocking_pick_folder()
+            .map(|file| file.into_path().map_err(|error| error.to_string()))
+            .transpose()
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn transfer_pipeline_list(
+    window: WebviewWindow,
+    launcher: LauncherState<'_>,
+    import: bool,
+) -> Result<(), String> {
+    let selected = tauri::async_runtime::spawn_blocking(move || {
+        let picker = window
+            .app_handle()
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .add_filter("Pipeline lists", &["txt"]);
+        if import {
+            picker
+                .set_title("Import a VIctory pipeline list")
+                .blocking_pick_file()
+        } else {
+            picker
+                .set_title("Export a VIctory pipeline list")
+                .set_file_name("victory-pipelines.txt")
+                .blocking_save_file()
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    if let Some(file) = selected {
+        let file = file.into_path().map_err(|error| error.to_string())?;
+        let action = if import {
+            Action::PipelineImport
+        } else {
+            Action::PipelineExport
+        };
+        launcher
+            .inner()
+            .start(action, false, Some(file))
+            .map_err(message)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -111,6 +196,10 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             status,
             choose_game,
+            load_options,
+            save_options,
+            choose_upscaler_folder,
+            transfer_pipeline_list,
             start_action,
             stop_action,
             recent_log,
