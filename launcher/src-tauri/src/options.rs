@@ -16,6 +16,7 @@ pub struct Options {
     pub gpu: String,
     pub affinity: String,
     pub memory_plan: String,
+    pub gpu_read_only: String,
     pub fsr: String,
     pub upscaler: String,
     pub fsr_dir: String,
@@ -46,6 +47,7 @@ impl Default for Options {
             gpu: "auto".into(),
             affinity: String::new(),
             memory_plan: String::new(),
+            gpu_read_only: "off".into(),
             fsr: String::new(),
             upscaler: String::new(),
             fsr_dir: String::new(),
@@ -101,6 +103,11 @@ impl Options {
                 "Unified memory",
                 &self.memory_plan,
                 &["", "off", "shadow", "place"],
+            ),
+            (
+                "Read-only GPU memory",
+                &self.gpu_read_only,
+                &["off", "verify", "optimize"],
             ),
             (
                 "4K upscaling",
@@ -175,6 +182,8 @@ impl Options {
                         | "VICTORY_NO_CONSOLE"
                         | "VICTORY_RELAUNCHED_FROM"
                         | "VICTORY_FSR_4K"
+                        | "VICTORY_GPU_RO_CHECK"
+                        | "VICTORY_GPU_RO_SKIP"
                 ),
                 "Use the launcher controls for {key}."
             );
@@ -251,6 +260,13 @@ impl Options {
             }
         }
         environment.extend(self.overrides()?);
+        for (mode, key) in [
+            ("verify", "VICTORY_GPU_RO_CHECK"),
+            ("optimize", "VICTORY_GPU_RO_SKIP"),
+        ] {
+            let enabled = !safe_mode && self.gpu_read_only == mode;
+            environment.insert(key.into(), u8::from(enabled).to_string());
+        }
         if safe_mode {
             for key in [
                 "VICTORY_THIN",

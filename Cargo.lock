@@ -645,6 +645,7 @@ dependencies = [
  "victory-loader",
  "victory-pe",
  "victory-shader",
+ "victory-umem",
  "walkdir",
  "windows-sys",
 ]

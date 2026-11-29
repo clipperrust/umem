@@ -16,6 +16,7 @@ mod run;
 mod shader;
 mod textures;
 mod translate;
+mod umem_sim;
 #[cfg(windows)]
 mod warm;
 
@@ -144,6 +145,8 @@ enum Command {
         #[arg(long, value_parser = parse_jobs)]
         jobs: Option<usize>,
     },
+    /// Model title memory placement on a Windows GPU without executing the title.
+    UmemSim(umem_sim::Options),
     /// Pass the pipelines earlier runs drew with from one PC to another (no
     /// code of the game in the file): `export <file>` writes them, `import
     /// <file>` finds their shaders in this PC's copy of the game and adds
@@ -295,6 +298,7 @@ fn main() -> Result<()> {
         }
         Command::Shaders { paths, jobs, list, gpu } => translate::precompile(paths, jobs, list, &gpu),
         Command::Textures { paths, jobs } => textures::run(paths, jobs),
+        Command::UmemSim(options) => umem_sim::run(options),
         Command::Pipelines { what: PipelinesCommand::Export { file, all } } => pipelines::export(&file, all),
         Command::Pipelines { what: PipelinesCommand::Import { file, paths } } => pipelines::import(&file, paths),
         #[cfg(windows)]

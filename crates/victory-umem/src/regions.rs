@@ -23,6 +23,7 @@ pub struct Region {
     gpu_read: AtomicU64,
     gpu_writes: AtomicBool,
     cpu_reads: AtomicBool,
+    in_place_allowed: AtomicBool,
 }
 
 impl Region {
@@ -37,6 +38,7 @@ impl Region {
             gpu_read: AtomicU64::new(0),
             gpu_writes: AtomicBool::new(false),
             cpu_reads: AtomicBool::new(false),
+            in_place_allowed: AtomicBool::new(true),
         }
     }
 
@@ -106,6 +108,10 @@ impl Region {
 
     pub fn placement(&self) -> Placement {
         decode(self.placement.load(Ordering::Acquire))
+    }
+
+    pub fn allow_in_place(&self, allowed: bool) {
+        self.in_place_allowed.store(allowed, Ordering::Relaxed);
     }
 
     pub fn set_placement(&self, p: Placement) {
@@ -298,7 +304,7 @@ impl RegionSet {
         let regions: Vec<Arc<Region>> =
             self.regions.read().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
         let uses: Vec<Use> = regions.iter().map(|r| r.take_use()).collect();
-        let plan = crate::place::place(adapter, &uses);
+        let plan = crate::place::place_with(adapter, &uses, |i| regions[i].in_place_allowed.load(Ordering::Relaxed));
         let today: Vec<Placement> = uses
             .iter()
             .map(|u| if u.kind == Kind::TiledTexture { Placement::Converted } else { Placement::Copy })

@@ -8,8 +8,8 @@
 //! is set against today's (every copy a copy); every ten seconds a line
 //! says what the plan would hold and move. Nothing is placed. The plan's
 //! verdicts are learned ([`victory_umem::plan::Learner`]) and kept in the
-//! cache folder's `umem\plan-<adapter>.txt`, written once a minute and
-//! added to run after run.
+//! cache folder's `umem` directory, written once a minute and accumulated
+//! separately for synchronous and asynchronous submissions.
 //!
 //! `place`: the same, and a copy the learned plan names is made where it
 //! says when the title's buffer or window is first used: in place (the
@@ -76,7 +76,8 @@ fn adapter_name(a: &Adapter) -> &'static str {
 }
 
 fn plan_file() -> Option<std::path::PathBuf> {
-    Some(PLAN_DIR.get()?.join(format!("plan-{}.txt", adapter_name(&adapter()))))
+    let suffix = if crate::host::late() { "-async" } else { "" };
+    Some(PLAN_DIR.get()?.join(format!("plan-{}{suffix}.txt", adapter_name(&adapter()))))
 }
 
 /// The plan learned by earlier runs, read once (at the first copy made
@@ -89,7 +90,7 @@ fn plan() -> &'static Plan {
             .and_then(|f| std::fs::read_to_string(f).ok())
             .and_then(|t| Learner::from_text(&t, adapter_name(&a)))
             .unwrap_or_default();
-        let plan = learned.decide(SECONDS, a.is_unified());
+        let plan = learned.decide_for(SECONDS, &a);
         let [inplace, bar] = plan.counts();
         tracing::info!(
             learned = learned.regions.len(),
@@ -120,9 +121,27 @@ pub(crate) fn planned(start: u64, len: u64) -> Option<Placement> {
 static ASKED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static MADE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
-/// A planned copy was made where the plan says (`bar`: in the BAR).
-pub(crate) fn planned_made(bar: bool) {
-    MADE[usize::from(bar)].fetch_add(1, Relaxed);
+static LIVE_BYTES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static PEAK_BYTES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// A successful placement, counted until the host buffer is dropped.
+pub(crate) struct Applied {
+    slot: usize,
+    bytes: u64,
+}
+
+pub(crate) fn planned_made(bar: bool, bytes: u64) -> Applied {
+    let slot = usize::from(bar);
+    MADE[slot].fetch_add(1, Relaxed);
+    let live = LIVE_BYTES[slot].fetch_add(bytes, Relaxed) + bytes;
+    PEAK_BYTES[slot].fetch_max(live, Relaxed);
+    Applied { slot, bytes }
+}
+
+impl Drop for Applied {
+    fn drop(&mut self) {
+        LIVE_BYTES[self.slot].fetch_sub(self.bytes, Relaxed);
+    }
 }
 
 /// The BAR's bytes the plan may give regions.
@@ -148,7 +167,11 @@ fn adapter() -> Adapter {
 /// A copy of `len` bytes of title memory at `start` was made (`id`: the
 /// copy's number): its region, if shadow mode is on.
 pub(crate) fn copy_made(id: u64, start: u64, len: u64) -> Option<Arc<Region>> {
-    on().then(|| COPIES.insert(id, Region::new(start, len, Kind::Buffer, 16)))
+    on().then(|| {
+        let region = Region::new(start, len, Kind::Buffer, 16);
+        region.allow_in_place(victory_umem::place::can_open_in_place(crate::host::late(), false));
+        COPIES.insert(id, region)
+    })
 }
 
 /// The copy `id` was let go.
@@ -219,6 +242,13 @@ pub(crate) fn tick() {
             n(&ASKED, 0),
             n(&MADE, 1),
             n(&ASKED, 1)
+        );
+        tracing::info!(
+            in_place_mib = n(&LIVE_BYTES, 0) >> 20,
+            gpu_upload_mib = n(&LIVE_BYTES, 1) >> 20,
+            peak_in_place_mib = n(&PEAK_BYTES, 0) >> 20,
+            peak_gpu_upload_mib = n(&PEAK_BYTES, 1) >> 20,
+            "unified memory actual placement"
         );
     }
     LINES.fetch_add(1, Relaxed);

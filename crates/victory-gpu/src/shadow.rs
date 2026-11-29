@@ -105,6 +105,7 @@ pub(crate) struct Shadow {
     /// With unified memory shadow mode (`crate::umem`): the copy as a
     /// region of the plan's, counted as it is used.
     umem: Option<Arc<victory_umem::regions::Region>>,
+    umem_applied: Option<crate::umem::Applied>,
 }
 
 /// What a copy in the card's memory ([`cards`]) has beside the buffer
@@ -518,9 +519,16 @@ fn window_mapped_most() -> u64 {
 /// Bytes alive of windows in card memory the CPU maps.
 static WINDOW_MAPPED_BYTES: AtomicU64 = AtomicU64::new(0);
 
+fn reserve_mapped_bytes(charge: u64, most: u64) -> bool {
+    WINDOW_MAPPED_BYTES.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+        used.checked_add(charge).filter(|&total| total <= most)
+    }).is_ok()
+}
+
 /// A buffer for a window of `size` bytes in card memory the CPU maps, if it is
 /// to be there ([`window_mapped_most`]).
 fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+    let charge = victory_umem::place::bar_charge(size);
     let most = window_mapped_most();
     if most == 0 {
         return None;
@@ -531,37 +539,35 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     {
         return None;
     }
-    if WINDOW_MAPPED_BYTES.fetch_add(size, Ordering::Relaxed) + size > most {
-        WINDOW_MAPPED_BYTES.fetch_sub(size, Ordering::Relaxed);
+    if !reserve_mapped_bytes(charge, most) {
         return None;
     }
     let made = host.mapped_card_buffer(size, true);
     if made.is_none() {
-        WINDOW_MAPPED_BYTES.fetch_sub(size, Ordering::Relaxed);
+        WINDOW_MAPPED_BYTES.fetch_sub(charge, Ordering::Relaxed);
     }
     made
 }
 
 /// A buffer in card memory the CPU maps for a copy the learned plan puts in
-/// the BAR (`crate::umem::planned`), of `size` bytes holding `len` of title
-/// memory: within the BAR's share the plan has and while a fifth of the
+/// the BAR (`crate::umem::planned`), of `size` bytes holding title memory: within the BAR's share the plan has and while a fifth of the
 /// card's budget is free. Counted with the windows there (so that a copy's
-/// drop gives `len` back).
-fn planned_mapped_for(size: u64, len: u64) -> Option<(ID3D12Resource, *mut u8)> {
+/// drop gives the allocation charge back).
+fn planned_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     let host = host()?;
     if let Some([budget, used, ..]) = host.video_memory()
         && used + size > budget / 10 * 8
     {
         return None;
     }
+    let charge = victory_umem::place::bar_charge(size);
     let most = crate::umem::bar_bytes();
-    if WINDOW_MAPPED_BYTES.fetch_add(len, Ordering::Relaxed) + len > most {
-        WINDOW_MAPPED_BYTES.fetch_sub(len, Ordering::Relaxed);
+    if !reserve_mapped_bytes(charge, most) {
         return None;
     }
     let made = host.mapped_card_buffer(size, true);
     if made.is_none() {
-        WINDOW_MAPPED_BYTES.fetch_sub(len, Ordering::Relaxed);
+        WINDOW_MAPPED_BYTES.fetch_sub(charge, Ordering::Relaxed);
     }
     made
 }
@@ -2675,7 +2681,7 @@ impl Drop for Shadow {
         }
         let window = self.window;
         if self.mapped {
-            WINDOW_MAPPED_BYTES.fetch_sub(self.len, Ordering::Relaxed);
+            WINDOW_MAPPED_BYTES.fetch_sub(victory_umem::place::bar_charge(self.len), Ordering::Relaxed);
         }
         if let Some(card) = &mut self.card {
             if window {
@@ -3256,6 +3262,7 @@ impl Shadow {
             mapped: false,
             place: None,
             umem: crate::umem::copy_made(id, start, len),
+            umem_applied: None,
         }
     }
 
@@ -3276,6 +3283,14 @@ impl Shadow {
     /// before the submission (a copy per declared range and submission);
     /// a GPU-side dirty mask would save that if big ranges make it slow.
     pub(crate) fn gpu_writes(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
+        self.defer_write(list, address, len, false);
+    }
+
+    pub(crate) fn shader_writes(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
+        self.defer_write(list, address, len, true);
+    }
+
+    fn defer_write(self: &Arc<Self>, list: &HostList, address: u64, len: u64, shader: bool) {
         // In place the shaders write title memory itself: no snapshot, no
         // compare, nothing to copy back, and no wait on its account.
         // shortcut: another host copy of the same bytes (a title buffer
@@ -3289,7 +3304,7 @@ impl Shadow {
         }
         self.written.store(true, Ordering::Relaxed);
         let len = len.min(self.left(address));
-        list.defer_gpu_write(self, address as usize, len as usize);
+        list.defer_gpu_write(self, address as usize, len as usize, shader);
     }
 
     /// At submission, after the range's refresh: a submitted list's shaders
@@ -3463,6 +3478,7 @@ impl Shadow {
                 // writes it.
                 let host = unsafe { std::slice::from_raw_parts_mut(self.data.add(at), n) };
                 let old = &before[at - from..at - from + n];
+                crate::gpu_readonly::check(start + at, host, old);
                 let read = |first: usize, title: &mut [u8]| crate::host::read_into((start + at + first) as *const u8, title);
                 let Some((first, n)) = back_piece(host, old, &mut title, &mut mask, &mut runs, read) else {
                     continue;
@@ -3548,6 +3564,7 @@ impl Shadow {
         let last = last_difference(now, held).unwrap_or(first);
         let (at, n) = (at + first, last + 1 - first);
         let (now, held) = (&now[first..=last], &mut held[first..=last]);
+        crate::gpu_readonly::check(start + at, now, held);
         title.clear();
         title.resize(n, 0);
         // Title memory not there: looked at again when the next flight
@@ -4650,6 +4667,7 @@ impl Shadow {
         let last = last_difference(gpu, old).unwrap_or(first);
         let (at, n) = (at + first, last + 1 - first);
         let (gpu, old) = (&gpu[first..=last], &mut old[first..=last]);
+        crate::gpu_readonly::check(start + at, gpu, old);
         title.clear();
         title.resize(n, 0);
         let mut written = 0;
@@ -4734,6 +4752,7 @@ impl Shadow {
             let (a, b) = (a - at, b - at);
             // Title memory that is not mapped: the CPU's side keeps what
             // the card wrote, as before; `title` is scratch then.
+            crate::gpu_readonly::check(start + at + a, &gpu[a..b], &held[a..b]);
             changed |= merge_piece(&gpu[a..b], &mut held[a..b], &mut title[a..b]);
         }
         if !mapped || !changed {
@@ -5318,19 +5337,20 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         match crate::umem::planned(key.0, len) {
             Some(victory_umem::place::Placement::InPlace) => {
                 if let Some(placed) = crate::inplace::place_planned(key.0, len, false) {
-                    crate::umem::planned_made(false);
-                    entry.shadow = Some(Arc::new(Shadow::placed(placed, key.0, len, false)));
+                    let mut shadow = Shadow::placed(placed, key.0, len, false);
+                    shadow.umem_applied = Some(crate::umem::planned_made(false, len));
+                    entry.shadow = Some(Arc::new(shadow));
                     return entry.shadow.clone();
                 }
             }
             Some(victory_umem::place::Placement::Bar) => {
-                if let Some((buffer, data)) = planned_mapped_for(size, len) {
-                    crate::umem::planned_made(true);
+                if let Some((buffer, data)) = planned_mapped_for(size) {
                     crate::host::name(&buffer, || format!("title buffer {:#x}+{len:#x} mapped on the card", key.0));
                     // SAFETY: a live buffer.
                     let gpu = unsafe { buffer.GetGPUVirtualAddress() };
                     let mut shadow = Shadow::new(buffer, data, gpu, key.0, len);
                     shadow.mapped = true;
+                    shadow.umem_applied = Some(crate::umem::planned_made(true, size));
                     entry.shadow = Some(Arc::new(shadow));
                     return entry.shadow.clone();
                 }
@@ -5589,6 +5609,11 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
     let gpu = unsafe { buffer.GetGPUVirtualAddress() };
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
     shadow.window = true;
+    if let Some(region) = &shadow.umem {
+        // Writes through the address directory stay in this dedicated buffer.
+        region.allow_in_place(false);
+        region.gpu_wrote();
+    }
     shadow.changes_only.store(true, Ordering::Relaxed);
     shadow.card = Some(Card {
         staging,
@@ -5656,31 +5681,30 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
     // The learned plan's place for it first (`crate::umem`, `VICTORY_UMEM=place`).
     let planned = crate::umem::planned(start, len);
     let in_place = || {
-        if planned == Some(victory_umem::place::Placement::InPlace) {
-            let placed = crate::inplace::place_planned(start, len, true);
-            if placed.is_some() {
-                crate::umem::planned_made(false);
-            }
-            placed
-        } else {
-            None
+        if planned != Some(victory_umem::place::Placement::InPlace) {
+            return None;
         }
+        crate::inplace::place_planned(start, len, true).map(|placed| (placed, true))
     };
-    if let Some(placed) = crate::port::place_for(start, len, true).or_else(in_place).or_else(|| crate::inplace::place_for(start, len, true)) {
-        let shadow = Arc::new(Shadow::placed(placed, start, len, true));
+    let placed = crate::port::place_for(start, len, true).map(|p| (p, false))
+        .or_else(in_place)
+        .or_else(|| crate::inplace::place_for(start, len, true).map(|p| (p, false)));
+    if let Some((placed, from_plan)) = placed {
+        let mut shadow = Shadow::placed(placed, start, len, true);
+        if from_plan {
+            shadow.umem_applied = Some(crate::umem::planned_made(false, len));
+        }
+        let shadow = Arc::new(shadow);
         note(&shadow);
         map.insert((start, len), shadow.clone());
         return Some(shadow);
     }
     let bar = if planned == Some(victory_umem::place::Placement::Bar) {
-        let made = planned_mapped_for(len, len);
-        if made.is_some() {
-            crate::umem::planned_made(true);
-        }
-        made
+        planned_mapped_for(len)
     } else {
         None
     };
+    let from_plan = bar.is_some();
     // One buffer in the card's memory, filled by the CPU through the bus.
     if let Some((buffer, data)) = bar.or_else(|| window_mapped_for(len)) {
         crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x} mapped on the card"));
@@ -5688,7 +5712,13 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
         let gpu = unsafe { buffer.GetGPUVirtualAddress() };
         let mut shadow = Shadow::new(buffer, data, gpu, start, len);
         shadow.window = true;
+        if let Some(region) = &shadow.umem {
+            region.allow_in_place(true);
+        }
         shadow.mapped = true;
+        if from_plan {
+            shadow.umem_applied = Some(crate::umem::planned_made(true, victory_umem::place::bar_charge(len)));
+        }
         let shadow = Arc::new(shadow);
         note(&shadow);
         map.insert((start, len), shadow.clone());
@@ -5722,6 +5752,9 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
     );
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
     shadow.window = true;
+    if let Some(region) = &shadow.umem {
+        region.allow_in_place(true);
+    }
     shadow.card = card;
     let shadow = Arc::new(shadow);
     if shadow.card.is_some() {

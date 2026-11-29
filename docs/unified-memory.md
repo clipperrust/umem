@@ -104,7 +104,8 @@ Each needs the run named under it before the next. Step 1's switch is
 plan is learned, not computed on the spot. Shadow mode notes each second
 where the model puts each copy that the GPU read in that second (an idle
 second says nothing), and keeps the counts in the cache folder's
-`umem\plan-<adapter>.txt`, by the copy's first byte and length: the title
+`umem\plan-<adapter>.txt` for synchronous submissions and
+`umem\plan-<adapter>-async.txt` for asynchronous submissions, by the copy's first byte and length: the title
 makes the same regions at the same addresses run after run. With `place`
 a copy whose region was counted ten seconds, one placement in four of five,
 is made that way when the title first uses it: in place through
@@ -118,6 +119,13 @@ is in place. Title buffers go in place only with submissions waited for
 step 2 (the plan learned on a unified adapter has one file of its own) and
 steps 3 and 4 (a discrete card's). *Run:* launcher choice 8: one run that
 learns, one that applies, at the same place.
+
+The learner excludes in-place title buffers under asynchronous submission.
+An eligible read-only buffer can use a GPU upload heap when that heap fits the
+current BAR budget. Learned BAR choices share one budget and each consumes
+whole 64 KiB allocation units. A write observed in a period with zero GPU
+reads can still disqualify a placement. The `unified memory actual placement`
+log records live and peak bytes placed in title memory and in GPU upload heaps.
 
 2. **In place on unified memory** (`…_UMEM=uma`, only where the
    adapter says UMA). Buffers opened where they lie instead of mirrored.
@@ -144,6 +152,27 @@ learns, one that applies, at the same place.
 
 6. **Default on** for what the runs showed better, and the copy paths no
    placement takes any more removed.
+
+## Offline placement replay
+
+```sh
+cargo run --locked -p victory -- umem-sim /path/to/game_scarlett_master.exe
+cargo run --locked -p victory -- umem-sim /path/to/game_scarlett_master.exe --bar-mib 0
+```
+
+The replay reads the executable's PE headers and reports the title budget
+selected by `--console`. Supply local RDS5 packages with repeated `--texture`
+flags to include their declared unpacked sizes in the modeled resident texture
+inventory. Reads and writes are simulated. Adjust `--window-mib`, `--hot-mib`,
+`--bar-mib`, `--pcie-gbps`, and `--in-place-mib` to test the assumptions.
+
+The table compares copies with learned placements for synchronous and
+asynchronous submission. The separate-buffer scenario estimates the effect of
+physically splitting a 27 MiB constant range from a 147 MiB writable range.
+That split still needs renderer work. RAM and VRAM figures cover modeled layer
+buffers. Title memory, driver allocations, and command allocators need separate
+Windows measurements. A driver can also refuse an otherwise eligible opening,
+and opening private title memory can pin its pages in RAM.
 
 ## What it cannot change
 

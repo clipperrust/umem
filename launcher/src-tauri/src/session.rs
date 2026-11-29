@@ -679,6 +679,23 @@ mod tests {
     }
 
     #[test]
+    fn gpu_read_only_modes_are_exclusive_and_safe_mode_disables_both() {
+        let base = Path::new(".");
+        let mut options = Options::default();
+        for (mode, safe, check, skip) in [
+            ("off", false, "0", "0"),
+            ("verify", false, "1", "0"),
+            ("optimize", false, "0", "1"),
+            ("optimize", true, "0", "0"),
+        ] {
+            options.gpu_read_only = mode.into();
+            let env = options.environment(Action::Play, safe, base).unwrap();
+            assert_eq!(env["VICTORY_GPU_RO_CHECK"], check);
+            assert_eq!(env["VICTORY_GPU_RO_SKIP"], skip);
+        }
+    }
+
+    #[test]
     fn advanced_options_persist_and_drive_shader_preparation() {
         let directory = tempfile::tempdir().unwrap();
         let base = directory.path();

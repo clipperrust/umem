@@ -94,7 +94,12 @@ pub(crate) fn level() -> u8 {
 /// memory, also those the title never touched.
 fn most() -> u64 {
     static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *MOST.get_or_init(|| std::env::var("VICTORY_INPLACE_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(4096) << 20)
+    *MOST.get_or_init(|| {
+        std::env::var("VICTORY_INPLACE_MB").ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .and_then(|mib| mib.checked_mul(1 << 20))
+            .unwrap_or(victory_umem::place::DEFAULT_IN_PLACE_BYTES)
+    })
 }
 
 /// In place now: windows and their bytes, title buffers and their bytes;
@@ -179,7 +184,7 @@ pub(crate) fn place_for(start: u64, len: u64, window: bool) -> Option<Placed> {
 /// write out of place on a discrete card, but it knows them only from what
 /// earlier runs saw. Windows (which shaders do not write) either way.
 pub(crate) fn place_planned(start: u64, len: u64, window: bool) -> Option<Placed> {
-    if !window && crate::host::late() {
+    if !victory_umem::place::can_open_in_place(crate::host::late(), window) {
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| tracing::info!("title buffers the plan puts in place are copied: submissions are not waited for (VICTORY_LATE_WAIT or the relay); windows are placed"));
         return None;

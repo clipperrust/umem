@@ -39,8 +39,8 @@ pub struct Tally {
 }
 
 impl Tally {
-    fn total(&self) -> u32 {
-        self.seconds.iter().sum()
+    fn total(&self) -> u64 {
+        self.seconds.iter().copied().map(u64::from).sum()
     }
 }
 
@@ -67,14 +67,19 @@ const MOST: usize = 1 << 18;
 impl Learner {
     /// One second of one region: its use and where the plan put it.
     pub fn note(&mut self, start: u64, bytes: u64, used: &Use, placement: Placement) {
-        if used.gpu_read == 0 {
+        if bytes == 0 || start.checked_add(bytes).is_none() {
+            return;
+        }
+        if used.gpu_read == 0 && !used.gpu_writes && !used.cpu_reads {
             return;
         }
         if self.regions.len() >= MOST && !self.regions.contains_key(&(start, bytes)) {
             return;
         }
         let t = self.regions.entry((start, bytes)).or_default();
-        t.seconds[slot(placement)] = t.seconds[slot(placement)].saturating_add(1);
+        if used.gpu_read != 0 {
+            t.seconds[slot(placement)] = t.seconds[slot(placement)].saturating_add(1);
+        }
         t.gpu_writes |= used.gpu_writes;
         t.cpu_reads |= used.cpu_reads;
     }
@@ -88,11 +93,11 @@ impl Learner {
         let mut regions = BTreeMap::new();
         for (&key, t) in &self.regions {
             let total = t.total();
-            if total < seconds.max(1) {
+            if total < u64::from(seconds.max(1)) {
                 continue;
             }
             let best = (0..4).max_by_key(|&i| (t.seconds[i], std::cmp::Reverse(i))).unwrap_or(2);
-            if u64::from(t.seconds[best]) * 5 < u64::from(total) * 4 {
+            if u64::from(t.seconds[best]) * 5 < total * 4 {
                 continue;
             }
             let p = ORDER[best];
@@ -106,6 +111,25 @@ impl Learner {
             }
         }
         Plan { regions }
+    }
+
+    /// Applies the current adapter's BAR budget to choices learned across runs.
+    pub fn decide_for(&self, seconds: u32, adapter: &crate::place::Adapter) -> Plan {
+        let mut plan = self.decide(seconds, adapter.is_unified());
+        let mut bar: Vec<_> = plan.regions.iter().filter_map(|(&key, &p)| {
+            (p == Placement::Bar).then_some(key)
+        }).collect();
+        bar.sort_by_key(|key| (std::cmp::Reverse(self.regions[key].seconds[slot(Placement::Bar)]), *key));
+        let mut room = adapter.bar_bytes;
+        for key in bar {
+            let charge = crate::place::bar_charge(key.1);
+            if charge <= room {
+                room -= charge;
+            } else {
+                plan.regions.remove(&key);
+            }
+        }
+        plan
     }
 
     pub fn to_text(&self, adapter: &str) -> String {
@@ -138,7 +162,7 @@ impl Learner {
             let (Ok(start), Ok(bytes)) = (u64::from_str_radix(start, 16), u64::from_str_radix(bytes, 16)) else { continue };
             let n: Vec<u32> = [a, b, c, d].iter().filter_map(|v| v.parse().ok()).collect();
             let Ok(seconds) = <[u32; 4]>::try_from(n) else { continue };
-            if regions.len() < MOST {
+            if regions.len() < MOST && bytes != 0 && start.checked_add(bytes).is_some() {
                 regions.insert((start, bytes), Tally { seconds, gpu_writes: flags.contains('w'), cpu_reads: flags.contains('r') });
             }
         }
@@ -161,7 +185,11 @@ impl Plan {
     pub fn counts(&self) -> [(usize, u64); 2] {
         let mut out = [(0, 0); 2];
         for (&(_, bytes), &p) in &self.regions {
-            let i = usize::from(p == Placement::Bar);
+            let i = match p {
+                Placement::InPlace => 0,
+                Placement::Bar => 1,
+                _ => continue,
+            };
             out[i].0 += 1;
             out[i].1 += bytes;
         }
@@ -186,6 +214,35 @@ mod tests {
         }
         assert!(l.regions.is_empty());
         assert!(l.decide(SECONDS, false).regions.is_empty());
+    }
+
+    #[test]
+    fn writes_seen_without_a_read_veto_a_persisted_placement() {
+        let mut learner = Learner::default();
+        for _ in 0..SECONDS {
+            learner.note(0x10000, 4096, &used(4096, false), Placement::InPlace);
+        }
+        learner.note(0x10000, 4096, &used(0, true), Placement::Copy);
+        let file = learner.to_text("discrete");
+        let learner = Learner::from_text(&file, "discrete").unwrap();
+        assert_eq!(learner.regions[&(0x10000, 4096)].total(), u64::from(SECONDS));
+        assert_eq!(learner.decide_for(SECONDS, &crate::place::Adapter::discrete()).get(0x10000, 4096), None);
+    }
+
+    #[test]
+    fn bar_choices_learned_at_different_times_share_the_current_budget() {
+        let mut learner = Learner::default();
+        for _ in 0..SECONDS {
+            learner.note(0x10000, 4096, &used(4096, false), Placement::Bar);
+            learner.note(0x20000, 4096, &used(4096, false), Placement::Bar);
+        }
+        learner.note(0x20000, 4096, &used(4096, false), Placement::Bar);
+        let mut adapter = crate::place::Adapter::discrete();
+        assert!(learner.decide_for(SECONDS, &adapter).regions.is_empty());
+        adapter.bar_bytes = 1 << 16;
+        let plan = learner.decide_for(SECONDS, &adapter);
+        assert_eq!(plan.get(0x10000, 4096), None);
+        assert_eq!(plan.get(0x20000, 4096), Some(Placement::Bar));
     }
 
     #[test]

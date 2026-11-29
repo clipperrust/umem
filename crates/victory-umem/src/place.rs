@@ -135,19 +135,40 @@ pub enum Placement {
 /// the CPU wrote is read where it lies on a discrete card.
 pub const READ_ONCE: u64 = 2;
 
+/// Default live limit for opened title memory on Windows.
+pub const DEFAULT_IN_PLACE_BYTES: u64 = 4096 << 20;
+
+/// GPU upload buffers reserve whole 64 KiB allocation units.
+pub fn bar_charge(bytes: u64) -> u64 {
+    bytes.checked_next_multiple_of(1 << 16).unwrap_or(u64::MAX)
+}
+
+/// The host can open a read-only window with submissions in flight. Ordinary
+/// buffers require synchronous submission until their hazards are tracked.
+pub fn can_open_in_place(asynchronous: bool, window: bool) -> bool {
+    !asynchronous || window
+}
+
 /// Where each of `uses` lives on `adapter`: tiled textures converted; on a
 /// unified adapter everything else in place; on a discrete one, read-once
 /// regions in place, shader-written ones copied (their reads stay in the
 /// card's memory), the rest in the BAR, the most read for each byte first,
 /// while it has room and the CPU does not read them, else copied.
 pub fn place(adapter: &Adapter, uses: &[Use]) -> Vec<Placement> {
+    place_with(adapter, uses, |_| true)
+}
+
+/// Plans for a host that can open some regions in place and has to copy or
+/// use a GPU upload heap for the others.
+pub fn place_with(adapter: &Adapter, uses: &[Use], in_place: impl Fn(usize) -> bool) -> Vec<Placement> {
     let mut out: Vec<Placement> = uses
         .iter()
-        .map(|u| match u.kind {
+        .enumerate()
+        .map(|(index, u)| match u.kind {
             Kind::TiledTexture => Placement::Converted,
-            _ if adapter.is_unified() => Placement::InPlace,
-            _ if u.gpu_writes => Placement::Copy,
-            _ if u.gpu_read <= u.cpu_written.saturating_mul(READ_ONCE) => Placement::InPlace,
+            _ if adapter.is_unified() && in_place(index) => Placement::InPlace,
+            _ if u.gpu_writes || u.gpu_read == 0 => Placement::Copy,
+            _ if in_place(index) && u.gpu_read <= u.cpu_written.saturating_mul(READ_ONCE) => Placement::InPlace,
             // decided below
             _ => Placement::Copy,
         })
@@ -161,6 +182,7 @@ pub fn place(adapter: &Adapter, uses: &[Use]) -> Vec<Placement> {
             out[i] == Placement::Copy
                 && !uses[i].gpu_writes
                 && !uses[i].cpu_reads
+                && uses[i].gpu_read != 0
                 && uses[i].bytes > 0
         })
         .collect();
@@ -170,8 +192,9 @@ pub fn place(adapter: &Adapter, uses: &[Use]) -> Vec<Placement> {
     });
     let mut room = adapter.bar_bytes;
     for i in hot {
-        if uses[i].bytes <= room {
-            room -= uses[i].bytes;
+        let charge = bar_charge(uses[i].bytes);
+        if charge <= room {
+            room -= charge;
             out[i] = Placement::Bar;
         }
     }
@@ -202,10 +225,10 @@ impl std::ops::Add for Cost {
     type Output = Cost;
     fn add(self, o: Cost) -> Cost {
         Cost {
-            bus: self.bus + o.bus,
-            cpu_copied: self.cpu_copied + o.cpu_copied,
-            ram_extra: self.ram_extra + o.ram_extra,
-            card: self.card + o.card,
+            bus: self.bus.saturating_add(o.bus),
+            cpu_copied: self.cpu_copied.saturating_add(o.cpu_copied),
+            ram_extra: self.ram_extra.saturating_add(o.ram_extra),
+            card: self.card.saturating_add(o.card),
         }
     }
 }
@@ -224,14 +247,14 @@ pub fn cost_of(adapter: &Adapter, u: &Use, p: Placement) -> Cost {
         Placement::Bar => Cost {
             bus: u.cpu_written,
             cpu_copied: u.cpu_written,
-            card: u.bytes,
+            card: bar_charge(u.bytes),
             ..Cost::default()
         },
         // Today: a mirror in the PC's memory compared and copied, then
         // uploaded (written bytes twice through the CPU, once over the bus).
         Placement::Copy => Cost {
             bus: across(u.cpu_written),
-            cpu_copied: 2 * u.cpu_written,
+            cpu_copied: u.cpu_written.saturating_mul(2),
             ram_extra: u.bytes,
             card: if unified { 0 } else { u.bytes },
         },
@@ -256,6 +279,15 @@ pub fn cost(adapter: &Adapter, uses: &[Use], placements: &[Placement]) -> Cost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asynchronous_title_buffers_can_use_the_bar_but_do_not_open_in_place() {
+        let input = [buffer(4096, 4096, 4096), buffer(4096, 4096, 4096), buffer(4096, 0, 0)];
+        let adapter = Adapter { bar_bytes: 1 << 16, ..Adapter::discrete() };
+        let plan = place_with(&adapter, &input, |i| can_open_in_place(true, i == 0));
+        assert_eq!(plan, [Placement::InPlace, Placement::Bar, Placement::Copy]);
+        assert_eq!(cost(&adapter, &input, &plan).card, (1 << 16) + 4096);
+    }
 
     const MB: u64 = 1 << 20;
 

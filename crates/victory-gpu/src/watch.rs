@@ -3657,6 +3657,16 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
 /// was noted of its blocks (guarded, clean, absent) would be taken for true
 /// of the next memory at the address.
 pub fn title_memory_freed(at: usize, len: usize) {
+    if crate::gpu_readonly::tracks_from(at) {
+        let len = if len == 0 { allocation_end(at, at).saturating_sub(at) } else { len };
+        if len == 0 {
+            // The allocation extent is unknown, so the remaining address
+            // space cannot retain any read-only assumptions.
+            crate::gpu_readonly::forget_from(at);
+        } else {
+            crate::gpu_readonly::title_gpu_protection_lost(at, len);
+        }
+    }
     if len != 0 {
         forget_views(at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));
     } else if VIEWS.any(at / BLOCK, at / BLOCK + 1) {
