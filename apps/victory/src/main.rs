@@ -9,6 +9,8 @@ mod alloc_hook;
 mod allocators;
 mod census;
 mod inspect;
+#[cfg(windows)]
+mod memory_test;
 mod pipelines;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;

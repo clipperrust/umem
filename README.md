@@ -137,6 +137,8 @@ FSR/DLSS settings, GPU selection, ray-traced lighting, NVIDIA Wave64 shaders,
 renderer patches, texture cache, RTX residency preset, thread placement,
 unified memory, PC-style controls, performance overlay and diagnostics.
 Use **Extra engine switches** for other documented `VICTORY_*` settings.
+
+**Record memory test** keeps the selected play settings and records memory from engine startup through play. It adds per-second process RAM and system commit readings, frame intervals, and periodic memory maps to the session log. Enable **Allocator tracing** for a separate run that includes allocation lifetimes. Use `cargo xtask compare-runs <session-folder>` to summarize the results.
 When texture caching is enabled, **Prepare shaders** also builds the BCPack
 cache. Import a pipeline list before preparing shaders, or export your own
 recorded list after playing.

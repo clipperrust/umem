@@ -53,6 +53,7 @@ pub fn run(
     use victory_hle::{HleResolver, HostPolicy};
     use victory_loader::{BindReport, UnimplementedPolicy, WithTitleDlls};
 
+    let _memory_test = execute.then(crate::memory_test::Sampler::start).flatten();
     if execute {
         check_cpu_features()?;
     }

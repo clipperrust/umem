@@ -267,6 +267,18 @@ impl Options {
             let enabled = !safe_mode && self.gpu_read_only == mode;
             environment.insert(key.into(), u8::from(enabled).to_string());
         }
+        if action.memory_recording() {
+            environment.insert("VICTORY_MEMORY_TEST".into(), "1".into());
+            environment.insert("VICTORY_FRAME_SAMPLES".into(), "1".into());
+            environment
+                .entry("VICTORY_MEMORY_MAP".into())
+                .or_insert_with(|| "3".into());
+            if self.alloc_hook {
+                environment
+                    .entry("VICTORY_ALLOC_LIFETIMES".into())
+                    .or_insert_with(|| "1".into());
+            }
+        }
         if safe_mode {
             for key in [
                 "VICTORY_THIN",

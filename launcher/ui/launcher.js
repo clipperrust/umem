@@ -8,7 +8,7 @@ const settings = byId("settings");
 const settingsForm = byId("settings-form");
 const settingsFields = [...settingsForm.querySelectorAll("[name]")];
 const actionNames = {
-  play: "Game session", test: "Test run", prepare: "Shader preparation",
+  play: "Game session", test: "Test run", memoryTest: "Memory test", prepare: "Shader preparation",
   memoryLearn: "Memory comparison · Learning", memoryApply: "Memory comparison · Applying",
   pipelineImport: "Pipeline import", pipelineExport: "Pipeline export",
 };
@@ -97,6 +97,7 @@ function render() {
     ? "This folder needs shaders.rpf to prepare shaders."
     : "Builds graphics shaders ahead of time to reduce stutter. You can stop it and resume later.";
   byId("test").disabled = !canRun;
+  byId("memory-test").disabled = !canRun;
   safeMode.disabled = !canRun;
   byId("all-logs").disabled = !available;
   byId("advanced").disabled = !snapshot || active || pending;
@@ -308,6 +309,9 @@ for (const [id, shouldImport] of [["pipeline-import", true], ["pipeline-export",
   });
 }
 byId("prepare").addEventListener("click", () => run("prepare"));
+byId("memory-test").addEventListener("click", () => {
+  confirmAction("Record a memory test", "Load your save, follow the usual route for about ten minutes, then quit normally. Use Open session folder to share the results.", "Start memory test", () => run("memoryTest"));
+});
 byId("test").addEventListener("click", () => {
   confirmAction("Record a test run", "Play for about ten minutes, then quit the game normally. Use Open session folder to find the logs after the run.", "Start test run", () => run("test"));
 });

@@ -33,6 +33,7 @@ pub enum Action {
     Play,
     Prepare,
     Test,
+    MemoryTest,
     MemoryLearn,
     MemoryApply,
     PipelineImport,
@@ -47,6 +48,7 @@ impl Action {
             Self::Play => "play",
             Self::Prepare => "prepare",
             Self::Test => "test",
+            Self::MemoryTest => "memory-test",
             Self::MemoryLearn => "memory-learn",
             Self::MemoryApply => "memory-apply",
             Self::PipelineImport => "pipeline-import",
@@ -56,6 +58,13 @@ impl Action {
 
     pub fn diagnostics(self) -> bool {
         matches!(self, Self::Test | Self::MemoryLearn | Self::MemoryApply)
+    }
+
+    pub fn memory_recording(self) -> bool {
+        matches!(
+            self,
+            Self::MemoryTest | Self::Test | Self::MemoryLearn | Self::MemoryApply
+        )
     }
 
     pub fn memory_comparison(self) -> Option<&'static str> {
@@ -74,7 +83,7 @@ impl Action {
         environment: &Environment,
     ) -> Result<Steps> {
         match self {
-            Self::Play | Self::Test | Self::MemoryLearn | Self::MemoryApply => {
+            Self::Play | Self::Test | Self::MemoryTest | Self::MemoryLearn | Self::MemoryApply => {
                 options.check_upscaling()?;
                 Ok(vec![(
                     "Game process running",
@@ -138,6 +147,7 @@ impl Action {
             Self::Play => "Game closed",
             Self::Prepare => "Shaders are ready",
             Self::Test => "Test run finished",
+            Self::MemoryTest => "Memory test finished. Share the session folder.",
             Self::MemoryLearn => "Learning run finished. Start the apply run from the same save.",
             Self::MemoryApply => "Memory plan comparison finished",
             Self::PipelineImport => {
@@ -676,6 +686,34 @@ mod tests {
         let safe = options.environment(Action::Play, true, base).unwrap();
         assert_eq!(safe["VICTORY_LAND_ECHO"], "0");
         assert!(!safe.contains_key("VICTORY_THIN"));
+    }
+
+    #[test]
+    fn memory_recording_preserves_the_play_profile() {
+        let base = Path::new(".");
+        let options = Options::default();
+        let play = options.environment(Action::Play, false, base).unwrap();
+        let mut recorded = options
+            .environment(Action::MemoryTest, false, base)
+            .unwrap();
+        for key in [
+            "VICTORY_MEMORY_TEST",
+            "VICTORY_FRAME_SAMPLES",
+            "VICTORY_MEMORY_MAP",
+        ] {
+            assert!(recorded.remove(key).is_some());
+        }
+        assert_eq!(play, recorded);
+
+        let options = Options {
+            alloc_hook: true,
+            ..options
+        };
+        let recorded = options
+            .environment(Action::MemoryTest, false, base)
+            .unwrap();
+        assert_eq!(recorded["VICTORY_ALLOC_HOOK"], "1");
+        assert_eq!(recorded["VICTORY_ALLOC_LIFETIMES"], "1");
     }
 
     #[test]

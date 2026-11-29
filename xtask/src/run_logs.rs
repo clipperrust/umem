@@ -17,6 +17,21 @@ struct Run {
     dedicated_mb: Vec<f64>,
     shared_mb: Vec<f64>,
     shadow: usize,
+    memory_samples: usize,
+    startup_private: Option<f64>,
+    process_peak: Option<f64>,
+    working_peak: Option<f64>,
+    physical_total: Option<f64>,
+    physical_low: Option<f64>,
+    commit_peak: Option<f64>,
+    commit_low: Option<f64>,
+    faults_peak: Option<f64>,
+    umem_in_place_peak: Option<f64>,
+    umem_upload_peak: Option<f64>,
+    copy_bytes_peak: Option<f64>,
+    window_bytes_peak: Option<f64>,
+    snapshot_reserve_peak: Option<f64>,
+    texture_staging_peak: Option<f64>,
     placement: Option<[u64; 4]>,
 }
 
@@ -53,6 +68,19 @@ fn placement(line: &str) -> Option<[u64; 4]> {
     ])
 }
 
+fn field(line: &str, key: &str) -> Option<f64> {
+    line.split_whitespace().find_map(|part| {
+        let (name, value) = part.split_once('=')?;
+        (name == key).then(|| nonnegative(value)).flatten()
+    })
+}
+
+fn record(slot: &mut Option<f64>, sample: Option<f64>, compare: impl Fn(f64, f64) -> f64) {
+    if let Some(value) = sample {
+        *slot = Some(slot.map_or(value, |prior| compare(prior, value)));
+    }
+}
+
 fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
     let mut run = Run::default();
     let (mut interval_windows, mut meter_windows) = (0, 0);
@@ -82,9 +110,75 @@ fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
                 run.gpu_ms.extend(number_before(line, " on the GPU;"));
             }
         }
+        if let Some((_, sample)) = line.split_once("memory test sample: ")
+            && let Some(private) = field(sample, "private_mib")
+        {
+            run.memory_samples += 1;
+            run.private_mb.push(private);
+            if field(sample, "frames") == Some(0.0) {
+                record(&mut run.startup_private, Some(private), f64::max);
+            }
+            record(
+                &mut run.process_peak,
+                field(sample, "peak_private_mib"),
+                f64::max,
+            );
+            record(
+                &mut run.working_peak,
+                field(sample, "peak_working_mib"),
+                f64::max,
+            );
+            record(
+                &mut run.physical_total,
+                field(sample, "physical_total_mib"),
+                f64::max,
+            );
+            record(
+                &mut run.physical_low,
+                field(sample, "physical_free_mib"),
+                f64::min,
+            );
+            record(&mut run.commit_peak, field(sample, "commit_mib"), f64::max);
+            record(
+                &mut run.commit_low,
+                field(sample, "commit_free_mib"),
+                f64::min,
+            );
+            record(
+                &mut run.faults_peak,
+                field(sample, "faults_total"),
+                f64::max,
+            );
+        }
+        if let Some((_, sample)) = line.split_once("unified memory actual placement") {
+            record(
+                &mut run.umem_in_place_peak,
+                field(sample, "peak_in_place_mib"),
+                f64::max,
+            );
+            record(
+                &mut run.umem_upload_peak,
+                field(sample, "peak_gpu_upload_mib"),
+                f64::max,
+            );
+        }
         if let Some((_, memory)) = line.split_once("memory: ") {
             run.private_mb
                 .extend(number_before(memory, " MB private ("));
+            for (peak, end) in [
+                (&mut run.copy_bytes_peak, " MB, of them "),
+                (&mut run.window_bytes_peak, " MB; snapshot buffers kept:"),
+                (&mut run.snapshot_reserve_peak, " MB; staging of textures:"),
+            ] {
+                record(peak, number_before(memory, end), f64::max);
+            }
+            if let Some((_, staging)) = memory.split_once("staging of textures: ") {
+                record(
+                    &mut run.texture_staging_peak,
+                    number_before(staging, " MB, "),
+                    f64::max,
+                );
+            }
         }
         if let Some((_, groups)) = line.split_once("video memory as the system counts it, ")
             && let Some((dedicated, shared)) =
@@ -142,7 +236,7 @@ fn percentile(sorted: &[f64], percent: usize) -> Option<f64> {
 }
 
 impl Run {
-    fn metrics(&self) -> [(&'static str, Option<f64>); 9] {
+    fn metrics(&self) -> [(&'static str, Option<f64>); 22] {
         [
             (
                 "Present interval median (ms)",
@@ -162,6 +256,25 @@ impl Run {
             ("Peak sampled private memory (MiB)", peak(&self.private_mb)),
             ("Peak sampled local VRAM (MiB)", peak(&self.dedicated_mb)),
             ("Peak sampled shared VRAM (MiB)", peak(&self.shared_mb)),
+            ("Installed usable physical RAM (MiB)", self.physical_total),
+            ("Lowest system free RAM (MiB)", self.physical_low),
+            ("Pre-frame sampled private peak (MiB)", self.startup_private),
+            ("Process peak commit (MiB)", self.process_peak),
+            ("Process peak working set (MiB)", self.working_peak),
+            ("Peak sampled system commit (MiB)", self.commit_peak),
+            ("Lowest system commit headroom (MiB)", self.commit_low),
+            ("UMEM peak in-place bytes (MiB)", self.umem_in_place_peak),
+            ("UMEM peak GPU upload bytes (MiB)", self.umem_upload_peak),
+            ("Peak tracked host copies (MiB)", self.copy_bytes_peak),
+            (
+                "Peak windows within those copies (MiB)",
+                self.window_bytes_peak,
+            ),
+            ("Peak snapshot reserve (MiB)", self.snapshot_reserve_peak),
+            (
+                "Peak tracked texture staging (MiB)",
+                self.texture_staging_peak,
+            ),
         ]
     }
 
@@ -175,6 +288,15 @@ impl Run {
             self.dedicated_mb.len(),
             self.shadow,
         );
+        if self.memory_samples != 0 {
+            let _ = writeln!(
+                out,
+                "{label}: {} clock-based memory samples, highest process page-fault count {} (includes soft faults)",
+                self.memory_samples,
+                self.faults_peak
+                    .map_or_else(|| "unavailable".into(), |n| format!("{n:.0}"))
+            );
+        }
         if let Some([placed, asked, bar, asked_bar]) = self.placement {
             let _ = writeln!(
                 out,
@@ -238,7 +360,7 @@ mod tests {
         let log = concat!(
             "\x1b[32m INFO\x1b[0m victory_gpu::host: frame intervals (us): 10000 20000 500000\r\n",
             "INFO victory_gpu::host: 30.0 fps, 33.3 ms/frame (24.2 preparing: copies 3.1 ms 4.2 MB, textures 1.2 ms 3.4 MB; 18.1 on the GPU; 0.1 copying back 0.0 MB), 1 draws/frame\n",
-            "INFO memory: 13000 MB private (12000 MB of it in memory)\n",
+            "INFO memory: 13000 MB private (12000 MB of it in memory); host copies of title memory: 50 alive 900 MB, of them 10 windows outside buffers 300 MB; snapshot buffers kept: 5 reserving 256 MB; staging of textures: 11 alive 75 MB, 4 kept by their texture\n",
             "INFO video memory as the system counts it, with the memory line: the card's own: budget 24000 MB, in use 5000 MB, 400 MB reserved; the PC's shared with the card: budget 16000 MB, in use 1000 MB, 0 MB reserved\n",
             "INFO unified memory shadow (discrete, 30.0 frames/s over 10 s): modeled savings\n",
             "INFO unified memory placed by the plan so far: in place 3 of 5 asked, in the BAR 2 of 4 asked\n",
@@ -250,8 +372,28 @@ mod tests {
         assert_eq!(peak(&run.private_mb), Some(13000.0));
         assert_eq!(peak(&run.dedicated_mb), Some(5000.0));
         assert_eq!(peak(&run.shared_mb), Some(1000.0));
+        assert_eq!(run.copy_bytes_peak, Some(900.0));
+        assert_eq!(run.window_bytes_peak, Some(300.0));
+        assert_eq!(run.snapshot_reserve_peak, Some(256.0));
+        assert_eq!(run.texture_staging_peak, Some(75.0));
         assert_eq!(run.shadow, 1);
         assert_eq!(run.placement, Some([3, 5, 2, 4]));
+    }
+
+    #[test]
+    fn reads_startup_and_memory_pressure_from_clock_samples() {
+        let log = concat!(
+            "INFO memory test sample: elapsed_ms=10 frames=0 private_mib=96 peak_private_mib=96 peak_working_mib=80 physical_total_mib=16300 physical_free_mib=12000 commit_mib=3000 commit_free_mib=18000 faults_total=1000\n",
+            "INFO memory test sample: elapsed_ms=3010 frames=25 private_mib=9000 peak_private_mib=10000 peak_working_mib=8500 physical_total_mib=16300 physical_free_mib=1800 commit_mib=19000 commit_free_mib=2000 faults_total=20000\n",
+            "INFO unified memory actual placement peak_in_place_mib=512 peak_gpu_upload_mib=128\n",
+        );
+        let run = summarize(log.as_bytes(), 0).unwrap();
+        assert_eq!(run.memory_samples, 2);
+        assert_eq!(run.startup_private, Some(96.0));
+        assert_eq!(run.working_peak, Some(8500.0));
+        assert_eq!(run.physical_low, Some(1800.0));
+        assert_eq!(run.commit_low, Some(2000.0));
+        assert_eq!(run.umem_in_place_peak, Some(512.0));
     }
 
     #[test]
