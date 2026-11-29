@@ -139,6 +139,8 @@ unified memory, PC-style controls, performance overlay and diagnostics.
 Use **Extra engine switches** for other documented `VICTORY_*` settings.
 
 **Record memory test** keeps the selected play settings and records memory from engine startup through play. It adds per-second process RAM and system commit readings, frame intervals, and periodic memory maps to the session log. Enable **Allocator tracing** for a separate run that includes allocation lifetimes. Use `cargo xtask compare-runs <session-folder>` to summarize the results.
+
+For a CrossOver install check, run `node build.mjs --cross --crossover` from `launcher/` with the Windows cross-build tools. The resulting `VIctory-CrossOver-Windows-x64-setup.exe` skips the Microsoft WebView2 installer step. The launcher still needs WebView2 installed in the same bottle. To test the engine independently, use the bottle's Run Command to run the installed `victory.exe` with `--version`. [CrossOver guide](https://support.codeweavers.com/en_US/crossover-mac-user-guide)
 When texture caching is enabled, **Prepare shaders** also builds the BCPack
 cache. Import a pipeline list before preparing shaders, or export your own
 recorded list after playing.

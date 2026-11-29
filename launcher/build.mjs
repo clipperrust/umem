@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -10,7 +10,12 @@ const engineTarget = resolve(repository, "target");
 const launcherTarget = resolve(launcher, "src-tauri", "target");
 const tauri = resolve(launcher, "node_modules", "@tauri-apps", "cli", "tauri.js");
 const binaries = resolve(launcher, "src-tauri", "binaries");
-const cross = process.argv[2] === "--cross";
+const args = process.argv.slice(2);
+const cross = args.includes("--cross");
+const crossover = args.includes("--crossover");
+if (args.some((arg) => arg !== "--cross" && arg !== "--crossover")) {
+  throw new Error("Usage: node build.mjs [--cross] [--crossover]");
+}
 
 if (process.platform !== "win32" && !cross) {
   throw new Error("Build this installer on Windows, or use --cross with cargo-xwin, LLVM and NSIS installed.");
@@ -40,6 +45,19 @@ copyFileSync(
 run(process.execPath, [tauri, "icon", "icon.svg", "--output", "src-tauri/icons"], launcher);
 run(process.execPath, [
   tauri, "build", "--ci", "--target", target, "--config", "windows-bundle.json",
+  ...(crossover ? ["--config", JSON.stringify({
+    productName: "VIctory Launcher CrossOver",
+    bundle: { windows: { webviewInstallMode: { type: "skip" } } },
+  })] : []),
   ...(cross ? ["--runner", "cargo-xwin"] : []),
   "--", "--locked",
 ], launcher, { ...process.env, CARGO_TARGET_DIR: launcherTarget });
+
+if (crossover) {
+  const config = JSON.parse(readFileSync(resolve(launcher, "src-tauri", "tauri.conf.json"), "utf8"));
+  const setup = resolve(launcherTarget, target, "release", "bundle", "nsis",
+    `VIctory Launcher CrossOver_${config.version}_x64-setup.exe`);
+  const output = resolve(repository, "VIctory-CrossOver-Windows-x64-setup.exe");
+  copyFileSync(setup, output);
+  process.stdout.write(`CrossOver installer: ${output}\n`);
+}
