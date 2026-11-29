@@ -513,6 +513,15 @@ fn a_wave_or_inside_a_lane_branch_needs_the_branch_wave_wide() {
     }
 }
 
+/// The same with the host waves meeting through their bounded wait
+/// (`lower::with_pair_syncs`, `VICTORY_WAVE_WIDE=safe`): the same ORs on the card.
+#[test]
+fn a_wave_or_inside_a_wave_wide_branch_with_bounded_meetings() {
+    for (skip, name) in [(0xBF88_0000, "s_cbranch_execz"), (0xBF84_0000, "s_cbranch_scc0")] {
+        lower::with_pair_syncs(|| a_wave_or_inside(skip, name));
+    }
+}
+
 fn a_wave_or_inside(skip: u32, name: &str) {
     let native = program(skip);
     let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");

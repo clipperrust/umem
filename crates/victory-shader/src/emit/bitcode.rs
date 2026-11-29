@@ -391,6 +391,27 @@ impl Module {
         self.blocks.len() - 1
     }
 
+    /// Moves what block `c` holds so far (its phis and instructions) into a new block, which
+    /// every branch to `c` now goes to; `c` keeps its terminator, if it has one, and grows on
+    /// from empty. The new block has no terminator yet: code put between it and `c` then runs
+    /// after what `c` held and before what is added to it.
+    pub fn split_off_front(&mut self, c: usize) -> usize {
+        let front = self.new_block();
+        let phis = std::mem::take(&mut self.blocks[c].phis);
+        let body = std::mem::take(&mut self.blocks[c].body);
+        self.blocks[front].phis = phis;
+        self.blocks[front].body = body;
+        let to = |t: usize| if t == c { front } else { t };
+        for blk in &mut self.blocks {
+            blk.term = match blk.term {
+                Some(Term::Br(t)) => Some(Term::Br(to(t))),
+                Some(Term::CondBr(v, t, f)) => Some(Term::CondBr(v, to(t), to(f))),
+                other => other,
+            };
+        }
+        front
+    }
+
     pub fn type_of(&self, v: V) -> Ty {
         match v {
             V::Global(i) => self.globals[i as usize].ptr,

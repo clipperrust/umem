@@ -42,7 +42,7 @@ Everything here is off by default or only measures, until a run says it helps.
 
 | What | Switch | State |
 |---|---|---|
-| Every shader translated ahead of time, for this PC's GPU or another's | `victory shaders --gpu`, `play.ps1 -Prepare` | 99.9% of the title's 26,099 programs on NVIDIA, 100% on AMD (translated, not yet validated on Windows); left: 26 wave64 compute shaders on NVIDIA. The 195 voxelization pipelines (the console's merged geometry stage) translate to a host vertex and geometry shader |
+| Every shader translated ahead of time, for this PC's GPU or another's | `victory shaders --gpu`, `play.ps1 -Prepare` | 99.9% of the title's 26,099 programs on NVIDIA, 100% on AMD (translated, not yet validated on Windows); left: 26 wave64 compute shaders on NVIDIA, of which `-Wave64` (`VICTORY_WAVE_WIDE=safe`, the launcher's "Particle shaders on NVIDIA") translates 24 with bounded meetings of the two host waves (off by default until a run has measured it). The 195 voxelization pipelines (the console's merged geometry stage) translate to a host vertex and geometry shader |
 | A leak fixed: placed textures' filler set grew for the whole run | — | on |
 | Host lists' allocators made afresh (they held 9 GB) | `VICTORY_ALLOCATOR_TRIM` | off, in `-Memory` |
 | A commit reserve: an allocation Windows refuses at its limit is tried again instead of ending the run | `VICTORY_COMMIT_RESERVE_MB` | off, 512 in `-Memory` |

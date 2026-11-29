@@ -361,6 +361,10 @@ struct Lower<'a> {
     /// A console wave64 program in host waves of 32: the LDS dword counting the console threads
     /// handed to host waves (`wave_base`), and the base made in the entry block.
     halves: Option<u32>,
+    /// With [`with_pair_syncs`]: the LDS dword of the first console wave's meeting counter
+    /// and the number of counters (a power of two), and the counter's index once made.
+    pair_counters: Option<(u32, u32)>,
+    pair_index: Option<V>,
     wave_base: Option<V>,
     /// A partial final group (`USER_DISPATCH_THREADS_X`) whose console waves are two host
     /// waves: the threads past the count stay for the exchange's group barriers, so they
@@ -458,6 +462,24 @@ fn all_lane_blocks(st: &Structured) -> Option<Vec<bool>> {
 /// not post-dominate it, which only some lanes run. Not the branches the wave takes together
 /// ([`Structured::wide`]), nor those on scalar conditions. None with an indirect exit.
 fn lane_regions(st: &Structured) -> Option<Vec<(usize, Vec<bool>)>> {
+    branch_regions(st, false)
+}
+
+/// Whether a title barrier (`s_barrier`) of `p` stands in the region of a branch the wave
+/// takes together ([`Structured::wide`]): a group of several console waves takes such a
+/// branch wave by wave, so not every thread of the group would come to it. (None with an
+/// indirect exit: yes.)
+pub(super) fn barrier_in_wide_region(p: &Program, st: &Structured) -> bool {
+    let Some(regions) = branch_regions(st, true) else {
+        return true;
+    };
+    regions.iter().any(|(_, region)| {
+        (0..p.blocks.len()).any(|b| region.get(b).copied().unwrap_or(false) && p.blocks[b].insts.iter().any(|i| i.name() == "s_barrier"))
+    })
+}
+
+/// [`lane_regions`], or with `wide` the regions of the branches the wave takes together.
+fn branch_regions(st: &Structured, wide: bool) -> Option<Vec<(usize, Vec<bool>)>> {
     let n = st.exits.len();
     let mut succ: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (b, e) in st.exits.iter().enumerate() {
@@ -498,7 +520,11 @@ fn lane_regions(st: &Structured) -> Option<Vec<(usize, Vec<bool>)>> {
     let mut regions = Vec::new();
     for (d, e) in st.exits.iter().enumerate() {
         let LaneExit::Branch { when, .. } = *e else { continue };
-        if st.wide.contains(&d) || st.bools.support(when).iter().all(|a| matches!(a, Atom::Uniform(_))) {
+        if wide {
+            if !st.wide.contains(&d) {
+                continue;
+            }
+        } else if st.wide.contains(&d) || st.bools.support(when).iter().all(|a| matches!(a, Atom::Uniform(_))) {
             continue; // a wave-wide or uniform branch: all lanes go the same way
         }
         // blocks reachable from the lane branch that do not post-dominate it
@@ -1578,6 +1604,41 @@ pub(super) fn with_first_half_pairs<R>(translate: impl FnOnce() -> R) -> R {
 }
 
 thread_local! {
+    /// Whether the two host waves of a console wave meet through a bounded
+    /// wait of their own ([`with_pair_syncs`]).
+    static PAIR_SYNCS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `translate` with the two host waves of each console wave meeting
+/// through a counter of their own in LDS instead of a group barrier
+/// ([`Lower::pair_sync`]): the meeting cannot hold the card. A wait that
+/// runs out ([`PAIR_SPIN`] rounds) marks the console wave's meetings as
+/// broken, which then wait no more, and so does a console wave past
+/// [`PAIR_BUDGET`] arrivals: the results are wrong then, the dispatch ends.
+/// Only the console wave's own two halves meet, so a group of several
+/// console waves may take branches wave by wave.
+pub(super) fn with_pair_syncs<R>(translate: impl FnOnce() -> R) -> R {
+    // (set back on the way out, a panic's too: a later translation on this thread must not
+    // inherit it)
+    struct Back(bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            PAIR_SYNCS.set(self.0);
+        }
+    }
+    let _back = Back(PAIR_SYNCS.replace(true));
+    translate()
+}
+
+/// Rounds a host wave waits at a meeting for the other half of its console wave.
+pub(super) const PAIR_SPIN: u32 = 1 << 16;
+/// Arrivals at meetings (two per meeting) after which a console wave's host waves no longer
+/// wait for each other.
+pub(super) const PAIR_BUDGET: u32 = 1 << 18;
+/// The bit of a console wave's meeting counter that says a wait ran out.
+const PAIR_BROKEN: u32 = 1 << 31;
+
+thread_local! {
     /// Whether a mask operation on numbers read as data is the number it
     /// computes ([`with_mask_ops_on_numbers`]).
     static MASK_OPS_ON_NUMBERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1843,6 +1904,8 @@ impl<'a> Lower<'a> {
         let mut exchange: Option<(u32, bool, Vec<bool>)> = None;
         // a console wave64 program in host waves of 32: the LDS dword of `wave_base`'s counter
         let mut halves: Option<u32> = None;
+        // (with `with_pair_syncs`: the console waves' meeting counters)
+        let mut pair_counters: Option<(u32, u32)> = None;
         if let StageIo::Cs(cs) = x.native.io {
             s.threads = Some(cs.threads);
             s.lds_dwords = cs.lds_bytes() / 4;
@@ -1970,6 +2033,11 @@ impl<'a> Lower<'a> {
                 // console threads go to host waves in the order the waves take them (`wave_base`)
                 halves = Some(s.lds_dwords);
                 s.lds_dwords += 1;
+                if PAIR_SYNCS.get() {
+                    let n = group.div_ceil(64).next_power_of_two();
+                    pair_counters = Some((s.lds_dwords, n));
+                    s.lds_dwords += n;
+                }
             }
             if console_lanes || one_wave && s.lds_dwords > 0 {
                 s.wave_size = Some(wave);
@@ -2145,6 +2213,8 @@ impl<'a> Lower<'a> {
             clane: None,
             pair: None,
             halves,
+            pair_counters,
+            pair_index: None,
             partial_active: None,
             wave_base: None,
             flat: None,
@@ -2546,7 +2616,8 @@ impl<'a> Lower<'a> {
                     let total = self.s.op(c, &format!("waveActiveOp.{sfx}"), Attr::NoUnwind, ty, 119, &[arg, k0, ku]);
                     let tb = bits(self, total);
                     let c = self.cur;
-                    let (lo, _) = self.exchange_halves(c, tb);
+                    let (lo, _) = self.exchange_halves(c, tb)?;
+                    let c = self.cur;
                     let lo = back(self, lo);
                     let cl = self.console_lane();
                     let k32 = self.s.m.i32(32);
@@ -2558,7 +2629,8 @@ impl<'a> Lower<'a> {
                 None => {
                     let rb = bits(self, r);
                     let c = self.cur;
-                    let (lo, hi) = self.exchange_halves(c, rb);
+                    let (lo, hi) = self.exchange_halves(c, rb)?;
+                    let c = self.cur;
                     let (lo, hi) = (back(self, lo), back(self, hi));
                     match op {
                         Op::AddU | Op::AddF => self.s.m.bin(c, Bin::Add, lo, hi),
@@ -2636,8 +2708,8 @@ impl<'a> Lower<'a> {
                 need(self.cur_ir);
                 return Err("a wave reduction where not every lane runs");
             }
-            let (lo0, lo1) = self.exchange_halves(self.cur, r_lo);
-            let (hi0, hi1) = self.exchange_halves(self.cur, r_hi);
+            let (lo0, lo1) = self.exchange_halves(self.cur, r_lo)?;
+            let (hi0, hi1) = self.exchange_halves(self.cur, r_hi)?;
             let c = self.cur;
             let d0 = self
                 .s
@@ -2759,7 +2831,7 @@ impl<'a> Lower<'a> {
         if !halves {
             return Ok(mine);
         }
-        let (lo, hi) = self.exchange_halves(c, mine);
+        let (lo, hi) = self.exchange_halves(c, mine)?;
         let c = self.cur;
         let total = self.add_halves(lo, hi);
         let total = self.s.m.bin(c, Bin::And, total, low);
@@ -2804,9 +2876,19 @@ impl<'a> Lower<'a> {
         for (n, &b) in order.iter().enumerate() {
             self.rpo[b] = n;
         }
+        // With meetings of the host waves (`pair_sync`), the program's code starts in a block
+        // after the entry block, which holds what is made once (the meeting splits the block
+        // it ends, and the entry block cannot be split).
+        let start = if self.pair_counters.is_some() {
+            let body = self.s.m.new_block();
+            self.s.m.terminate(self.s.entry, Term::Br(body));
+            body
+        } else {
+            self.s.entry
+        };
         for (n, &b) in order.iter().enumerate() {
             self.block[b] = Some(if n == 0 {
-                self.s.entry
+                start
             } else {
                 self.s.m.new_block()
             });
@@ -2858,7 +2940,7 @@ impl<'a> Lower<'a> {
                 self.vals.insert(phi.value, val);
             }
             if self.lds_meet.as_ref().is_some_and(|(_, meet)| meet[b].0) {
-                self.lds_meeting();
+                self.lds_meeting().map_err(|why| unsupported(p.blocks[b].offset, why))?;
             }
             let mut i = 0;
             while i < p.blocks[b].insts.len() {
@@ -2874,7 +2956,7 @@ impl<'a> Lower<'a> {
             }
             self.mask_ok = self.mask_data == MaskData::Console;
             if self.lds_meet.as_ref().is_some_and(|(_, meet)| meet[b].1) {
-                self.lds_meeting();
+                self.lds_meeting().map_err(|why| unsupported(p.blocks[b].offset, why))?;
             }
             self.tail[b] = Some(self.cur);
             self.exit(b)?;
@@ -4132,7 +4214,7 @@ impl<'a> Lower<'a> {
                         need(b.unwrap_or(0));
                         return Err(DIVERGENT_MASK_EXCHANGE);
                     }
-                    xy = self.exchange_halves(at, xy.0);
+                    xy = self.exchange_halves(at, xy.0)?;
                 }
                 self.ballots.insert(lo, xy);
                 xy
@@ -4685,6 +4767,17 @@ impl<'a> Lower<'a> {
         let ptr = self.s.m.element(e, lds, k);
         let zero = self.s.m.i32(0);
         self.s.m.store(e, ptr, zero);
+        if let Some((first, n)) = self.pair_counters {
+            // each thread clears one console wave's meeting counter (a group has more
+            // threads than counters)
+            let flat = self.s.op(e, "flattenedThreadIdInGroup.i32", Attr::ReadNone, i32t, 96, &[]);
+            let mask = self.s.m.i32(n - 1);
+            let own = self.s.m.bin(e, Bin::And, flat, mask);
+            let first = self.s.m.i32(first);
+            let at = self.s.m.bin(e, Bin::Add, first, own);
+            let ptr = self.s.m.element(e, lds, at);
+            self.s.m.store(e, ptr, zero);
+        }
         self.group_sync(e);
         let lane = self.s.op(e, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, &[]);
         let first = self.s.m.cmp(e, pred::EQ, lane, zero);
@@ -4733,6 +4826,91 @@ impl<'a> Lower<'a> {
         cl
     }
 
+    /// The two host waves of this thread's console wave meet at the end of DXIL block `at`: a
+    /// group barrier, or with [`with_pair_syncs`] a bounded wait on the console wave's own
+    /// counter (each host wave adds one, then waits for the next even count). A wait that
+    /// runs out or a console wave past its budget marks the counter broken; meetings of a
+    /// broken counter do not wait.
+    ///
+    /// The wait is a loop: what `at` held so far moves to a block before it
+    /// ([`super::bitcode::Module::split_off_front`]) and `at` goes on after the meeting, so a
+    /// block the lowering holds on to stays the place for what comes after.
+    fn pair_sync(&mut self, at: usize) -> Result<(), Why> {
+        let Some((first, _)) = self.pair_counters else {
+            self.group_sync(at);
+            return Ok(());
+        };
+        if at == self.s.entry {
+            return Err("a meeting of the host waves in the entry block");
+        }
+        let (void, i32t, i1t) = (self.s.t.void, self.s.t.i32, self.s.t.i1);
+        let index = match self.pair_index {
+            Some(v) => v,
+            None => {
+                let thread = self.console_thread();
+                let e = self.s.entry;
+                let six = self.s.m.i32(6);
+                let wave = self.s.m.bin(e, Bin::LShr, thread, six);
+                let first = self.s.m.i32(first);
+                let v = self.s.m.bin(e, Bin::Add, first, wave);
+                self.pair_index = Some(v);
+                v
+            }
+        };
+        self.s.flags |= flags::WAVE_OPS;
+        let after = at;
+        let at = self.s.m.split_off_front(after);
+        for b in self.block.iter_mut() {
+            if *b == Some(after) {
+                *b = Some(at);
+            }
+        }
+        let lds = self.s.lds();
+        let (zero, one) = (self.s.m.i32(0), self.s.m.i32(1));
+        // what this half wrote before is seen by the other after
+        let fence = self.s.m.i32(8);
+        self.s.op(at, "barrier", Attr::NoDuplicate, void, 80, &[fence]);
+        let ptr = self.s.m.element(at, lds, index);
+        let lead = self.s.op(at, "waveIsFirstLane", Attr::NoUnwind, i1t, 110, &[]);
+        let add = self.s.m.select(at, lead, one, zero);
+        let old = self.s.m.atomic(at, Rmw::Add, ptr, add);
+        let old = self.s.op(at, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[old]);
+        let odd = self.s.m.bin(at, Bin::Or, old, one);
+        let target = self.s.m.bin(at, Bin::Add, odd, one);
+        // (the broken bit is past the budget too)
+        let budget = self.s.m.i32(PAIR_BUDGET);
+        let skip = self.s.m.cmp(at, pred::IUGE, old, budget);
+        let (head, tail, mark, exit) = (
+            self.s.m.new_block(),
+            self.s.m.new_block(),
+            self.s.m.new_block(),
+            after,
+        );
+        self.s.m.terminate(at, Term::CondBr(skip, exit, head));
+        let round = self.s.m.phi(head, i32t);
+        let ptr = self.s.m.element(head, lds, index);
+        let now = self.s.m.atomic(head, Rmw::Add, ptr, zero);
+        let now = self.s.op(head, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[now]);
+        let met = self.s.m.cmp(head, pred::IUGE, now, target);
+        let next = self.s.m.bin(head, Bin::Add, round, one);
+        let spin = self.s.m.i32(PAIR_SPIN);
+        let out = self.s.m.cmp(head, pred::IUGE, next, spin);
+        let stop = self.s.m.bin(head, Bin::Or, met, out);
+        self.s.m.set_phi(round, vec![(zero, at), (next, head)]);
+        self.s.m.terminate(head, Term::CondBr(stop, tail, head));
+        let yes = self.s.m.bool(true);
+        let missed = self.s.m.bin(tail, Bin::Xor, met, yes);
+        let ran_out = self.s.m.bin(tail, Bin::And, out, missed);
+        self.s.m.terminate(tail, Term::CondBr(ran_out, mark, exit));
+        let ptr = self.s.m.element(mark, lds, index);
+        let broken = self.s.m.i32(PAIR_BROKEN);
+        self.s.m.atomic(mark, Rmw::Or, ptr, broken);
+        self.s.m.terminate(mark, Term::Br(exit));
+        // and what the other half wrote is seen here
+        self.s.op(exit, "barrier", Attr::NoDuplicate, void, 80, &[fence]);
+        Ok(())
+    }
+
     /// A group barrier with an LDS fence in `block`.
     fn group_sync(&mut self, block: usize) {
         let mode = self.s.m.i32(meeting_mode());
@@ -4742,14 +4920,16 @@ impl<'a> Lower<'a> {
 
     /// `exchange`: each host wave gives `mine` (the same in all its lanes) for its half; both get
     /// (lower half's, upper half's). A group with no upper half gets 0 for it.
-    fn exchange_halves(&mut self, at: usize, mine: V) -> (V, V) {
+    /// With [`with_pair_syncs`] the halves meet at the end of `at`, which must be the current
+    /// block, and the lowering continues after the meeting ([`Self::pair_sync`]).
+    fn exchange_halves(&mut self, at: usize, mine: V) -> Result<(V, V), Why> {
         let Some((slot, small, _)) = self.exchange.as_ref().map(|(a, b, _)| (*a, *b, ())) else {
             let z = self.s.m.i32(0);
-            return (mine, z);
+            return Ok((mine, z));
         };
         if small {
             let z = self.s.m.i32(0);
-            return (mine, z);
+            return Ok((mine, z));
         }
         if self.local {
             // each host wave on its own: its half holds `mine`, the other nothing
@@ -4758,7 +4938,7 @@ impl<'a> Lower<'a> {
             let upper = self.s.m.cmp(at, pred::IUGE, cl, k32);
             let lo = self.s.m.select(at, upper, z, mine);
             let hi = self.s.m.select(at, upper, mine, z);
-            return (lo, hi);
+            return Ok((lo, hi));
         }
         // the pair of dwords of this thread's console wave: its half's, then both
         let pair = self.exchange_pair(slot);
@@ -4769,7 +4949,7 @@ impl<'a> Lower<'a> {
         let lds = self.s.lds();
         let ptr = self.s.m.element(at, lds, index);
         self.s.m.store(at, ptr, mine);
-        self.group_sync(at);
+        self.pair_sync(at)?;
         let one = self.s.m.i32(1);
         let k1 = self.s.m.bin(at, Bin::Add, pair, one);
         let p0 = self.s.m.element(at, lds, pair);
@@ -4777,8 +4957,8 @@ impl<'a> Lower<'a> {
         let lo = self.s.m.load(at, p0);
         let hi = self.s.m.load(at, p1);
         // the slots are written again only after every thread read them
-        self.group_sync(at);
-        (lo, hi)
+        self.pair_sync(at)?;
+        Ok((lo, hi))
     }
 
     /// The first of the two exchange dwords of this thread's console wave (made in the entry
@@ -4838,7 +5018,7 @@ impl<'a> Lower<'a> {
             return Err(DIVERGENT_MASK_EXCHANGE);
         }
         let some = self.s.m.cast(at, Cast::ZExt, some, i32t);
-        let (lo, hi) = self.exchange_halves(at, some);
+        let (lo, hi) = self.exchange_halves(at, some)?;
         let both = self.s.m.bin(at, Bin::Or, lo, hi);
         let z = self.s.m.i32(0);
         Ok(self.s.m.cmp(at, pred::NE, both, z))
@@ -4884,7 +5064,7 @@ impl<'a> Lower<'a> {
         let some = self.s.op(c, "waveAnyTrue", Attr::NoUnwind, i1t, 113, &[set]);
         self.s.flags |= flags::WAVE_OPS;
         let some = self.s.m.cast(c, Cast::ZExt, some, i32t);
-        let (lo, hi) = self.exchange_halves(c, some);
+        let (lo, hi) = self.exchange_halves(c, some)?;
         let c = self.cur;
         let both = self.s.m.bin(c, Bin::Or, lo, hi);
         let z = self.s.m.i32(0);
@@ -5950,9 +6130,7 @@ impl<'a> Lower<'a> {
         {
             // the two host waves of a console wave meet before each LDS access: what the other
             // half wrote is visible, and what it still reads is not overwritten
-            let mode = self.s.m.i32(meeting_mode());
-            let void = self.s.t.void;
-            self.s.op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
+            self.lds_meeting().map_err(|why| unsupported(offset, why))?;
         }
         // The structure builder's threads take turns through atomics (a tree
         // built from its leaves up): what one wrote before its atomic is
@@ -6034,10 +6212,14 @@ impl<'a> Lower<'a> {
 
     /// The two host waves of a console wave meet (a group barrier with a shared-memory
     /// fence): LDS writes before are seen by reads after.
-    fn lds_meeting(&mut self) {
+    fn lds_meeting(&mut self) -> Result<(), Why> {
+        if self.pair_counters.is_some() {
+            return self.pair_sync(self.cur);
+        }
         let mode = self.s.m.i32(meeting_mode());
         let void = self.s.t.void;
         self.s.op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
+        Ok(())
     }
 
     /// Whether `v` is a register no program reads as a number: a descriptor dword without
@@ -9491,10 +9673,11 @@ impl<'a> Lower<'a> {
                     self.s.m.store(self.cur, ptr, a);
                     self.end_guarded(at, &[]);
                     let c2 = self.cur;
-                    self.group_sync(c2);
+                    self.pair_sync(c2)?;
+                    let c2 = self.cur;
                     let ptr = self.s.m.element(c2, lds, k);
                     let r = self.s.m.load(c2, ptr);
-                    self.group_sync(c2);
+                    self.pair_sync(c2)?;
                     return int(self, r);
                 }
                 let r = self.read_lane(a, lane);
@@ -9570,13 +9753,15 @@ impl<'a> Lower<'a> {
                         // has. No half needs to ask the other whether it has
                         // a lane (an exchange of the constant 1: two group
                         // barriers), and the lower half's value is the answer.
-                        let (lo, _) = self.exchange_halves(c, mine);
+                        let (lo, _) = self.exchange_halves(c, mine)?;
                         lo
                     } else {
                         let i32t = self.s.t.i32;
                         let has = self.s.m.cast(c, Cast::ZExt, any, i32t);
-                        let (lo_has, hi_has) = self.exchange_halves(c, has);
-                        let (lo, hi) = self.exchange_halves(c, mine);
+                        let (lo_has, hi_has) = self.exchange_halves(c, has)?;
+                        let c = self.cur;
+                        let (lo, hi) = self.exchange_halves(c, mine)?;
+                        let c = self.cur;
                         let z = self.s.m.i32(0);
                         let in_lo = self.s.m.cmp(c, pred::NE, lo_has, z);
                         let in_hi = self.s.m.cmp(c, pred::NE, hi_has, z);

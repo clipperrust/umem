@@ -120,6 +120,7 @@ New-Check 'RayTracing' 'Ray tracing (the game''s own lighting)' 12 46 'Lit inter
 New-Check 'Port' 'Renderer patches (faster)' 12 70 'VICTORY_PORT_CONSTANTS, _DESCRIPTORS, _CBV, _GUARD, _JOURNAL: built and measured (57-75 ms frames to about 45), off by default.'
 New-Check 'Textures' 'Texture cache (fewer stutters)' 12 94 'BCPack textures read already unpacked (VICTORY_BCPACK_CACHE). Prepare fills it once (about 10 GB).'
 New-Check 'Memory' 'Memory measures (-Memory)' 12 118 'The ways to free memory that are built but off, and the measures of them in the log.'
+New-Check 'Wave64' 'Particle shaders on NVIDIA (new)' 12 142 'VICTORY_WAVE_WIDE=safe: 24 more of the game''s 64-lane compute shaders translate for NVIDIA cards, their two halves meeting through a bounded wait (a stuck meeting gives up instead of stopping the GPU). Prepare again after changing it.'
 New-Check 'Census' 'Map the game''s code (-Census)' 320 22 'Which of the game''s functions make the graphics calls, and its allocators: for the port. Changes nothing.'
 New-Check 'AllocHook' 'Allocator hook (new)' 320 46 'Code of ours in the game''s allocator calls counts every block (observation only).'
 New-Check 'Debug' 'Detailed log' 320 70 'VICTORY_LOG=debug instead of info: a much larger log.'
@@ -382,7 +383,7 @@ function Get-Ready {
 function Get-PlayArgs([hashtable]$add) {
     $a = ''
     $on = @{}
-    foreach ($name in 'Safe', 'RayTracing', 'Port', 'Textures', 'Memory', 'Census', 'AllocHook') { $on[$name] = $checks[$name].Checked }
+    foreach ($name in 'Safe', 'RayTracing', 'Port', 'Textures', 'Memory', 'Census', 'AllocHook', 'Wave64') { $on[$name] = $checks[$name].Checked }
     foreach ($k in $add.Keys) { if ($add[$k] -is [bool]) { $on[$k] = $add[$k] } }
     foreach ($name in $on.Keys) { if ($on[$name]) { $a += " -$name" } }
     $affinity = @('', 'free', 'spread')[$combos.Affinity.SelectedIndex]
