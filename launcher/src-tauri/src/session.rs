@@ -734,6 +734,36 @@ mod tests {
     }
 
     #[test]
+    fn low_memory_is_opt_in_and_safe_mode_disables_it() {
+        let base = Path::new(".");
+        let mut options = Options::default();
+        let baseline = options.environment(Action::MemoryTest, false, base).unwrap();
+        assert!(!baseline.contains_key("VICTORY_LOW_MEMORY"));
+        options.low_memory = true;
+        let candidate = options.environment(Action::MemoryTest, false, base).unwrap();
+        assert_eq!(candidate["VICTORY_LOW_MEMORY"], "1");
+        let safe = options.environment(Action::MemoryTest, true, base).unwrap();
+        assert_eq!(safe["VICTORY_LOW_MEMORY"], "0");
+    }
+
+    #[test]
+    fn upscaling_keeps_a_supported_lower_output_and_selected_provider() {
+        let mut options = Options {
+            console: "series-x".into(),
+            fsr: "quality".into(),
+            upscaler: "dlss".into(),
+            output: "2560x1440".into(),
+            ..Options::default()
+        };
+        let env = options.environment(Action::Play, false, Path::new(".")).unwrap();
+        assert_eq!(env["VICTORY_FSR_4K"], "quality");
+        assert_eq!(env["VICTORY_UPSCALER"], "dlss");
+        assert_eq!(env["VICTORY_OUTPUT"], "2560x1440");
+        options.output = "1280x720".into();
+        assert!(options.validate().is_err());
+    }
+
+    #[test]
     fn advanced_options_persist_and_drive_shader_preparation() {
         let directory = tempfile::tempdir().unwrap();
         let base = directory.path();

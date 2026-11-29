@@ -270,3 +270,49 @@ mod tests {
         assert_eq!(prefetch_limit(192 << 20, false, false, false, 0), 192 << 20);
     }
 }
+
+/// Opt-in budgets for caches on a 16–18 GiB test machine.
+fn low_memory_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LOW_MEMORY").is_some_and(|v| v == "1"))
+}
+
+type Pressure = victory_umem::reclaim::Pressure;
+static LOW_MEMORY_PRESSURE: std::sync::Mutex<Pressure> = std::sync::Mutex::new(Pressure::Normal);
+
+pub(crate) fn low_memory_policy() -> Option<victory_umem::reclaim::Policy> {
+    low_memory_enabled().then(|| LOW_MEMORY_PRESSURE.lock().unwrap_or_else(|e| e.into_inner()).policy())
+}
+
+pub(crate) fn refresh_low_memory_policy() -> Option<victory_umem::reclaim::Policy> {
+    if !low_memory_enabled() {
+        return None;
+    }
+    let mut pressure = LOW_MEMORY_PRESSURE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(sample) = memory_status() {
+        let next = pressure.update(sample.ullAvailPhys, sample.ullAvailPageFile);
+        if *pressure != next {
+            tracing::info!(
+                ?next,
+                free_ram_mib = sample.ullAvailPhys >> 20,
+                free_commit_mib = sample.ullAvailPageFile >> 20,
+                "low-memory cache pressure changed"
+            );
+        }
+        *pressure = next;
+    }
+    Some(pressure.policy())
+}
+
+pub(crate) fn cache_lifetime(used: u64, held: bool, policy: victory_umem::reclaim::Policy) -> victory_umem::reclaim::Lifetime {
+    use victory_umem::reclaim::Lifetime;
+    if held {
+        Lifetime::Busy
+    } else if crate::host::long_ago(used, 10_000, 4) {
+        Lifetime::Expired
+    } else if crate::host::long_ago(used, policy.idle_ms, 4) {
+        Lifetime::Idle
+    } else {
+        Lifetime::Recent
+    }
+}

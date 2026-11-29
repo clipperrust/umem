@@ -524,6 +524,25 @@ fn scissor_test() -> bool {
     *ON.get_or_init(|| std::env::var("VICTORY_SCISSOR_TEST").as_deref() == Ok("full"))
 }
 
+/// Opt-in direct indexed draw refreshes. The existing full index view is
+/// still bound to D3D12, so the draw's first index and base vertex stay intact.
+fn direct_index_ranges() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_DIRECT_INDEX_RANGES").is_some_and(|v| v == "1"))
+}
+
+#[cfg(feature = "diagnostics")]
+static INDEX_BYTES_SKIPPED: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(feature = "diagnostics")]
+pub(crate) fn log_direct_indices(frames: f64) {
+    if direct_index_ranges() {
+        let bytes = INDEX_BYTES_SKIPPED.swap(0, Ordering::Relaxed);
+        tracing::info!(requested_mib_per_frame = bytes as f64 / frames.max(1.0) / (1 << 20) as f64,
+            "direct index refresh bytes avoided before coalescing");
+    }
+}
+
 /// An experiment on mesh draws (`VICTORY_MESH_TEST`): 1 for `skip` (none
 /// is issued), 2 for `scissor` (each runs its shaders but rasterises one
 /// pixel), 0 otherwise. It tells a card hung by a mesh shader from one hung
@@ -1471,11 +1490,17 @@ impl State {
     /// Brings the host list up to date for a draw; false if the draw cannot
     /// run on the host.
     fn prepare(&mut self, list: &HostList, indexed: bool) -> bool {
-        self.prepare_for(list, indexed, false)
+        self.prepare_for(list, indexed, false, None)
     }
 
     /// As [`State::prepare`], for draws (`mesh` false) or mesh dispatches.
-    fn prepare_for(&mut self, list: &HostList, indexed: bool, mesh: bool) -> bool {
+    fn prepare_for(
+        &mut self,
+        list: &HostList,
+        indexed: bool,
+        mesh: bool,
+        direct_indices: Option<(u32, u32)>,
+    ) -> bool {
         #[cfg(feature = "diagnostics")]
         if crate::pipeline::is_skipped(self.pipeline as This) {
             return false;
@@ -1527,10 +1552,22 @@ impl State {
             let Some(shadow) = crate::shadow::find_any(v.address, u64::from(v.size)) else {
                 return false;
             };
-            shadow.refresh(list, v.address, u64::from(v.size));
+            let size = v.size.min(u32::try_from(shadow.left(v.address)).unwrap_or(u32::MAX));
+            let exact = direct_indices.filter(|_| !shadow.in_place()).and_then(|(first, count)| {
+                crate::geometry::index_read(v.address, size, v.format, first, count)
+                    .ok()
+                    .filter(|range| !range.is_empty())
+            });
+            if let Some(range) = exact {
+                shadow.refresh(list, v.address + range.start, range.end - range.start);
+                #[cfg(feature = "diagnostics")]
+                INDEX_BYTES_SKIPPED.fetch_add(u64::from(size) - (range.end - range.start), Ordering::Relaxed);
+            } else {
+                shadow.refresh(list, v.address, u64::from(v.size));
+            }
             let view = D3D12_INDEX_BUFFER_VIEW {
                 BufferLocation: shadow.gpu(v.address),
-                SizeInBytes: v.size.min(u32::try_from(shadow.left(v.address)).unwrap_or(u32::MAX)),
+                SizeInBytes: size,
                 Format: DXGI_FORMAT(v.format as i32),
             };
             // SAFETY: an open list; the view names a live host buffer.
@@ -2683,6 +2720,8 @@ impl State {
         let bytes_at_most = if required || asked.is_some() {
             bytes_at_most
         } else {
+            let bytes_at_most = crate::residency::low_memory_policy()
+                .map_or(bytes_at_most, |policy| bytes_at_most.min(policy.prefetch));
             crate::residency::prefetch_limit(
                 bytes_at_most,
                 crate::residency::pressured(),
@@ -3594,7 +3633,7 @@ impl State {
         self.trace("mesh", x, 0);
         let ran = mesh_test() != 1
             && mesh_kept(self.pipeline)
-            && self.prepare_for(list, false, true)
+            && self.prepare_for(list, false, true, None)
             && match list.list.cast::<ID3D12GraphicsCommandList6>() {
                 Ok(l6) => {
                     #[cfg(feature = "diagnostics")]
@@ -4196,7 +4235,12 @@ impl State {
         if lost {
             once!("indexed rectangles not drawn");
         }
-        let ran = !lost && self.prepare(list, true);
+        let ran = !lost && self.prepare_for(
+            list,
+            true,
+            false,
+            direct_index_ranges().then_some((first, indices)),
+        );
         if ran {
             #[cfg(feature = "diagnostics")]
             list.note_op(|| self.op_text(format!("indexed {indices}x{instances}"), false));
@@ -4471,7 +4515,7 @@ impl State {
         };
         let ran = match kind {
             DRAW | INDEXED => self.prepare(list, kind == INDEXED),
-            MESH => self.prepare_for(list, false, true),
+            MESH => self.prepare_for(list, false, true, None),
             DISPATCH => self.bind(list, p, true),
             _ => false,
         };

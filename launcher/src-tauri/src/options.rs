@@ -16,6 +16,7 @@ pub struct Options {
     pub gpu: String,
     pub affinity: String,
     pub memory_plan: String,
+    pub low_memory: bool,
     pub gpu_read_only: String,
     pub fsr: String,
     pub upscaler: String,
@@ -47,6 +48,7 @@ impl Default for Options {
             gpu: "auto".into(),
             affinity: String::new(),
             memory_plan: String::new(),
+            low_memory: false,
             gpu_read_only: "off".into(),
             fsr: String::new(),
             upscaler: String::new(),
@@ -110,7 +112,7 @@ impl Options {
                 &["off", "verify", "optimize"],
             ),
             (
-                "4K upscaling",
+                "PC upscaling",
                 &self.fsr,
                 &["", "quality", "balanced", "performance"],
             ),
@@ -120,7 +122,7 @@ impl Options {
         }
         ensure!(
             self.fsr.is_empty() || self.console == "series-x",
-            "Select Series X to use 4K upscaling."
+            "Select Series X to use PC upscaling."
         );
         ensure!(
             [
@@ -135,8 +137,12 @@ impl Options {
             "Invalid render resolution."
         );
         ensure!(
-            self.output.is_empty() || (self.console == "series-x" && self.fsr.is_empty()),
-            "A custom render resolution requires Series X with 4K upscaling off."
+            self.output.is_empty() || self.console == "series-x",
+            "A custom output resolution requires Series X."
+        );
+        ensure!(
+            self.fsr.is_empty() || matches!(self.output.as_str(), "" | "1920x1080" | "2560x1440" | "3840x2160"),
+            "PC upscaling supports 1080p, 1440p, or 4K output."
         );
         ensure!(
             self.mouse_sensitivity.is_empty()
@@ -266,6 +272,12 @@ impl Options {
         ] {
             let enabled = !safe_mode && self.gpu_read_only == mode;
             environment.insert(key.into(), u8::from(enabled).to_string());
+        }
+        if safe_mode || self.low_memory {
+            environment.insert(
+                "VICTORY_LOW_MEMORY".into(),
+                u8::from(!safe_mode).to_string(),
+            );
         }
         if action.memory_recording() {
             environment.insert("VICTORY_MEMORY_TEST".into(), "1".into());

@@ -153,6 +153,26 @@ log records live and peak bytes placed in title memory and in GPU upload heaps.
 6. **Default on** for what the runs showed better, and the copy paths no
    placement takes any more removed.
 
+## Low-memory cache budgets
+
+Enable **Low-memory mode** in the launcher or set `VICTORY_LOW_MEMORY=1`.
+The policy selects a pressure band based on the tighter of free physical
+RAM and commit headroom. Hysteresis keeps the caches from switching budgets
+on every sample.
+
+| Pressure | Title windows | Texture staging | Idle snapshots | Speculative texture work per frame |
+| --- | ---: | ---: | ---: | ---: |
+| Normal | 1,024 MiB | 384 MiB | 128 MiB | 64 MiB |
+| Low | 512 MiB | 192 MiB | 32 MiB | 32 MiB |
+| Critical | 256 MiB | 64 MiB | 0 MiB | 16 MiB |
+
+Window and staging budgets are targets. Buffers that were recently used or
+are still held by a list or descriptor can keep a cache over budget. The
+sweep reclaims eligible entries oldest first and logs the bytes it selected
+and retained. Empty staging blocks still observe the pool's reuse delay
+before release. Demand texture uploads keep their existing path. The game
+continues to control the lifetime of its live allocations.
+
 ## Offline placement replay
 
 ```sh

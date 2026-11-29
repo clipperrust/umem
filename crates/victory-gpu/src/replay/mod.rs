@@ -24,6 +24,7 @@ mod snap;
 mod states;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod wire;
+mod geometry;
 
 use std::path::{Path, PathBuf};
 
@@ -106,4 +107,11 @@ pub fn summary(folder: &Path) -> Result<String> {
         let _ = writeln!(out, "Recorder note: {note}");
     }
     Ok(out)
+}
+
+/// Audit input-assembler command metadata on any host.
+pub fn geometry_summary(folder: &Path) -> Result<String> {
+    let path = find(folder)?.join("frame.bin");
+    let frame = wire::Frame::read(&path).with_context(|| format!("reading {}", path.display()))?;
+    geometry::report(&frame)
 }

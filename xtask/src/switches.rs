@@ -3,8 +3,8 @@
 //! A switch is read through a string literal of its whole name
 //! (`std::env::var("VICTORY_X")`, `crate::switch::on("VICTORY_X")`,
 //! `crate::ab::pick("VICTORY_X")`), so a name the Markdown files give must
-//! appear quoted in at least one Rust file. xtask's own files are left out
-//! of the search: this module's tests name switches of their own.
+//! appear quoted in a Rust file or the launcher build script. xtask's own
+//! files are left out because this module's tests name switches of their own.
 
 use std::collections::BTreeSet;
 
@@ -56,7 +56,7 @@ fn documented_switches_are_read() {
     }
     let sources: Vec<String> = files
         .iter()
-        .filter(|p| p.ends_with(".rs") && !p.starts_with("xtask/"))
+        .filter(|p| (p.ends_with(".rs") && !p.starts_with("xtask/")) || *p == "launcher/build.mjs")
         .filter_map(read)
         .collect();
     assert!(
@@ -77,7 +77,7 @@ fn documented_switches_are_read() {
         .collect();
     assert!(
         dead.is_empty(),
-        "switches the documents name but no Rust source reads: {}",
+        "switches the documents name but no source reads: {}",
         report.join("; ")
     );
 }

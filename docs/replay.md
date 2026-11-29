@@ -50,6 +50,20 @@ It reports submissions, recorded and missing lists, submitted commands,
 resources, pipelines, presents and recorder notes from `frame.bin`.
 Replaying commands, rendering pictures and measuring GPU time require Windows.
 
+Use `victory capture-info <folder> --geometry` to audit geometry inputs on
+macOS or Windows. It counts direct and indirect draws and mesh dispatches,
+checks recorded vertex view spans, direct index ranges, and indirect argument
+and count buffer spans. It also compares the per-draw bytes in index views
+with the direct draws' requested bytes before coalescing. The audit reads
+command metadata. Index values, indirect argument contents, and rendered
+output need GPU replay or a live run.
+
+`VICTORY_DIRECT_INDEX_RANGES=1` enables the matching experimental runtime
+change. The engine refreshes the index bytes selected by a valid direct indexed
+draw and binds the original D3D12 view. Unsupported or out-of-bounds ranges
+use the full-view path. Compare the same scene with the switch off and on,
+with screenshots and actual upload and frame-time counters.
+
 `<folder>` is the one given as `VICTORY_RECORD` (its last capture) or a
 capture. Each loop puts back what the one before changed and sends the frame
 without waiting between submissions. Reported, from timestamps on the card:

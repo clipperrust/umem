@@ -184,6 +184,15 @@ function markSettingsDirty() {
   render();
 }
 
+function updateUpscalingOutputs() {
+  const { fsr, output } = settingsForm.elements;
+  const unsupported = ["1280x720", "1664x936"];
+  for (const option of output.options) {
+    option.disabled = Boolean(fsr.value) && unsupported.includes(option.value);
+  }
+  if (output.selectedOptions[0]?.disabled) output.value = "1920x1080";
+}
+
 async function openSettings() {
   if (pending) return;
   pending = true;
@@ -194,6 +203,7 @@ async function openSettings() {
       if (field.type === "checkbox") field.checked = options[field.name];
       else field.value = options[field.name];
     }
+    updateUpscalingOutputs();
     settingsDirty = false;
     settingsError("");
     settings.showModal();
@@ -209,13 +219,12 @@ settingsForm.addEventListener("input", markSettingsDirty);
 settingsForm.elements.fsr.addEventListener("change", () => {
   if (settingsForm.elements.fsr.value) {
     settingsForm.elements.console.value = "series-x";
-    settingsForm.elements.output.value = "";
   }
+  updateUpscalingOutputs();
 });
 settingsForm.elements.output.addEventListener("change", () => {
   if (settingsForm.elements.output.value) {
     settingsForm.elements.console.value = "series-x";
-    settingsForm.elements.fsr.value = "";
   }
 });
 settingsForm.addEventListener("submit", async (event) => {

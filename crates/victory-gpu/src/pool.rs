@@ -41,8 +41,8 @@ static SPARES: AtomicUsize = AtomicUsize::new(SPARE);
 /// Sets how many empty blocks stay, by the card's memory (budget and use):
 /// [`SPARE_KEPT`] below 85 % ([`crate::host::keep_freed`]), else [`SPARE`].
 /// Asked once a second.
-pub(crate) fn room(memory: Option<[u64; 4]>) {
-    if !crate::residency::on() {
+pub(crate) fn room(memory: Option<[u64; 4]>, low_memory: Option<victory_umem::reclaim::Policy>) {
+    if !crate::residency::on() && low_memory.is_none() {
         SPARES.store(spares(memory, crate::host::keep_freed()), Ordering::Relaxed);
         return;
     }
@@ -57,14 +57,22 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
         pool.reclaim(tick, limit, true);
     }
     if let Ok(mut pool) = STAGING.try_lock() {
-        let staging_limit = if crate::residency::critical_commit() {
+        let mut staging_limit = if crate::residency::critical_commit() {
             0
         } else if pressure {
             1
         } else {
             limit
         };
+        if let Some(policy) = low_memory {
+            staging_limit = staging_limit.min(policy.staging_spares);
+        }
+        let before = pool.blocks();
         pool.reclaim(tick, staging_limit, true);
+        let released = before - pool.blocks();
+        if low_memory.is_some() && released != 0 {
+            tracing::info!(released_mib = released as u64 * (BLOCK >> 20), "low-memory empty staging blocks reclaimed");
+        }
     }
 }
 

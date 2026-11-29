@@ -36,5 +36,6 @@ pub mod budget;
 pub mod pages;
 pub mod place;
 pub mod plan;
+pub mod reclaim;
 pub mod regions;
 pub mod shared;

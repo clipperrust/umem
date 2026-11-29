@@ -513,7 +513,7 @@ pub(crate) fn let_go() -> [u64; 2] {
 /// them, 2.1 GB, at the end of run 24). The next list that samples such a
 /// texture makes a staging buffer anew, detiles and uploads once more.
 /// Called before a submission starts, by the thread that submits.
-pub(crate) fn let_go_idle() {
+pub(crate) fn let_go_idle(policy: Option<victory_umem::reclaim::Policy>) {
     use std::sync::atomic::Ordering::Relaxed;
     const IDLE_FRAMES: u64 = 4;
     let mut map = STAGING.lock().unwrap_or_else(|e| e.into_inner());
@@ -521,6 +521,34 @@ pub(crate) fn let_go_idle() {
         return;
     };
     if map.is_empty() {
+        return;
+    }
+    if let Some(policy) = policy {
+        use victory_umem::reclaim::{Entry, select};
+        let (keys, entries): (Vec<_>, Vec<_>) = map.iter().map(|(&key, staging)| {
+            let used = staging.used.load(Relaxed);
+            let held = Arc::strong_count(staging) != 1;
+            (key, Entry {
+                bytes: staging.bytes,
+                used,
+                lifetime: crate::residency::cache_lifetime(used, held, policy),
+            })
+        }).unzip();
+        let selection = select(&entries, policy.staging);
+        let count = selection.indices.len() as u64;
+        for index in selection.indices {
+            map.remove(&keys[index]);
+        }
+        LET_GO[0].fetch_add(count, Relaxed);
+        LET_GO[1].fetch_add(selection.reclaimed, Relaxed);
+        if selection.reclaimed != 0 || selection.remaining > policy.staging {
+            tracing::info!(
+                reclaimed_bytes = selection.reclaimed,
+                remaining_bytes = selection.remaining,
+                target_bytes = policy.staging,
+                "low-memory texture staging cache"
+            );
+        }
         return;
     }
     let idle_ms = crate::host::ram_idle_ms(crate::residency::headroom());

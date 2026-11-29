@@ -294,31 +294,38 @@ loads. One list serves NVIDIA and AMD alike. Close the game before importing.
 
 ### PC FidelityFX (FSR)
 
+The Windows installer bundled with the upscalers loads the signed DirectX 12
+DLL from `upscalers/amd` beside `victory.exe` when PC upscaling is enabled.
 Set `[paths].fidelityfx_dir` in `victory.toml` or `VICTORY_FIDELITYFX_DIR` to
-the folder with AMD's signed `amd_fidelityfx_upscaler_dx12.dll` (the DirectX 12
-upscaler in `Kits/FidelityFX/signedbin` of the
-[AMD FSR SDK 2.4.0](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/v2.4.0/Kits/FidelityFX/signedbin)).
+override that directory with another copy from the
+[AMD FSR SDK 2.4.0](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/v2.4.0/Kits/FidelityFX/signedbin).
 
 `-Fsr4K quality` selects 2560×1440 input for the retail 1.0.2.1 Series X 4K SDR
 profile, `balanced` 2258×1270 and `performance` 1920×1080; all three output
-3840×2160 (`VICTORY_FSR_4K` with `victory run`). Where AMD's SDK does not offer
-FSR 4.1.2 for the card, the newest FSR 3.1 it offers is used and the log says
+3840×2160 by default (`VICTORY_FSR_4K` with `victory run`). Choose 1440p or
+1080p output in the launcher to reduce the workload. Quality then renders at
+1706×960 or 1280×720 respectively. Where AMD's SDK does not offer FSR 4.1.2
+for the card, the newest FSR 3.1 it offers is used and the log says
 so; where it offers neither, the run stops before the title starts. The title
 profile and the bridge come from [DexNom/VIctory](https://github.com/DexNom/VIctory/commit/ab34a8b21477c94da2a6cf07249138e8bc84602e).
 
 ### NVIDIA DLSS, and the in-game menu (F4)
 
-On an NVIDIA RTX card DLSS (Super Resolution) can do the title's upscaling in
-FSR's place: set `VICTORY_DLSS_DIR` (`play.ps1 -DlssDir`, the window's *DLSS
-folder*) to a folder holding a release of NVIDIA's
-[Streamline SDK](https://github.com/NVIDIA-RTX/Streamline) (`sl.interposer.dll`,
-`sl.common.dll`, `sl.dlss.dll`, `nvngx_dlss.dll`; MIT licensed, not in this
-repository), and play with FSR at 4K as above (DLSS takes the same inputs:
-the title's colour, depth, motion vectors, jitter and output). DLSS's mode
-follows the render size `-Fsr4K` chose (quality, balanced, performance).
+The bundled build loads [Streamline 2.14.16](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16)
+and DLSS Super Resolution from `upscalers/nvidia` on NVIDIA RTX cards. Set
+`VICTORY_DLSS_DIR` (`play.ps1 -DlssDir`, the window's *DLSS folder*) to
+override the bundled location. DLSS takes the title's colour, depth, motion
+vectors, jitter and output. Its mode follows the selected quality preset.
 With both there DLSS is used; `VICTORY_UPSCALER=fsr` (`-Upscaler fsr`) starts
 with FSR. If DLSS does not load, the log and the menu say why, and FSR
-serves (`DLSS: not available`). **Not run yet.**
+serves (`DLSS: not available`). The bundled build still needs a Windows
+driver test.
+
+To build an installer with both runtimes, set `VICTORY_UPSCALER_SDK_DIR` to
+the staging directory with `amd` and `nvidia` subdirectories before running
+`node build.mjs` in `launcher` (add `--cross` for a macOS cross-build). The
+packager checks the production DLL and notice filenames listed in
+`launcher/build.mjs`.
 
 **F4** in the game opens VIctory's menu (in the panel's corner; the game gets
 no keyboard or mouse while it is open): arrows up and down choose, left and

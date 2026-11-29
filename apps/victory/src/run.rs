@@ -11,6 +11,34 @@ use crate::{Console, Unimplemented};
 mod fsr_4k;
 
 #[cfg(any(windows, test))]
+fn runtime_dir(
+    explicit: Option<std::path::PathBuf>,
+    executable: Option<&Path>,
+    vendor: &str,
+    entry_dll: &str,
+) -> Option<std::path::PathBuf> {
+    explicit.or_else(|| {
+        let dir = executable?.parent()?.join("upscalers").join(vendor);
+        dir.join(entry_dll).is_file().then_some(dir)
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn runtime_search_prefers_overrides_and_finds_installed_dlls() {
+    let root = tempfile::tempdir().unwrap();
+    let exe = root.path().join("victory.exe");
+    let dir = root.path().join("upscalers/amd");
+    let override_dir = root.path().join("custom");
+    let dll = "amd_fidelityfx_upscaler_dx12.dll";
+    assert_eq!(runtime_dir(None, Some(&exe), "amd", dll), None);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(dll), []).unwrap();
+    assert_eq!(runtime_dir(None, Some(&exe), "amd", dll), Some(dir));
+    assert_eq!(runtime_dir(Some(override_dir.clone()), Some(&exe), "amd", dll), Some(override_dir));
+}
+
+#[cfg(any(windows, test))]
 const SKIP_CPU_CHECK_ENV: &str = "VICTORY_SKIP_CPU_CHECK";
 
 #[cfg(any(windows, test))]
@@ -81,30 +109,39 @@ pub fn run(
         victory_hle::modules::dstorage::use_bcpack_cache(cfg.cache_subdir("bcpack")?);
     }
     let image = if let Some(preset) = fsr {
-        anyhow::ensure!(matches!(console, Console::SeriesX), "FSR 4K requires Series X mode");
-        fsr_4k::prepare_fsr_4k(&mut prepared, preset)?;
-        let dir = cfg.fidelityfx_dir.as_deref().context(
-            "FSR 4K requires amd_fidelityfx_upscaler_dx12.dll. Set VICTORY_FIDELITYFX_DIR or [paths].fidelityfx_dir to its folder.",
-        )?;
+        anyhow::ensure!(matches!(console, Console::SeriesX), "PC upscaling requires Series X mode");
+        let output = std::env::var("VICTORY_OUTPUT").ok().filter(|v| !v.is_empty())
+            .map(|v| victory_loader::resolution::parse_output(&v).context("Invalid PC upscaling output resolution"))
+            .transpose()?.unwrap_or((3840, 2160));
+        fsr_4k::prepare_fsr(&mut prepared, preset, output)?;
+        let installed = std::env::current_exe().ok();
+        let ffx_dir = runtime_dir(
+            cfg.fidelityfx_dir.clone(), installed.as_deref(), "amd", "amd_fidelityfx_upscaler_dx12.dll",
+        ).context("FSR requires amd_fidelityfx_upscaler_dx12.dll. Use the installer with upscalers or set VICTORY_FIDELITYFX_DIR.")?;
         // DLSS (VICTORY_DLSS_DIR, a Streamline release's folder), before the
         // host device is made (FidelityFX's loading makes it): the in-game
         // menu (F4) then switches the title's upscaling between DLSS and FSR.
         #[cfg(windows)]
-        if let Some(sl) = std::env::var_os("VICTORY_DLSS_DIR").filter(|v| !v.is_empty()) {
-            victory_hle::modules::dlss::use_streamline_dir(std::path::Path::new(&sl));
+        if let Some(sl) = runtime_dir(
+            std::env::var_os("VICTORY_DLSS_DIR").filter(|v| !v.is_empty()).map(Into::into),
+            installed.as_deref(), "nvidia", "sl.interposer.dll",
+        ) {
+            victory_hle::modules::dlss::use_streamline_dir(&sl);
         }
         // Select the provider before the first lookup builds the import registry.
-        victory_hle::modules::fidelityfx::use_host_dir(dir)
+        victory_hle::modules::fidelityfx::use_host_dir(&ffx_dir)
             .map_err(anyhow::Error::msg)
-            .with_context(|| format!("loading the PC FSR upscaler from {}", dir.display()))?;
+            .with_context(|| format!("loading the PC FSR upscaler from {}", ffx_dir.display()))?;
+        let output = format!("{}x{}", output.0, output.1);
         // SAFETY: Windows supports setting the environment across threads.
         // No title code has run or queried DXGI yet.
-        unsafe { std::env::set_var("VICTORY_DISPLAY_MODE", "3840x2160") };
-        let cache = cfg.cache_subdir(&format!("images/fsr-{}-4k-sdr", preset.name()))?;
+        unsafe { std::env::set_var("VICTORY_DISPLAY_MODE", &output) };
+        let profile = if output == "3840x2160" { "4k" } else { &output };
+        let cache = cfg.cache_subdir(&format!("images/fsr-{}-{profile}-sdr", preset.name()))?;
         victory_loader::load(&prepared, &cache)?
     } else {
         if std::env::var_os("VICTORY_DLSS_DIR").is_some_and(|v| !v.is_empty()) {
-            println!("DLSS: not used: it serves the title's upscaling, which runs with FSR at 4K (-Fsr4K, VICTORY_FSR_4K) only");
+            println!("DLSS: not used: select a PC upscaling quality mode (VICTORY_FSR_4K) to enable it");
         }
         victory_loader::load(&prepared, &images)?
     };

@@ -214,6 +214,9 @@ enum Command {
     CaptureInfo {
         /// A capture folder, or a session folder containing captures.
         folder: PathBuf,
+        /// Check recorded vertex views and direct indexed draw bounds.
+        #[arg(long)]
+        geometry: bool,
     },
     /// Show the resolved configuration and check it.
     Config,
@@ -319,8 +322,13 @@ fn main() -> Result<()> {
         #[cfg(all(windows, feature = "diagnostics"))]
         Command::Replay(options) => replay::run(options),
         #[cfg(feature = "diagnostics")]
-        Command::CaptureInfo { folder } => {
-            print!("{}", victory_hle::replay::summary(&folder)?);
+        Command::CaptureInfo { folder, geometry } => {
+            let summary = if geometry {
+                victory_hle::replay::geometry_summary(&folder)?
+            } else {
+                victory_hle::replay::summary(&folder)?
+            };
+            print!("{summary}");
             Ok(())
         }
         Command::Config => show_config(),

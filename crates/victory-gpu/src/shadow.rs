@@ -1343,6 +1343,33 @@ fn snapshots_kept() -> usize {
     *MOST.get_or_init(|| std::env::var("VICTORY_SNAPSHOT_POOL").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1024))
 }
 
+/// Returns buffers that exceed the low-memory cache budget.
+fn excess_snapshots(pool: &mut Vec<Vec<u8>>, max_bytes: u64) -> Vec<Vec<u8>> {
+    let mut room = max_bytes;
+    let mut kept = 0;
+    let mut retired = Vec::new();
+    pool.retain_mut(|buffer| {
+        if let Some(left) = room.checked_sub(buffer.capacity() as u64)
+            && kept < snapshots_kept()
+        {
+            room = left;
+            kept += 1;
+            return true;
+        }
+        retired.push(std::mem::take(buffer));
+        false
+    });
+    retired
+}
+
+pub(crate) fn trim_snapshots(max_bytes: u64) {
+    let retired = excess_snapshots(&mut POOL.lock().unwrap_or_else(|e| e.into_inner()), max_bytes);
+    if !retired.is_empty() {
+        let bytes: usize = retired.iter().map(Vec::capacity).sum();
+        tracing::info!(bytes, target_bytes = max_bytes, "low-memory snapshot pool reclaimed");
+    }
+}
+
 /// Returns a snapshot buffer to the pool: at most [`snapshots_kept`] kept,
 /// the largest, and of those the largest one and the next ones up to `KEPT`
 /// bytes in all.
@@ -1351,6 +1378,12 @@ fn give_back(v: Vec<u8>) {
     let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
     pool.push(v);
     pool.sort_by_key(|v| std::cmp::Reverse(v.capacity()));
+    if let Some(policy) = crate::residency::low_memory_policy() {
+        let gone = excess_snapshots(&mut pool, policy.snapshots);
+        drop(pool);
+        drop(gone);
+        return;
+    }
     let (mut kept, mut total) = (0, 0usize);
     for v in pool.iter().take(snapshots_kept()) {
         total = total.saturating_add(v.capacity());
@@ -3039,9 +3072,9 @@ static WINDOW_BAND: std::sync::Mutex<crate::host::RamBand> =
 ///
 /// The next read of that memory makes a new copy and copies the window
 /// again. Called before a submission starts, by the thread that submits.
-pub(crate) fn let_go_idle() {
+pub(crate) fn let_go_idle(policy: Option<victory_umem::reclaim::Policy>) {
     const IDLE_FRAMES: u64 = 4;
-    let budget = window_budget();
+    let budget = policy.is_none().then(window_budget).flatten();
     let mut idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram());
     let mut keep = u64::MAX;
     if let Some(bytes) = budget
@@ -3068,28 +3101,51 @@ pub(crate) fn let_go_idle() {
         if map.is_empty() {
             return;
         }
-        let mut eligible: Vec<(u64, (u64, u64), usize, u64)> = map
-            .iter()
-            .filter(|(_, s)| {
-                Arc::strong_count(s) == 1
-                    && crate::host::long_ago(s.used.load(Ordering::Relaxed), idle_ms, IDLE_FRAMES)
-                    && crate::host::references(&s.buffer) == 1
-            })
-            .map(|(&key, s)| {
-                (s.used.load(Ordering::Relaxed), key, Arc::as_ptr(s) as usize, s.len)
-            })
-            .collect();
-        eligible.sort_unstable_by_key(|&(used, _, _, _)| used);
-        let victims = if keep == u64::MAX {
-            (0..eligible.len()).collect()
+        if let Some(policy) = policy {
+            use victory_umem::reclaim::{Entry, select};
+            let mut seen = std::collections::HashSet::new();
+            let (keys, entries): (Vec<_>, Vec<_>) = map.iter()
+                .filter(|(_, shadow)| seen.insert(Arc::as_ptr(shadow)))
+                .map(|(&key, shadow)| {
+                    let used = shadow.used.load(Ordering::Relaxed);
+                    let held = Arc::strong_count(shadow) != 1 || crate::host::references(&shadow.buffer) != 1;
+                    let bytes = if shadow.in_place() || shadow.mapped { 0 } else { shadow.len };
+                    (key, Entry { used, bytes, lifetime: crate::residency::cache_lifetime(used, held, policy) })
+                }).unzip();
+            let selection = select(&entries, policy.windows);
+            if selection.reclaimed != 0 || selection.remaining > policy.windows {
+                tracing::info!(
+                    reclaimed_bytes = selection.reclaimed,
+                    remaining_bytes = selection.remaining,
+                    target_bytes = policy.windows,
+                    "low-memory loose window cache"
+                );
+            }
+            selection.indices.into_iter().filter_map(|i| map.remove(&keys[i])).collect()
         } else {
-            let entries: Vec<(u64, u64, usize)> = eligible
+            let mut eligible: Vec<(u64, (u64, u64), usize, u64)> = map
                 .iter()
-                .map(|&(used, _, id, len)| (used, len, id))
+                .filter(|(_, s)| {
+                    Arc::strong_count(s) == 1
+                        && crate::host::long_ago(s.used.load(Ordering::Relaxed), idle_ms, IDLE_FRAMES)
+                        && crate::host::references(&s.buffer) == 1
+                })
+                .map(|(&key, s)| {
+                    (s.used.load(Ordering::Relaxed), key, Arc::as_ptr(s) as usize, s.len)
+                })
                 .collect();
-            window_victims(&entries, keep)
-        };
-        victims.into_iter().filter_map(|i| map.remove(&eligible[i].1)).collect()
+            eligible.sort_unstable_by_key(|&(used, _, _, _)| used);
+            let victims = if keep == u64::MAX {
+                (0..eligible.len()).collect()
+            } else {
+                let entries: Vec<(u64, u64, usize)> = eligible
+                    .iter()
+                    .map(|&(used, _, id, len)| (used, len, id))
+                    .collect();
+                window_victims(&entries, keep)
+            };
+            victims.into_iter().filter_map(|i| map.remove(&eligible[i].1)).collect()
+        }
     };
     if !gone.is_empty() {
         let (went, bytes) = (gone.len(), gone.iter().map(|s| s.len).sum::<u64>());

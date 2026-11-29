@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -31,6 +31,23 @@ const engineEnv = {
   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: `${flags} -C target-feature=+crt-static`.trim(),
 };
 
+// Official Windows redistributables staged by the builder, outside the source tree.
+const runtimeDir = process.env["VICTORY_UPSCALER_SDK_DIR"];
+const runtimeFiles = {
+  amd: ["amd_fidelityfx_upscaler_dx12.dll", "LICENSE.txt", "THIRD-PARTY-NOTICES.txt"],
+  nvidia: ["sl.interposer.dll", "sl.common.dll", "sl.dlss.dll", "sl.pcl.dll", "nvngx_dlss.dll", "LICENSE.txt", "DLSS-LICENSE.txt", "THIRD-PARTY-NOTICES.txt"],
+};
+const resources = {};
+if (runtimeDir) {
+  for (const [vendor, files] of Object.entries(runtimeFiles)) {
+    for (const file of files) {
+      const source = resolve(runtimeDir, vendor, file);
+      if (!statSync(source).isFile()) throw new Error(`Expected Windows SDK runtime file: ${source}`);
+      resources[source] = `upscalers/${vendor}/${file}`;
+    }
+  }
+}
+
 run("cargo", [
   ...(cross ? ["xwin"] : []),
   "build", "--locked", "--profile", "diag", "-p", "victory",
@@ -45,6 +62,7 @@ copyFileSync(
 run(process.execPath, [tauri, "icon", "icon.svg", "--output", "src-tauri/icons"], launcher);
 run(process.execPath, [
   tauri, "build", "--ci", "--target", target, "--config", "windows-bundle.json",
+  ...(runtimeDir ? ["--config", JSON.stringify({ bundle: { resources } })] : []),
   ...(crossover ? ["--config", JSON.stringify({
     productName: "VIctory Launcher CrossOver",
     bundle: { windows: { webviewInstallMode: { type: "skip" } } },

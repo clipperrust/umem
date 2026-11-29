@@ -567,16 +567,20 @@ fn sweep() {
     #[cfg(feature = "diagnostics")]
     crate::book::check();
     crate::residency::refresh();
+    let low_memory = crate::residency::refresh_low_memory_policy();
     // (Both asked: taking the shed flag clears it.)
     let shed = crate::residency::take_shed();
-    if crate::residency::pressured() || shed {
+    if crate::residency::pressured() || shed || low_memory.is_some_and(|policy| policy.trim_scratch) {
         trim_spare_chunks();
     }
-    crate::pool::room(host().and_then(|h| h.video_memory()));
+    crate::pool::room(host().and_then(|h| h.video_memory()), low_memory);
     crate::umem::tick();
     crate::pipeline::trim_library();
-    crate::shadow::let_go_idle();
-    crate::texture::let_go_idle();
+    crate::shadow::let_go_idle(low_memory);
+    crate::texture::let_go_idle(low_memory);
+    if let Some(policy) = low_memory {
+        crate::shadow::trim_snapshots(policy.snapshots);
+    }
     crate::resource::let_go_idle();
 }
 
@@ -9715,6 +9719,7 @@ impl Meter {
                     );
                     traffic::line(copy_stats_frames);
                     crate::copystat::log(copy_stats_frames);
+                    crate::draw::log_direct_indices(copy_stats_frames);
                     for (why, n) in drops.iter().take(40) {
                         tracing::info!(
                             "dropped {:.1}/frame without a host pipeline: {why}",

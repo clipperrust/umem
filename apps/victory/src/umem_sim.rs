@@ -139,7 +139,44 @@ pub(crate) fn run(options: Options) -> Result<()> {
     println!(
         "Placement assumes eligible heap openings succeed. Windows frame time and process memory must be measured in-game."
     );
+    reclamation_example();
     Ok(())
+}
+
+fn reclamation_example() {
+    use victory_umem::reclaim::{Entry, Lifetime, Pressure, select};
+
+    // Synthetic scene transition. One quarter is still referenced, one
+    // quarter is recent, and half has aged enough to be dropped.
+    let cache = |blocks| {
+        (0..blocks)
+            .map(|used| Entry {
+                used,
+                bytes: 16 * MIB,
+                lifetime: match used % 4 {
+                    0 => Lifetime::Busy,
+                    1 => Lifetime::Recent,
+                    2 => Lifetime::Idle,
+                    _ => Lifetime::Expired,
+                },
+            })
+            .collect::<Vec<_>>()
+    };
+    let windows = cache(128);
+    let staging = cache(32);
+    println!(
+        "\nSynthetic cache sweep (2,048 MiB windows, 512 MiB staging, half protected or recent)"
+    );
+    for pressure in [Pressure::Normal, Pressure::Low, Pressure::Critical] {
+        let policy = pressure.policy();
+        let windows = select(&windows, policy.windows);
+        let staging = select(&staging, policy.staging);
+        println!(
+            "  {pressure:?}: {:.0} MiB selected for release, {:.0} MiB retained",
+            mib(windows.reclaimed + staging.reclaimed),
+            mib(windows.remaining + staging.remaining),
+        );
+    }
 }
 
 fn texture_inventory(paths: &[PathBuf]) -> Result<u64> {
