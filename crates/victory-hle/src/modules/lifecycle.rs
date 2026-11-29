@@ -357,7 +357,9 @@ const RELAUNCHED_FROM: &str = "VICTORY_RELAUNCHED_FROM";
 /// Starts `victory` again with `args` (after the title has suspended); the
 /// new process waits until this one has ended.
 pub(crate) fn relaunch(args: Vec<std::ffi::OsString>) {
+    use std::os::windows::process::CommandExt;
     use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
     let mut me: HANDLE = std::ptr::null_mut();
     // SAFETY: an inheritable duplicate of our own process handle.
     let duplicated = unsafe {
@@ -374,6 +376,9 @@ pub(crate) fn relaunch(args: Vec<std::ffi::OsString>) {
     let spawned = std::env::current_exe().and_then(|exe| {
         let mut command = std::process::Command::new(exe);
         command.args(&args);
+        if std::env::var_os("VICTORY_NO_CONSOLE").is_some_and(|value| value == "1") {
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
         if duplicated {
             command.env(RELAUNCHED_FROM, (me as usize).to_string());
         }

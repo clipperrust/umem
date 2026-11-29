@@ -1,0 +1,11 @@
+{
+  "name": "victory-launcher",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs",
+    "icons": "tauri icon icon.svg --output src-tauri/icons"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0"
+  }
+}

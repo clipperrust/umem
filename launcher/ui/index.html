@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>VIctory Launcher</title>
+    <link rel="stylesheet" href="./launcher.css">
+    <script type="module" src="./launcher.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="shell topbar-inner">
+        <div class="brand"><span class="brand-icon" aria-hidden="true">V</span><span>VIctory <span class="brand-secondary">Launcher</span></span></div>
+        <button class="quiet" id="all-logs" type="button" disabled>Open logs <span aria-hidden="true">↗</span></button>
+      </div>
+    </header>
+    <main class="shell">
+      <div class="launch-grid">
+        <section class="launch-card" aria-labelledby="headline">
+          <div class="launch-content">
+            <div class="status" id="readiness" data-tone="neutral" role="status"><span class="status-dot"></span><span id="readiness-label">Checking setup</span></div>
+            <h1 id="headline">Play your<br>game.</h1>
+            <p id="instructions">Choose the folder that contains your copy of the game to get started.</p>
+            <button class="primary" id="primary" type="button" disabled><span id="primary-icon" aria-hidden="true">→</span><span id="primary-label">Choose game folder</span></button>
+          </div>
+          <div class="folder">
+            <div class="folder-text">
+              <span class="label">Game folder</span>
+              <span id="folder-path" class="folder-path">No folder selected</span>
+            </div>
+            <button class="quiet" id="change-folder" type="button" hidden>Change</button>
+          </div>
+        </section>
+
+        <aside class="tools" aria-labelledby="tools-title">
+          <h2 id="tools-title">Testing tools</h2>
+          <div class="tool">
+            <span class="tool-icon" aria-hidden="true">✦</span>
+            <div class="tool-body">
+              <button class="tool-button" id="prepare" type="button" disabled>Prepare shaders <span aria-hidden="true">→</span></button>
+              <p id="prepare-note">Prepare game graphics ahead of time to reduce first-run stutter.</p>
+            </div>
+          </div>
+          <div class="tool">
+            <span class="tool-icon record" aria-hidden="true">●</span>
+            <div class="tool-body">
+              <button class="tool-button" id="test" type="button" disabled>Record a test run <span aria-hidden="true">→</span></button>
+              <p>Play with extra diagnostics and get a folder you can share.</p>
+            </div>
+          </div>
+          <label class="safe-option">
+            <input id="safe-mode" type="checkbox" disabled>
+            <span><strong>Safe mode</strong><small>Try this if the game crashes or won’t start.</small></span>
+          </label>
+        </aside>
+      </div>
+
+      <p class="notice" id="error" role="alert" hidden></p>
+
+      <section class="session" id="session" aria-labelledby="session-title" hidden>
+        <div class="session-header">
+          <div class="session-state" aria-live="polite">
+            <h2 id="session-title">Session</h2>
+            <p id="session-status"></p>
+          </div>
+          <button class="quiet" id="session-logs" type="button">Open session folder <span aria-hidden="true">↗</span></button>
+        </div>
+        <details id="details">
+          <summary>Recent log output</summary>
+          <pre id="log" tabindex="0"></pre>
+        </details>
+      </section>
+
+      <footer>Windows 10 or 11 x64 · 64 GB RAM recommended</footer>
+    </main>
+
+    <dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+      <form method="dialog">
+        <h2 id="confirm-title"></h2>
+        <p id="confirm-text"></p>
+        <div class="dialog-actions">
+          <button class="quiet" value="cancel" autofocus>Cancel</button>
+          <button class="primary" id="confirm-action" value="confirm"></button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

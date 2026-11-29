@@ -117,6 +117,38 @@ A PC with 32 GB of RAM, Series S profile, the `pareto-residency` settings
 
 ## How to run it
 
+### Tauri launcher for Windows testers
+
+1. Run the **VIctory Launcher** setup executable on a Windows 10 or 11 x64 PC.
+2. Open **VIctory Launcher** from the Start menu. Click **Choose game folder**
+   and select the folder containing `game_scarlett_master.exe` from your own copy.
+3. Click **Play**. The launcher remembers the folder. The game may take a few
+   minutes to open the first time.
+
+The installer includes the VIctory engine. The launcher uses the Series S
+profile with residency enabled. **Prepare shaders** can reduce first-run
+stutter. **Safe mode** is available if startup fails. For a bug report, choose
+**Record a test run**, play for about ten minutes, then quit the game and use
+**Open session folder** to find the logs. Review them before sharing since they
+may contain local paths.
+
+Build the installer on Windows with the pinned Rust toolchain, the MSVC C++
+build tools, a Windows SDK, and Node.js 22. From the repository root:
+
+```powershell
+cd launcher
+npm ci
+npm run build
+```
+
+The setup executable is under
+`launcher/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`.
+The **Windows launcher installer** workflow builds the same file and uploads
+it as an Actions artifact. Extract the artifact ZIP before sharing the setup
+executable. The installer can download WebView2 if the PC needs it.
+
+### Running from source
+
 Install the pinned Rust toolchain and the MSVC C++ build tools with a Windows
 SDK. Copy `victory.example.toml` to `victory.toml` and set your paths there,
 outside this folder.

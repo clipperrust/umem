@@ -73,31 +73,28 @@ param(
     [hashtable]$More = @{},
     [string]$LogTo
 )
-$settings = @{
-    VICTORY_TEXTURE_NO_WAIT = '1'; VICTORY_RELAY = '2'; VICTORY_WIDE_BACK = '1'; VICTORY_CARD_REHASH_RUNS = '1'
-    VICTORY_JOIN_COPIES = '1'; VICTORY_INDIRECT_WINDOW = '1'; VICTORY_RELAY_COPY = '1'; VICTORY_CARD_STEPS = '2'
-    VICTORY_INDIRECT_BATCH = '2'; VICTORY_MAP_THREADS = '1'; VICTORY_TITLE_PRIORITIES = '0'; VICTORY_CARD_AWAKE = '1'
-    VICTORY_SHOW_AFTER = '1'; VICTORY_AMBIENT = '0.8'
-    # The pipelines the game makes are written down, so that Prepare can make them ahead
-    # (victory warm --used) and a pipeline list can be passed to another PC.
-    VICTORY_PIPELINE_BOOK = '1'
+$presets = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'play-presets.json') -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+$settings = @{}
+function Add-Preset([string]$name) {
+    foreach ($property in $presets.$name.PSObject.Properties) {
+        $settings[$property.Name] = $property.Value
+    }
 }
-if ($Build -eq 'diag') { $settings.VICTORY_D3D12_DRED = 'light' }
+Add-Preset 'default'
+if ($Build -eq 'diag') { Add-Preset 'diagnostics' }
 if ($Safe) {
-    $settings.VICTORY_UNDER_WIDE = '0'; $settings.VICTORY_LAND_ECHO = '0'
+    Add-Preset 'safe'
 } else {
-    $settings.VICTORY_THIN = '1'; $settings.VICTORY_JOIN_PARTS = '8'; $settings.VICTORY_UPLOAD_AHEAD = '1'
+    Add-Preset 'fast'
 }
 if ($RayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
 if ($Memory) {
     # Level 1 only: windows, which shaders do not write. Level 2 (title buffers) must not meet
     # late waiting (inplace.rs), and the relay above turns that on.
-    $settings.VICTORY_INPLACE = '1'; $settings.VICTORY_INPLACE_PROBE = '1'
-    $settings.VICTORY_ALLOCATOR_TRIM = '64'; $settings.VICTORY_RESIDENCY = '1'
-    $settings.VICTORY_COMMIT_RESERVE_MB = '512'; $settings.VICTORY_UMEM = 'shadow'
-    if ($Build -eq 'diag') { $settings.VICTORY_MEMORY_MAP = '12' }
+    Add-Preset 'memory'
+    if ($Build -eq 'diag') { Add-Preset 'memory_diagnostics' }
 }
-if ($Census) { $settings.VICTORY_CALLERS = '256'; $settings.VICTORY_ALLOCATORS = '1' }
+if ($Census) { Add-Preset 'census' }
 if ($AllocHook) { $settings.VICTORY_ALLOC_HOOK = '1' }
 if ($Textures) { $settings.VICTORY_BCPACK_CACHE = '1' }
 if ($Affinity) { $settings.VICTORY_AFFINITY = $Affinity }

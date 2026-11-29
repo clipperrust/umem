@@ -184,7 +184,12 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 fn start_worker(these: &[usize]) -> Result<Child> {
     use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
     const IDLE_PRIORITY_CLASS: u32 = 0x40;
+    let mut flags = IDLE_PRIORITY_CLASS;
+    if std::env::var_os("VICTORY_NO_CONSOLE").is_some_and(|value| value == "1") {
+        flags |= CREATE_NO_WINDOW;
+    }
     let exe = std::env::current_exe().context("could not locate the warm worker executable")?;
     let list: Vec<String> = these.iter().map(usize::to_string).collect();
     Command::new(&exe)
@@ -192,7 +197,7 @@ fn start_worker(these: &[usize]) -> Result<Child> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .creation_flags(IDLE_PRIORITY_CLASS)
+        .creation_flags(flags)
         .spawn()
         .with_context(|| format!("could not spawn {}", exe.display()))
 }
