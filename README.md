@@ -42,7 +42,7 @@ Everything here is off by default or only measures, until a run says it helps.
 
 | What | Switch | State |
 |---|---|---|
-| Every shader translated ahead of time, for this PC's GPU or another's | `victory shaders --gpu`, `play.ps1 -Prepare` | 98.4% of the title's 26,099 programs on NVIDIA, 98.5% on AMD (translated, not yet validated on Windows); left: 195 voxelization pipelines, 26 wave64 compute shaders on NVIDIA |
+| Every shader translated ahead of time, for this PC's GPU or another's | `victory shaders --gpu`, `play.ps1 -Prepare` | 99.9% of the title's 26,099 programs on NVIDIA, 100% on AMD (translated, not yet validated on Windows); left: 26 wave64 compute shaders on NVIDIA. The 195 voxelization pipelines (the console's merged geometry stage) translate to a host vertex and geometry shader |
 | A leak fixed: placed textures' filler set grew for the whole run | — | on |
 | Host lists' allocators made afresh (they held 9 GB) | `VICTORY_ALLOCATOR_TRIM` | off, in `-Memory` |
 | A commit reserve: an allocation Windows refuses at its limit is tried again instead of ending the run | `VICTORY_COMMIT_RESERVE_MB` | off, 512 in `-Memory` |
@@ -67,7 +67,7 @@ tracing off.
 | Same, patches 1, 2 and 5 | 47.3 ms (about 21 fps), p95 49 ms |
 | Series X profile, patches 1+2 | about 53 ms (about 19 fps) |
 | Same scene before the patches | 57-75 ms (13-17 fps) |
-| Shaders the title uses that translate | all of them (25,790 of 25,985; the rest are unused geometry shaders) |
+| Shaders the title uses that translate | all of them (25,790 of 25,985 before the geometry stage was translated; the rest were the voxelization geometry shaders) |
 | Memory | about 30 GB of private memory, 10.5 GB of VRAM |
 
 What sets the frame is the one thread that submits the title's work to the

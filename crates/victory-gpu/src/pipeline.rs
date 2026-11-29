@@ -9,9 +9,10 @@
 //! containers are shared by content hash and translated once, on first
 //! use (decision 0003).
 //!
-//! shortcut: only vertex plus pixel pipelines from streams and compute
-//! pipelines get host pipelines; mesh, tessellation and geometry stages,
-//! and the plain graphics description, keep their containers only. The 32-byte
+//! shortcut: only vertex (or mesh) plus pixel pipelines from streams, with
+//! or without a geometry stage, and compute pipelines get host pipelines;
+//! tessellation stages and the plain graphics description keep their
+//! containers only. The 32-byte
 //! packet after the header stays zero: titles only copy it inline, which
 //! our null command-list limits keep from running.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -69,6 +70,10 @@ pub(crate) struct Shader {
     pub(crate) probe: Option<crate::lightprobe::Role>,
     #[cfg(windows)]
     translated: OnceLock<Option<Translated>>,
+    /// A vertex shader's translation as the export program of a pipeline
+    /// with a geometry stage (`victory_shader::merged`), made on first use.
+    #[cfg(windows)]
+    translated_es: OnceLock<Option<Translated>>,
 }
 
 impl std::fmt::Debug for Shader {
@@ -123,6 +128,8 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
                 probe: crate::lightprobe::on().then(|| crate::lightprobe::role(bytes)).flatten(),
                 #[cfg(windows)]
                 translated: OnceLock::new(),
+                #[cfg(windows)]
+                translated_es: OnceLock::new(),
             })
         })
         .clone()
@@ -151,18 +158,24 @@ impl Shader {
     /// The translation, made on first use; a shader that does not
     /// translate is logged once.
     pub(crate) fn translated(&self) -> Option<&Translated> {
-        self.translated
-            .get_or_init(|| {
+        self.translated_as(false)
+    }
+
+    /// [`Self::translated`], or with `es` a vertex shader's translation as
+    /// the export program of a pipeline with a geometry stage.
+    pub(crate) fn translated_as(&self, es: bool) -> Option<&Translated> {
+        let once = if es { &self.translated_es } else { &self.translated };
+        once.get_or_init(|| {
                 let done = {
                     let _translation = crate::timeline::span("pipeline: translate a shader");
-                    translate(&self.container)
+                    translate(&self.container, es)
                 };
                 // `VICTORY_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
                 // translated (`.dxil`), by the hash crash reports name it with
                 if let Some(dir) = std::env::var_os("VICTORY_SHADER_SAVE") {
                     let dir = std::path::PathBuf::from(dir);
                     let _ = std::fs::create_dir_all(&dir);
-                    let stem = format!("{}.{}", self.hash, self.stage);
+                    let stem = format!("{}.{}{}", self.hash, self.stage, if es { "-es" } else { "" });
                     let _ = std::fs::write(dir.join(format!("{stem}.cdxil")), &self.container);
                     if let Ok(t) = &done {
                         let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &t.host.dxil);
@@ -175,6 +188,7 @@ impl Shader {
                 match &done {
                     Ok(t) => tracing::info!(
                         stage = self.stage,
+                        es,
                         hash = %self.hash,
                         user_data = t.host.user_data.len(),
                         samplers = t.host.samplers.len(),
@@ -182,6 +196,7 @@ impl Shader {
                     ),
                     Err(e) => tracing::warn!(
                         stage = self.stage,
+                        es,
                         hash = %self.hash,
                         error = %e,
                         "shader does not translate; its pipelines' draws are dropped"
@@ -204,8 +219,11 @@ impl Shader {
     }
 }
 
+/// `es`: the export program of a vertex shader's container
+/// (`victory_shader::merged`), else its vertex, pixel, mesh, compute or
+/// geometry program.
 #[cfg(windows)]
-fn translate(container: &[u8]) -> Result<Translated, String> {
+fn translate(container: &[u8], es: bool) -> Result<Translated, String> {
     use victory_shader::{Container, FourCC, HwStage};
     // The translation depends on it (a view index past a capped heap).
     crate::descriptor::host::probe_view_limit();
@@ -214,7 +232,7 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
         Some(part) => victory_shader::native_programs(part.data).map_err(|e| e.to_string())?,
         None => Vec::new(),
     };
-    let host = crate::shader_cache::host_shader(container)?;
+    let host = crate::shader_cache::host_shader_for(container, es.then_some(HwStage::Es))?;
     let stores = programs.is_empty() || programs.iter().any(stores);
     let threads = programs.iter().find_map(|p| match &p.io {
         victory_shader::native::StageIo::Cs(cs) if cs.threads.iter().all(|&n| n > 0) => Some(cs.threads),
@@ -224,10 +242,14 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
     let used = programs
         .into_iter()
         .find(|p| {
-            matches!(
-                p.stage,
-                HwStage::Vs | HwStage::Ps | HwStage::Ms | HwStage::Cs
-            )
+            if es {
+                p.stage == HwStage::Es
+            } else {
+                matches!(
+                    p.stage,
+                    HwStage::Vs | HwStage::Ps | HwStage::Ms | HwStage::Cs | HwStage::Gs
+                )
+            }
         })
         .map(|p| p.used)
         .unwrap_or_default();

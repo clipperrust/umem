@@ -78,6 +78,8 @@ pub(crate) struct Parts<'a> {
     pub prims: Vec<SigElement>,
     /// Mesh: what the group id arrives multiplied by.
     pub mesh_stride: u32,
+    /// An export or geometry program's LDS accesses that are its I/O.
+    pub merged: crate::merged::Merged,
 }
 
 enum Stop {
@@ -368,6 +370,9 @@ struct Lower<'a> {
     /// Vertex and mesh outputs holding 16-bit values: row, whether two per
     /// dword, and the row packed after it.
     half_outputs: HashMap<u8, (bool, Option<u8>)>,
+    /// Geometry: the dwords of emitted vertices written and not emitted yet,
+    /// by dword of the item (vertex j from j × [`Self::vertex_dwords`]).
+    gs_pending: BTreeMap<u32, V>,
     /// How lane masks become data.
     mask_data: MaskData,
     /// The instruction being lowered may read lane masks as data.
@@ -2005,6 +2010,11 @@ impl<'a> Lower<'a> {
             HashSet::new()
         };
         let mut no_barrier = HashSet::new();
+        if x.native.stage == HwStage::Gs {
+            s.geometry = Some(super::shader::Geometry {
+                max_vertices: x.merged.emits,
+            });
+        }
         if let StageIo::Ms(ms) = &x.native.io {
             s.prims = x.prims.clone();
             s.threads = Some([ms.threads, 1, 1]);
@@ -2141,9 +2151,10 @@ impl<'a> Lower<'a> {
             no_barrier,
             fence_only,
             half_outputs: half_outputs(&x.native.io, &x.outputs),
+            gs_pending: BTreeMap::new(),
             mask_data: match x.native.stage {
                 HwStage::Cs => MaskData::Console,
-                HwStage::Ps | HwStage::Vs => MaskData::Host,
+                HwStage::Ps | HwStage::Vs | HwStage::Es | HwStage::Gs => MaskData::Host,
                 _ => MaskData::None,
             },
             mask_ok: false,
@@ -5504,6 +5515,9 @@ impl<'a> Lower<'a> {
         if *gds {
             return Err("GDS");
         }
+        if self.x.merged.writes.contains(&(b, i)) || self.x.merged.reads.contains_key(&(b, i)) {
+            return self.stage_rows(inst, b, i);
+        }
         let name = inst.name();
         // (a shuffle reads other lanes: it is not memory)
         let guard = if name == "ds_swizzle_b32" || name.contains("permute") {
@@ -5919,6 +5933,8 @@ impl<'a> Lower<'a> {
             MaskData::None => self.uniform_test(inst),
         };
         let effect = matches!(inst.fields, Fields::Exp { .. })
+            // (a geometry program's emit or cut)
+            || self.x.merged.messages.contains_key(&(b, i))
             || matches!(inst.fields, Fields::Flat { .. }) && !name.starts_with("global_load_")
             || name.contains("store")
             || name.contains("atomic")
@@ -5973,6 +5989,7 @@ impl<'a> Lower<'a> {
                     .op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
                 Ok(())
             }
+            Fields::Sopp { .. } if self.x.merged.messages.contains_key(&(b, i)) => self.gs_message((b, i)),
             Fields::Sopp { .. } => Ok(()),
             Fields::Smem { .. } => self.smem(inst, (b, i)),
             Fields::Valu(_) if name.starts_with("v_interp_") => self.interp(inst, (b, i)),
@@ -12814,6 +12831,157 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
+    /// An LDS access that is an export or geometry program's I/O
+    /// (`crate::merged`): a geometry input read of one vertex, an export
+    /// program's output or a geometry program's emitted vertex.
+    fn stage_rows(&mut self, inst: &Inst, b: usize, i: usize) -> Result<(), Why> {
+        let Fields::Ds {
+            dst,
+            data,
+            offset0,
+            offset1,
+            ..
+        } = &inst.fields
+        else {
+            unreachable!()
+        };
+        if self.memory_guard(b, i)?.is_some() {
+            return Err("a merged stage's input or output where not every lane runs");
+        }
+        let elements = crate::merged::ds_elements(inst.name(), *offset0, *offset1).ok_or("an LDS access")?;
+        if elements.iter().any(|e| e.0 % 4 != 0) {
+            return Err("a merged stage's input or output not of whole dwords");
+        }
+        if let Some(&(vertex, base)) = self.x.merged.reads.get(&(b, i)) {
+            if base % 4 != 0 {
+                return Err("a geometry input not of whole dwords");
+            }
+            let Some(&Operand::Vector { reg, .. }) = dst.as_ref() else {
+                return Err("an LDS read result");
+            };
+            let mut n = 0;
+            for (off, w) in elements {
+                for k in 0..w {
+                    let x = self.gs_input(vertex, (base + off) / 4 + k)?;
+                    self.write(inst, Reg::V(reg + n), x, None);
+                    n += 1;
+                }
+            }
+            return Ok(());
+        }
+        let mut stores = Vec::new();
+        for (e, (off, w)) in elements.into_iter().enumerate() {
+            let vals = self.vgprs(inst, data.get(e).ok_or("an LDS write")?, w as u8)?;
+            for (k, x) in vals.into_iter().enumerate() {
+                stores.push((off / 4 + k as u32, x));
+            }
+        }
+        for (d, x) in stores {
+            if self.s.geometry.is_some() {
+                self.gs_pending.insert(d, x);
+            } else {
+                self.store_row(d, x)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Dwords per emitted vertex of a geometry program: four per row of its
+    /// output signature.
+    fn vertex_dwords(&self) -> u32 {
+        4 * self.s.outputs.iter().filter_map(|e| e.row).map(|r| r + 1).max().unwrap_or(1)
+    }
+
+    /// Dword `d` of a geometry input vertex's item (row d / 4), as an i32.
+    fn gs_input(&mut self, vertex: u8, d: u32) -> Result<V, Why> {
+        let (row, ch) = (d / 4, (d % 4) as u8);
+        let id = self
+            .s
+            .inputs
+            .iter()
+            .position(|e| e.row == Some(row) && ch >= e.col && ch < e.col + e.cols)
+            .ok_or("a geometry input the signature lacks")?;
+        let e = &mut self.s.inputs[id];
+        if e.half {
+            return Err("a 16-bit geometry input");
+        }
+        let col = ch - e.col;
+        e.usage |= 1 << col;
+        let float = e.comp == 9;
+        let (name, ty) = if float {
+            ("loadInput.f32", self.s.t.f32)
+        } else {
+            ("loadInput.i32", self.s.t.i32)
+        };
+        let args = [
+            self.s.m.i32(id as u32),
+            self.s.m.i32(0),
+            self.s.m.i8(col),
+            self.s.m.i32(u32::from(vertex)),
+        ];
+        let entry = self.s.entry;
+        let x = self.s.op(entry, name, Attr::ReadNone, ty, 4, &args);
+        Ok(if float { self.as_int(x) } else { x })
+    }
+
+    /// Dword `d` of the item an export program writes or a geometry
+    /// program's vertex (row d / 4) as its output, from an i32. A dword of
+    /// no output element is written by no host output (padding).
+    fn store_row(&mut self, d: u32, x: V) -> Result<(), Why> {
+        let (row, ch) = (d / 4, (d % 4) as u8);
+        let Some(id) = self
+            .s
+            .outputs
+            .iter()
+            .position(|e| e.row == Some(row) && ch >= e.col && ch < e.col + e.cols)
+        else {
+            return Ok(());
+        };
+        let e = &mut self.s.outputs[id];
+        if e.half {
+            return Err("a 16-bit output of a merged stage");
+        }
+        let col = ch - e.col;
+        e.usage |= 1 << col;
+        let (suffix, x) = if e.comp == 9 {
+            (".f32", self.as_float(x))
+        } else {
+            (".i32", x)
+        };
+        let args = [self.s.m.i32(id as u32), self.s.m.i32(0), self.s.m.i8(col), x];
+        let void = self.s.t.void;
+        self.s.op(self.cur, &format!("storeOutput{suffix}"), Attr::NoUnwind, void, 5, &args);
+        Ok(())
+    }
+
+    /// A geometry program's `GS_EMIT` (the vertex's outputs, then
+    /// `emitStream`) or `GS_CUT`.
+    fn gs_message(&mut self, site: Site) -> Result<(), Why> {
+        let stream = self.s.m.i8(0);
+        let void = self.s.t.void;
+        match self.x.merged.messages[&site] {
+            crate::merged::Message::Emit(k) => {
+                let vd = self.vertex_dwords();
+                for (d, x) in std::mem::take(&mut self.gs_pending) {
+                    match (d / vd).cmp(&k) {
+                        std::cmp::Ordering::Less => {
+                            return Err("a geometry output written after its vertex was emitted");
+                        }
+                        std::cmp::Ordering::Greater => {
+                            self.gs_pending.insert(d, x);
+                        }
+                        std::cmp::Ordering::Equal => self.store_row(d - k * vd, x)?,
+                    }
+                }
+                self.s.op(self.cur, "emitStream", Attr::NoUnwind, void, 97, &[stream]);
+            }
+            crate::merged::Message::Cut => {
+                self.s.op(self.cur, "cutStream", Attr::NoUnwind, void, 98, &[stream]);
+            }
+        }
+        Ok(())
+    }
+
     fn export(&mut self, b: usize, i: usize) -> Result<(), Why> {
         let e = *self
             .exports
@@ -13658,6 +13826,7 @@ mod tests {
             outputs: vec![],
             prims: vec![],
             mesh_stride: 0,
+            merged: Default::default(),
         })
         .map(|_| ())
     }
@@ -13708,6 +13877,7 @@ mod tests {
             outputs: vec![],
             prims: vec![],
             mesh_stride: 0,
+            merged: Default::default(),
         })
     }
 
@@ -13878,6 +14048,7 @@ mod tests {
             outputs: vec![],
             prims: vec![],
             mesh_stride: 0,
+            merged: Default::default(),
         }).unwrap();
 
         let container =

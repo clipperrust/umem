@@ -1,5 +1,6 @@
-//! DXIL emission (decision 0003, step 3): a console vertex, pixel, compute
-//! or mesh shader as a PC DXIL container (SM 6.6) that host D3D12 accepts.
+//! DXIL emission (decision 0003, step 3): a console vertex, pixel, compute,
+//! mesh or geometry shader as a PC DXIL container (SM 6.6) that host D3D12
+//! accepts.
 //! Compute shaders keep the console's thread-group size; one that depends
 //! on the lane layout (cross-lane operations) declares the console's wave
 //! size (`WaveSize`), so the host device must support it.
@@ -73,6 +74,15 @@
 //!   count as `DispatchMesh(x, 1, 1)`. Per-primitive outputs (`PSG1`) are
 //!   the console's, without `SV_PrimitiveID` and `SV_CullPrimitive` (the
 //!   console never exports them).
+//! * **Geometry stages** (`crate::merged`, `gs_6_6`): the console runs a
+//!   vertex program compiled as an export program and a geometry program
+//!   as one merged stage that passes vertices through LDS. A pipeline with
+//!   a geometry stage gets the translation of the export program its vertex
+//!   shader's container carries ([`translate_stage`] with
+//!   [`HwStage::Es`]) as its vertex shader, and the geometry program's as
+//!   its geometry shader (triangles in, strips out, stream 0); user data
+//!   and descriptors as above, the geometry stage with root constants of
+//!   its own.
 //! * **Rectangle lists** ([`rect_list_gs`], `gs_6_6`): the console draws a
 //!   rectangle from three vertices; the host has no such topology. A
 //!   pipeline the title makes for rectangles (topology type 19) gets a
@@ -107,6 +117,8 @@ mod probe_tests;
 mod size_tests;
 #[cfg(all(test, windows))]
 mod valu_tests;
+#[cfg(test)]
+mod merged_tests;
 #[cfg(all(test, windows))]
 mod waterfall_tests;
 #[cfg(all(test, windows))]
@@ -400,18 +412,27 @@ pub struct UserData {
 /// a program: with that on for every program, 69 compute programs that
 /// already translated came out changed (`CS_RaytracingResolve`, ...).
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
-    match translate_plain(container) {
+    translate_stage(container, None)
+}
+
+/// [`translate`] of the program of `stage` in the container; `None`: its
+/// vertex, pixel, compute, mesh or geometry program. A vertex shader's
+/// container carries an export program ([`HwStage::Es`]) beside the plain
+/// one for pipelines with a geometry stage (`crate::merged`): the vertex
+/// shader of such a pipeline is the translation of that one.
+pub fn translate_stage(container: &[u8], stage: Option<HwStage>) -> Result<HostShader, ShaderError> {
+    match translate_plain(container, stage) {
         Err(ShaderError::Unsupported { what, .. }) if what == lower::FIRST_HALF => {
-            lower::with_first_half_pairs(|| translate_plain(container))
+            lower::with_first_half_pairs(|| translate_plain(container, stage))
         }
         Err(ShaderError::Unsupported { what, .. }) if what == lower::MASK_ELSEWHERE => {
-            lower::with_mask_ops_on_numbers(|| translate_plain(container))
+            lower::with_mask_ops_on_numbers(|| translate_plain(container, stage))
         }
         other => other,
     }
 }
 
-fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
+fn translate_plain(container: &[u8], stage: Option<HwStage>) -> Result<HostShader, ShaderError> {
     let c = Container::parse(container)?;
     let dxil = c
         .part(FourCC::DXIL)
@@ -419,15 +440,16 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
         .ok_or(ShaderError::Malformed("no DXIL part"))?;
     let native = crate::native_programs(dxil.data)?
         .into_iter()
-        .find(|p| {
-            matches!(
+        .find(|p| match stage {
+            Some(s) => p.stage == s,
+            None => matches!(
                 p.stage,
-                HwStage::Vs | HwStage::Ps | HwStage::Cs | HwStage::Ms
-            )
+                HwStage::Vs | HwStage::Ps | HwStage::Cs | HwStage::Ms | HwStage::Gs
+            ),
         })
         .ok_or(ShaderError::Unsupported {
             offset: 0,
-            what: "a container without a vertex, pixel, compute or mesh program",
+            what: "a container without a vertex, pixel, compute, mesh or geometry program",
         })?;
     let p = crate::spill::build(&native)?;
     // Structurisation first: tracing per-lane descriptors needs it (its
@@ -836,6 +858,20 @@ fn emit_program(
     let pixel = native.stage == HwStage::Ps;
     let mut inputs = sig(FourCC::ISG1)?;
     let mut outputs = sig(FourCC::OSG1)?;
+    // An export or geometry program's LDS accesses that are its I/O.
+    let merged = crate::merged::analyze(p, native.stage)?;
+    // A geometry program's inputs carry the modes of the vertex outputs
+    // they are (as `rect_list_gs` declares them).
+    if native.stage == HwStage::Gs {
+        for e in &mut inputs {
+            e.interp = match (e.kind, e.comp) {
+                (3, _) => 4,
+                (0 | 6 | 7, 9) => 2,
+                (0, _) => 1,
+                _ => 0,
+            };
+        }
+    }
     // Interpolation as DXC declares it by default; pixel inputs that are
     // read get the mode their barycentrics say.
     let interpolated = if pixel { &mut inputs } else { &mut outputs };
@@ -853,7 +889,7 @@ fn emit_program(
         };
     }
     // (DexNom/VIctory 5f4c3df4.)
-    if native.stage == HwStage::Vs
+    if matches!(native.stage, HwStage::Vs | HwStage::Es | HwStage::Gs)
         && let Some(psv) = c.part(FourCC::PSV0)
     {
         vertex_output_interpolation(psv.data, &mut outputs)?;
@@ -900,6 +936,7 @@ fn emit_program(
         outputs,
         prims,
         mesh_stride,
+        merged,
     })?;
     let wave_size = l.wave_size;
     let shader = HostShader {
@@ -948,7 +985,8 @@ fn vertex_output_interpolation(
     let info = take(&mut data, info_size)?;
     // PSVRuntimeInfo0 has no signature. PSVRuntimeInfo1 and later share
     // these stage and signature count fields.
-    if info.len() < 36 || info[24] != 1 || info[29] == 0 {
+    // (Vertex and geometry stages.)
+    if info.len() < 36 || !matches!(info[24], 1 | 2) || info[29] == 0 {
         return Ok(());
     }
     let resources = size(&mut data)?;
@@ -2389,6 +2427,7 @@ mod tests {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh_stride: 0,
+            merged: Default::default(),
         })
         .unwrap();
         // The calls that read the SRV: 28 a dword, 7 with four a call.
@@ -2517,6 +2556,7 @@ mod tests {
                 outputs: Vec::new(),
                 prims: Vec::new(),
                 mesh_stride: 0,
+                merged: Default::default(),
             })
             .unwrap();
             super::shader::CONSTANTS_RAW_HERE.set(None);
@@ -2675,6 +2715,7 @@ mod tests {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh_stride: 0,
+            merged: Default::default(),
         })
         .unwrap();
         let mut dxil = l.dxil;

@@ -613,7 +613,9 @@ fn translate_programs(container: &Container, programs: Vec<NativeProgram>, examp
                         None
                     }
                 };
-                let graphics = matches!(p.stage, HwStage::Vs | HwStage::Ps);
+                // (An export program is the vertex shader of a pipeline with
+                // a geometry stage, `victory_shader::merged`.)
+                let graphics = matches!(p.stage, HwStage::Vs | HwStage::Ps | HwStage::Es | HwStage::Gs);
                 let compute = p.stage == HwStage::Cs;
                 let mut raised = None;
                 if graphics || compute || p.stage == HwStage::Ms {
@@ -749,9 +751,13 @@ fn check(
             &shader.dxil,
         );
     }
-    if let Some((h, stub_ps)) = &checks.host {
+    // (A geometry stage needs the vertex shader it was made for: the
+    // validator checks it alone.)
+    if let Some((h, stub_ps)) = &checks.host
+        && shader.stage != HwStage::Gs
+    {
         let made = match shader.stage {
-            HwStage::Vs => h.pipeline(&shader, stub_ps).map(drop),
+            HwStage::Vs | HwStage::Es => h.pipeline(&shader, stub_ps).map(drop),
             HwStage::Cs => h.compute_pipeline(&shader).map(drop),
             HwStage::Ms => h.mesh_pipeline(&shader, stub_ps).map(drop),
             _ => host::stub_vs(&shader).and_then(|vs| h.pipeline(&vs, &shader).map(drop)),

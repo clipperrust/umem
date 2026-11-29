@@ -227,6 +227,28 @@ pub fn raise(p: &Program, native: &NativeProgram) -> Result<Io, ShaderError> {
             }
             (loaded, &[][..], &outputs[..])
         }
+        // An export program (`merged`): its system VGPRs after the
+        // geometry program's five; its outputs are rows of LDS, no exports.
+        (StageIo::Vs { inputs, .. }, HwStage::Es) => {
+            let mut loaded = vec![
+                (Reg::V(5), Input::VertexId),
+                (Reg::V(7), Input::PrimitiveId),
+                (Reg::V(8), Input::InstanceId),
+            ];
+            for i in inputs {
+                for channel in (0..4).filter(|c| i.mask >> c & 1 != 0) {
+                    let input = Input::Attribute {
+                        row: i.row,
+                        channel,
+                    };
+                    loaded.push((Reg::V(i.vgpr + channel), input));
+                }
+            }
+            (loaded, &[][..], &[][..])
+        }
+        // A geometry program: its vertices' addresses (v0, v1, v4) only
+        // address the inputs it reads from LDS, which `merged` names.
+        (StageIo::None, HwStage::Gs) => (vec![(Reg::V(2), Input::PrimitiveId)], &[][..], &[][..]),
         // Compute: thread ids in v0-v2, group ids and the group info in the
         // SGPRs after the user data.
         (StageIo::Cs(cs), HwStage::Cs) => {

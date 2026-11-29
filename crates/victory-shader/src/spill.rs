@@ -27,6 +27,15 @@ const FIRST: u32 = 16;
 /// [`ir::build`] of `native`'s code as the hardware runs it, with the loads
 /// of a spilled user-data table rewritten ([`user_data`]).
 pub fn build(native: &NativeProgram) -> Result<Program, ShaderError> {
+    // An export or geometry program without what only the merged hardware
+    // stage needs (`crate::merged`).
+    let prepared;
+    let native = if matches!(native.stage, HwStage::Es | HwStage::Gs) {
+        prepared = crate::merged::prepare(native)?;
+        &prepared
+    } else {
+        native
+    };
     let mut p = ir::build(&native.patched_code(), native.wave64, native.vgprs)?;
     user_data(&mut p, native);
     Ok(p)

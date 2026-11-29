@@ -205,18 +205,55 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
         Some(cache) => cached(cache, &build(), container, translate, true)?,
         None => translate(container)?,
     };
+    // A vertex shader's export program too; one that does not translate is
+    // said when a pipeline with a geometry stage asks for it.
+    if has_export_program(container) {
+        let es = |c: &[u8]| {
+            victory_shader::emit::translate_stage(c, Some(HwStage::Es)).map_err(|e| e.to_string())
+        };
+        if let Some(cache) = CACHE.get() {
+            let _ = cached(cache, &key(Some(HwStage::Es)), container, es, true);
+        }
+    }
     // (Counts other threads' misses too: the caller only adds them up.)
     Ok(MISSES.load(Ordering::Relaxed) == misses)
 }
 
 /// The translation of a console shader container, from the cache when
-/// there is one.
-pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
-    let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
+/// there is one: of the program of `stage` in it
+/// (`victory_shader::emit::translate_stage`), `None` its usual one. A
+/// vertex shader's export program has entries of its own, under the
+/// build's key with the stage added.
+pub(crate) fn host_shader_for(container: &[u8], stage: Option<HwStage>) -> Result<HostShader, String> {
+    let translate = |c: &[u8]| victory_shader::emit::translate_stage(c, stage).map_err(|e| e.to_string());
     match CACHE.get() {
-        Some(cache) => cached(cache, &build(), container, translate, refresh_in_runs()),
+        Some(cache) => cached(cache, &key(stage), container, translate, refresh_in_runs()),
         None => translate(container),
     }
+}
+
+/// The build's key ([`build`]), with a program of another stage than the
+/// container's usual one added.
+fn key(stage: Option<HwStage>) -> [u8; 32] {
+    match stage {
+        None => build(),
+        Some(s) => *blake3::Hasher::new()
+            .update(&build())
+            .update(format!("stage {s:?}").as_bytes())
+            .finalize()
+            .as_bytes(),
+    }
+}
+
+/// Whether the container carries an export program (a vertex shader's
+/// form for pipelines with a geometry stage, `victory_shader::merged`).
+fn has_export_program(container: &[u8]) -> bool {
+    use victory_shader::{Container, FourCC};
+    Container::parse(container)
+        .ok()
+        .and_then(|c| c.part(FourCC::DXIL).map(|p| victory_shader::native_programs(p.data)))
+        .and_then(Result::ok)
+        .is_some_and(|programs| programs.iter().any(|p| p.stage == HwStage::Es))
 }
 
 /// The cache entry's converter: the build and the container in, the
