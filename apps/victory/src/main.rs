@@ -125,7 +125,8 @@ enum Command {
         list: Option<PathBuf>,
         /// The GPU to translate for: `auto` (this PC's, the default),
         /// `nvidia` (Turing and later) or `amd` (RDNA 1 to 4). Any PC can
-        /// fill the cache for either; run once per GPU a cache is for. A
+        /// fill the cache for either; run once per GPU a cache is for.
+        /// Choose NVIDIA or AMD explicitly outside Windows. A
         /// run's log says which profile its translations match. Use the
         /// same `VICTORY_*` switches as the runs (`scripts\play.ps1
         /// -Prepare` does): some of them are part of the translation.
@@ -203,6 +204,12 @@ enum Command {
     /// docs/replay.md).
     #[cfg(all(windows, feature = "diagnostics"))]
     Replay(replay::Replay),
+    /// Inspect a recorded frame's metadata without opening a GPU.
+    #[cfg(feature = "diagnostics")]
+    CaptureInfo {
+        /// A capture folder, or a session folder containing captures.
+        folder: PathBuf,
+    },
     /// Show the resolved configuration and check it.
     Config,
 }
@@ -305,6 +312,11 @@ fn main() -> Result<()> {
         }
         #[cfg(all(windows, feature = "diagnostics"))]
         Command::Replay(options) => replay::run(options),
+        #[cfg(feature = "diagnostics")]
+        Command::CaptureInfo { folder } => {
+            print!("{}", victory_hle::replay::summary(&folder)?);
+            Ok(())
+        }
         Command::Config => show_config(),
     }
 }

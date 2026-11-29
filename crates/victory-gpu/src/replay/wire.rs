@@ -945,7 +945,11 @@ pub(crate) mod tests {
             }],
             lists: vec![List {
                 kind: 0,
-                commands: Blob(vec![1, 2]),
+                commands: Blob({
+                    let mut bytes = Vec::new();
+                    Cmd::Dispatch { groups: [1, 2, 3] }.put(&mut bytes);
+                    bytes
+                }),
             }],
             submits: vec![Submit {
                 frame: 0,
@@ -980,6 +984,14 @@ pub(crate) mod tests {
         let path = dir.path().join("frame.bin");
         frame.write(&path).unwrap();
         assert_eq!(Frame::read(&path).unwrap(), frame);
+        let summary = crate::replay::summary(dir.path()).unwrap();
+        assert!(summary.contains("missing list references: 1"));
+        assert!(summary.contains("Submitted commands: 1"));
+        assert!(summary.contains("Present 1: 4x5"));
+        let mut malformed = frame;
+        malformed.submits[0].lists = vec![1];
+        malformed.write(&path).unwrap();
+        assert!(crate::replay::summary(dir.path()).is_err());
         std::fs::write(&path, b"VICFRAMEnothing at all").unwrap();
         assert!(Frame::read(&path).is_err());
     }

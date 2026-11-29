@@ -14,6 +14,7 @@ pub(super) enum FsrPreset {
 }
 
 impl FsrPreset {
+    #[cfg(windows)]
     pub(super) fn requested() -> Result<Option<Self>> {
         match std::env::var("VICTORY_FSR_4K") {
             Err(std::env::VarError::NotPresent) => Ok(None),
@@ -169,6 +170,7 @@ mod tests {
             (FsrPreset::Balanced, [2258, 1270]),
             (FsrPreset::Performance, [1920, 1080]),
         ] {
+            assert_eq!(FsrPreset::from_name(preset.name()), Some(preset));
             let mut image = victory_loader::prepare(&bytes).unwrap();
             let scanout = *field::<5>(&mut image, 0x0247_ad4a).unwrap();
             let settings = *field::<8>(&mut image, 0x0580_48d4).unwrap();

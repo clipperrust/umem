@@ -43,6 +43,7 @@ pub fn run(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
     );
     let started = Instant::now();
     let mut total = Totals::default();
+    let mut unreadable = 0;
     for path in &files {
         match one(path, &dir, &tables, jobs) {
             Ok(t) => {
@@ -58,7 +59,10 @@ pub fn run(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
                 }
                 total.add(&t);
             }
-            Err(e) => println!("{}: skipped: {e:#}", path.display()),
+            Err(e) => {
+                unreadable += 1;
+                println!("{}: skipped: {e:#}", path.display());
+            }
         }
     }
     let secs = started.elapsed().as_secs_f64();
@@ -68,6 +72,11 @@ pub fn run(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
         total.added,
         total.out_bytes as f64 / 1e9,
         total.out_bytes as f64 / 1e6 / secs.max(0.001),
+        total.failed
+    );
+    anyhow::ensure!(
+        unreadable == 0 && total.failed == 0,
+        "texture cache is incomplete: {unreadable} file(s) skipped, {} chunk(s) failed. Re-run after checking the files above; cached chunks will be reused.",
         total.failed
     );
     Ok(())
@@ -96,7 +105,9 @@ fn one(path: &Path, dir: &Path, tables: &Tables, jobs: usize) -> Result<Totals> 
     let mut head = [0u8; rds5::HEADER];
     read_at(&file, &mut head, 0).context("reading the header")?;
     let count = rds5::count(&head).context("not an RDS5 texture file")?;
-    let mut index = vec![0u8; rds5::index_len(count)];
+    let index_len = rds5::index_len(count);
+    anyhow::ensure!(index_len as u64 <= meta.len(), "the texture index is truncated");
+    let mut index = vec![0u8; index_len];
     read_at(&file, &mut index, 0).context("reading the entries")?;
     let index = rds5::parse(&index, meta.len()).context("entries")?;
     let chunks: Vec<_> = index

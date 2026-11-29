@@ -42,6 +42,14 @@ buffers, until it is done.
 
     victory replay <folder> [--loops 5] [--timing detailed] [experiments]
 
+A diagnostics build can inspect a capture's metadata on macOS or Windows:
+
+    victory capture-info <folder>
+
+It reports submissions, recorded and missing lists, submitted commands,
+resources, pipelines, presents and recorder notes from `frame.bin`.
+Replaying commands, rendering pictures and measuring GPU time require Windows.
+
 `<folder>` is the one given as `VICTORY_RECORD` (its last capture) or a
 capture. Each loop puts back what the one before changed and sends the frame
 without waiting between submissions. Reported, from timestamps on the card:

@@ -5,6 +5,7 @@
 
 pub mod alloc_hook;
 pub mod allocators;
+pub mod lifetimes;
 pub mod pipeline_list;
 pub mod rds5;
 pub mod sgd5;

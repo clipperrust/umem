@@ -415,6 +415,7 @@ pub extern "C" fn __p___argv() -> *mut *mut *mut c_char {
 /// host's scheduler took pity, and the loading that waits for it with it
 /// (run stream-3: loads seen to be done 1.1 s late on average, 4.8 s at
 /// worst). `VICTORY_TITLE_PRIORITIES=0`: as the title sets them.
+#[cfg(any(windows, test))]
 fn title_priority(asked: i32) -> i32 {
     const IDLE: i32 = -15;
     const LOWEST: i32 = -2;
@@ -426,6 +427,7 @@ fn title_priority(asked: i32) -> i32 {
 }
 
 /// [`title_priority`].
+#[cfg(windows)]
 pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
     static AS_SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let as_set = *AS_SET.get_or_init(|| std::env::var_os("VICTORY_TITLE_PRIORITIES").is_some_and(|v| v == "0"));
@@ -436,6 +438,7 @@ pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> 
 
 /// `GROUP_AFFINITY`.
 #[repr(C)]
+#[cfg(windows)]
 pub struct GroupAffinity {
     mask: usize,
     group: u16,
@@ -448,6 +451,7 @@ const CONSOLE_CPUS: u32 = 16;
 
 /// How the title's thread masks are applied (`VICTORY_AFFINITY`):
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(windows)]
 enum Affinity {
     /// `title` (the default): as given, the console's processor numbers
     /// taken for the PC's. The title's thread wrapper (+0x1ad0fd0 in
@@ -464,6 +468,7 @@ enum Affinity {
     Spread,
 }
 
+#[cfg(windows)]
 fn affinity() -> Affinity {
     static MODE: std::sync::OnceLock<Affinity> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| match std::env::var("VICTORY_AFFINITY").as_deref() {
@@ -493,6 +498,7 @@ pub fn spread(mask: u64, host: u32) -> u64 {
 }
 
 /// [`Affinity`].
+#[cfg(windows)]
 pub extern "system" fn SetThreadGroupAffinity(
     thread: *mut c_void,
     new: *const GroupAffinity,
@@ -573,7 +579,9 @@ pub(crate) fn module() -> HleModule {
             hle_export!(_invalid_parameter_noinfo_noreturn),
             hle_export!(TerminateProcess),
             hle_export!(SetUnhandledExceptionFilter),
+            #[cfg(windows)]
             hle_export!(SetThreadPriority),
+            #[cfg(windows)]
             hle_export!(SetThreadGroupAffinity),
         ],
     }
@@ -811,6 +819,11 @@ mod tests {
     fn no_title_thread_waits_for_idle_processors() {
         let given: Vec<i32> = [-15, -2, -1, 0, 1, 2, 15].into_iter().map(title_priority).collect();
         assert_eq!(given, [-1, -1, -1, 0, 1, 2, 15]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn applies_thread_priority_to_the_host() {
         use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
         std::thread::spawn(|| {
             // SAFETY: plain calls on this thread.
@@ -823,6 +836,7 @@ mod tests {
         .unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn title_images_report_their_original_path() {
         let base = 0x7000_0000_0000;
@@ -865,6 +879,7 @@ mod tests {
         unsafe { assert_eq!((*__p___argc(), (**__p___argv()).is_null()), (1, false)) };
     }
 
+    #[cfg(windows)]
     fn w(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(Some(0)).collect()
     }
@@ -904,6 +919,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn title_dlls_and_pseudo_modules_are_found_by_name() {
         let base = 0x7100_0000_0000usize;

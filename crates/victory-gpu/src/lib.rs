@@ -82,7 +82,7 @@ mod popwatch;
 mod primitive;
 pub mod query;
 pub mod queue;
-#[cfg(all(windows, feature = "diagnostics"))]
+#[cfg(feature = "diagnostics")]
 pub mod replay;
 #[cfg(windows)]
 mod residency;
@@ -92,7 +92,6 @@ pub mod root;
 mod safecopy;
 #[cfg(windows)]
 mod sampler;
-#[cfg(windows)]
 pub mod shader_cache;
 #[cfg(windows)]
 mod memory;

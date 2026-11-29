@@ -54,6 +54,7 @@ fn keyed_by_source() -> bool {
 
 /// Whether a run translates entries of an earlier build again
 /// (`VICTORY_SHADER_FRESH=1`; [`precompile`] always does).
+#[cfg(windows)]
 fn refresh_in_runs() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_SHADER_FRESH").is_some_and(|v| v == "1"))
@@ -85,6 +86,7 @@ pub(crate) fn pinned() -> bool {
 /// Says once what this run's shaders are translated for, and which GPU
 /// profile that is: a cache `victory shaders --gpu <profile>` filled serves
 /// a run whose line names that profile (with the same `VICTORY_*` switches).
+#[cfg(windows)]
 pub(crate) fn say_translation(t: victory_shader::emit::gpu::Translation) {
     let profile = victory_shader::emit::gpu::Profile::of(t).map_or("none", |p| p.name());
     tracing::info!(
@@ -104,6 +106,7 @@ pub fn use_shader_cache(dir: PathBuf) {
 }
 
 /// Shaders found in the cache and translated since the start.
+#[cfg(windows)]
 pub(crate) fn counts() -> (u64, u64) {
     (HITS.load(Ordering::Relaxed), MISSES.load(Ordering::Relaxed))
 }
@@ -122,6 +125,7 @@ pub fn stale_counts() -> (u64, u64, u64) {
 fn build() -> [u8; 32] {
     // The view heap's null slot differs by host GPU: a translation cached
     // without the clamp must not be served (`host_settings` below).
+    #[cfg(windows)]
     crate::descriptor::host::probe_view_limit();
     static FIXED: OnceLock<Vec<u8>> = OnceLock::new();
     let fixed = FIXED.get_or_init(|| {
@@ -186,6 +190,7 @@ fn build() -> [u8; 32] {
 }
 
 /// What tells one set of translations from another ([`build`]).
+#[cfg(windows)]
 pub(crate) fn translation() -> [u8; 32] {
     build()
 }
@@ -196,8 +201,13 @@ pub(crate) fn translation() -> [u8; 32] {
 /// can do decides the form of some programs.
 pub fn precompile(container: &[u8]) -> Result<bool, String> {
     // (Not for a GPU profile's translations, [`pin`]: no device is needed.)
+    #[cfg(windows)]
     if !pinned() {
         let _ = crate::host::host();
+    }
+    #[cfg(not(windows))]
+    if !pinned() {
+        return Err("an explicit GPU profile is required outside Windows".into());
     }
     let misses = MISSES.load(Ordering::Relaxed);
     let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
@@ -224,6 +234,7 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
 /// (`victory_shader::emit::translate_stage`), `None` its usual one. A
 /// vertex shader's export program has entries of its own, under the
 /// build's key with the stage added.
+#[cfg(windows)]
 pub(crate) fn host_shader_for(container: &[u8], stage: Option<HwStage>) -> Result<HostShader, String> {
     let translate = |c: &[u8]| victory_shader::emit::translate_stage(c, stage).map_err(|e| e.to_string());
     match CACHE.get() {

@@ -2000,6 +2000,7 @@ impl ValueWait {
         met
     }
 
+    #[cfg(windows)]
     fn holds(&self) -> bool {
         let bytes = if self.wide { 8 } else { 4 };
         if self.address == 0 {
@@ -2017,6 +2018,12 @@ impl ValueWait {
             return true;
         }
         self.holds_for(u64::from_le_bytes(raw))
+    }
+
+    #[cfg(not(windows))]
+    fn holds(&self) -> bool {
+        // Portable callers have no mapped title memory to read.
+        true
     }
 
     /// Where the value waited for is: address and bytes.

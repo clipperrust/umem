@@ -8,7 +8,7 @@ fn worker_count_is_validated_before_dispatch() {
     let modes: &[&[&str]] = &[
         &["translate"],
         &["translate", "--warm", "all"],
-        &["shaders"],
+        &["shaders", "--gpu", "nvidia"],
         #[cfg(windows)]
         &["warm"],
     ];

@@ -5,6 +5,8 @@
 //! Windows (`RtlAddFunctionTable`), the entries are pointed at them, and a
 //! thread of ours takes the notes and logs, every ten seconds, what each
 //! allocator handed out and took back ("allocator hook").
+//! `VICTORY_ALLOC_LIFETIMES=1` beside it also logs, once a minute, how long
+//! the blocks lived (`victory_game::lifetimes`, "block lifetimes").
 //!
 //! Nothing the title does changes: its allocate and free run as before.
 //! A table whose entries are not the expected ones is left alone, and if
@@ -15,6 +17,7 @@ use std::time::{Duration, Instant};
 use victory_game::alloc_hook::{
     Reader, TABLES_1_0_2_1, Tally, drain, layout, note_alloc, note_free, ring_init,
 };
+use victory_game::lifetimes::Lifetimes;
 use windows_sys::Win32::System::Diagnostics::Debug::{
     FlushInstructionCache, IMAGE_RUNTIME_FUNCTION_ENTRY, IMAGE_RUNTIME_FUNCTION_ENTRY_0, RtlAddFunctionTable,
 };
@@ -123,12 +126,29 @@ pub fn apply(base: usize, size: usize) {
         "allocator hook: allocate hooked in {} tables, free in {} (stubs at {block:p}); a line every 10 s",
         hooked.0, hooked.1
     );
+    let lifetimes = std::env::var_os("VICTORY_ALLOC_LIFETIMES").is_some_and(|v| v == "1");
     let spawned = std::thread::Builder::new().name("allocator hook".into()).spawn(move || {
         let (mut reader, mut tally) = (Reader::default(), Tally::default());
         let mut since = Instant::now();
+        let mut ages = lifetimes.then(|| Lifetimes::new(Tally::MOST));
+        let (start, mut aged) = (Instant::now(), Instant::now());
         loop {
             std::thread::sleep(Duration::from_millis(100));
-            drain(&mut reader, |n| tally.add(n));
+            let now = start.elapsed();
+            drain(&mut reader, |n| {
+                tally.add(n);
+                if let Some(a) = &mut ages {
+                    a.add(n, now);
+                }
+            });
+            if let Some(a) = &ages
+                && aged.elapsed() >= Duration::from_secs(60)
+            {
+                for line in a.lines(&TABLES_1_0_2_1, start.elapsed(), reader.lost) {
+                    tracing::info!("{line}");
+                }
+                aged = Instant::now();
+            }
             let secs = since.elapsed().as_secs_f64();
             if secs >= 10.0 {
                 for line in tally.lines(&TABLES_1_0_2_1, secs, reader.lost) {

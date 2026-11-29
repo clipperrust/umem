@@ -81,3 +81,7 @@
 *.swp
 Thumbs.db
 .DS_Store
+
+# Local planning notes, kept out of the repository.
+/roadmap.md
+/offline-work.md

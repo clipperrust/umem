@@ -17,11 +17,13 @@ extern "system" fn create_device(
     iid: *const Iid,
     out: *mut *const Object,
 ) -> HRESULT {
-    victory_gpu::resource::use_allocator(super::xmem::XMemAlloc, super::xmem::XMemFree);
-    victory_gpu::resource::use_page_mapper(super::xmem::map_alias);
-    victory_gpu::resource::use_many_page_mapper(super::xmem::map_aliases);
     #[cfg(windows)]
-    victory_gpu::on_failure(host_gpu_failed);
+    {
+        victory_gpu::resource::use_allocator(super::xmem::XMemAlloc, super::xmem::XMemFree);
+        victory_gpu::resource::use_page_mapper(super::xmem::map_alias);
+        victory_gpu::resource::use_many_page_mapper(super::xmem::map_aliases);
+        victory_gpu::on_failure(host_gpu_failed);
+    }
     device::create(adapter, parameters, iid, out)
 }
 
@@ -41,15 +43,7 @@ fn host_gpu_failed(what: &str) -> ! {
 /// Translates `container` into the cache ([`use_shader_cache`]) ahead of
 /// any run: whether it was there already, or why it does not translate.
 pub fn precompile(container: &[u8]) -> Result<bool, String> {
-    #[cfg(windows)]
-    {
-        victory_gpu::shader_cache::precompile(container)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = container;
-        Err("no host".into())
-    }
+    victory_gpu::shader_cache::precompile(container)
 }
 
 /// Translates, and caches, every shader from now on as for a host of GPU
@@ -57,30 +51,15 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
 /// this PC has: the profile's name and what the translator is told, or
 /// why not.
 pub fn pin_gpu_profile(name: &str) -> Result<String, String> {
-    #[cfg(windows)]
-    {
-        let profile: victory_gpu::shader_cache::Profile = name.parse()?;
-        Ok(format!("{}: {}", profile.name(), victory_gpu::shader_cache::pin(profile)))
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = name;
-        Err("no shader cache on this host".into())
-    }
+    let profile: victory_gpu::shader_cache::Profile = name.parse()?;
+    Ok(format!("{}: {}", profile.name(), victory_gpu::shader_cache::pin(profile)))
 }
 
 /// Of the cached translations met since the start: those an earlier build
 /// of the translator made, those translated again, and those that came out
 /// different (`victory_gpu::shader_cache`).
 pub fn stale_shaders() -> (u64, u64, u64) {
-    #[cfg(windows)]
-    {
-        victory_gpu::shader_cache::stale_counts()
-    }
-    #[cfg(not(windows))]
-    {
-        (0, 0, 0)
-    }
+    victory_gpu::shader_cache::stale_counts()
 }
 
 /// The fork's offline warm-up (`victory translate --warm`), by
@@ -102,12 +81,8 @@ pub fn warm_shader(container: &[u8]) -> Result<bool, String> {
 /// (`pipelines`).
 pub fn use_shader_cache(dir: std::path::PathBuf) {
     #[cfg(windows)]
-    {
-        victory_gpu::pipeline::use_pipeline_cache(dir.with_file_name("pipelines"));
-        victory_gpu::shader_cache::use_shader_cache(dir);
-    }
-    #[cfg(not(windows))]
-    let _ = dir;
+    victory_gpu::pipeline::use_pipeline_cache(dir.with_file_name("pipelines"));
+    victory_gpu::shader_cache::use_shader_cache(dir);
 }
 
 pub(crate) fn module() -> HleModule {

@@ -9366,6 +9366,9 @@ struct Meter {
     last_present: windows::core::HRESULT,
     since: std::time::Instant,
     frames: u32,
+    /// `VICTORY_FRAME_SAMPLES=1`: the last present, and the µs between
+    /// presents since the last report (a u32 holds over an hour).
+    frame_samples: Option<(Option<std::time::Instant>, Vec<u32>)>,
     #[cfg(feature = "diagnostics")]
     copy_stats_frames: u64,
     drawn: u64,
@@ -9381,6 +9384,7 @@ impl Meter {
             last_present: windows::Win32::Foundation::S_OK,
             since: now,
             frames: 0,
+            frame_samples: crate::switch::on("VICTORY_FRAME_SAMPLES").then(|| (None, Vec::new())),
             #[cfg(feature = "diagnostics")]
             copy_stats_frames: 0,
             drawn: crate::draw::drawn(),
@@ -9410,6 +9414,13 @@ impl Meter {
 
     /// Counts a presented frame.
     fn frame(&mut self, hwnd: HWND) {
+        if let Some((previous, samples)) = &mut self.frame_samples {
+            let now = std::time::Instant::now();
+            if let Some(last) = previous.replace(now) {
+                let us = now.duration_since(last).as_micros();
+                samples.push(u32::try_from(us).unwrap_or(u32::MAX));
+            }
+        }
         #[cfg(feature = "diagnostics")]
         tracing::debug!(target: "victory_gpu::frame", token = crate::frame::current(), "present");
         #[cfg(feature = "diagnostics")]
@@ -9440,7 +9451,16 @@ impl Meter {
         }
         #[cfg(feature = "diagnostics")]
         let copy_stats_frames = if five { std::mem::take(&mut self.copy_stats_frames) as f64 } else { 0.0 };
+        let frame_samples = self.frame_samples.as_mut().map(|(_, samples)| std::mem::take(samples));
         meter_lines(move || {
+            if let Some(samples) = frame_samples.filter(|samples| !samples.is_empty()) {
+                use std::fmt::Write;
+                let mut line = String::new();
+                for sample in samples {
+                    let _ = write!(line, " {sample}");
+                }
+                tracing::info!("frame intervals (us):{line}");
+            }
             // Of a frame, ms preparing submissions and ms waiting for the GPU.
             let [cpu, gpu] = [0, 1].map(|i| {
                 SUBMISSION_US[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames

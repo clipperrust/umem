@@ -1,10 +1,12 @@
 use std::path::Path;
 
-use anyhow::{Context, Result};
+#[cfg(windows)]
+use anyhow::Context;
+use anyhow::Result;
 
 use crate::{Console, Unimplemented};
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 #[path = "fsr_4k.rs"]
 mod fsr_4k;
 
@@ -680,4 +682,31 @@ mod cpu_check_tests {
 #[cfg(not(windows))]
 pub fn run(_: &Path, _: Unimplemented, _: bool, _: bool, _: Console) -> Result<()> {
     anyhow::bail!("running titles requires Windows")
+}
+
+#[cfg(test)]
+#[test]
+fn retail_frame_rate_sites_match_for_100_fps() {
+    use victory_loader::frame_rate::{SITES, replacement, title_frame_us, title_rate};
+
+    let Some(path) = std::env::var_os("VICTORY_DISPLAY_PROFILE_TEST_IMAGE") else {
+        return;
+    };
+    let bytes = std::fs::read(path).unwrap();
+    let info = victory_pe::ImageInfo::parse(&bytes).unwrap();
+    let rate = title_rate(10.0, None).unwrap();
+    assert_eq!(rate, 100);
+    assert_eq!(title_frame_us(rate), 10_000);
+    for site in SITES {
+        let offset = info.rva_to_file_offset(site.at as u32).unwrap() as usize;
+        assert_eq!(
+            &bytes[offset..offset + site.bytes.len()],
+            site.bytes,
+            "unexpected bytes at RVA {:#x}",
+            site.at
+        );
+        let patch = replacement(site.kind, rate);
+        assert!(patch.len() <= site.bytes.len());
+        assert_eq!(patch[1..5], 100u32.to_le_bytes());
+    }
 }

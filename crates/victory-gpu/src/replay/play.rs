@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D::{D3D_FEATURE_LEVEL_12_0, D3D_PRIMITIVE_TOPOLOGY};
 use windows::Win32::Graphics::Direct3D12::*;
@@ -18,6 +18,7 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::core::Interface;
 
+pub use super::find;
 use super::edit::{self, Clamp, RESULTS};
 use super::gpu::{self, Seen, Worker};
 use super::snap::read_sub;
@@ -328,29 +329,6 @@ fn median(v: &[f64]) -> f64 {
     let mut v = v.to_vec();
     v.sort_by(f64::total_cmp);
     v.get(v.len() / 2).copied().unwrap_or(0.0)
-}
-
-/// The folder of a capture: `folder`, or the last `capture-<n>` in it that
-/// is complete.
-pub fn find(folder: &Path) -> Result<PathBuf> {
-    if folder.join("frame.bin").exists() {
-        return Ok(folder.to_owned());
-    }
-    let mut best: Option<(u32, PathBuf)> = None;
-    for entry in std::fs::read_dir(folder)
-        .with_context(|| format!("{}", folder.display()))?
-        .flatten()
-    {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(n) = name.strip_prefix("capture-").and_then(|n| n.parse().ok()) else {
-            continue;
-        };
-        if entry.path().join("frame.bin").exists() && best.as_ref().is_none_or(|b| b.0 < n) {
-            best = Some((n, entry.path()));
-        }
-    }
-    best.map(|b| b.1)
-        .ok_or_else(|| anyhow!("no capture (frame.bin) in {}", folder.display()))
 }
 
 /// The stage and hash by which the runtime names each of the title's shaders

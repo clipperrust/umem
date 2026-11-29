@@ -395,6 +395,7 @@ to console processor numbers (`VICTORY_AFFINITY`).
 |---|---|
 | `VICTORY_CALLERS=<n>` | One list call in `n` per thread is traced to the title's code: once a minute the log has the most frequent (operation, calling function, its caller) as image offsets ("caller census"). Needs `VICTORY_THIN=1` (the launcher's default). About 200 stack walks a frame at 256 |
 | `VICTORY_ALLOC_HOOK=1` | The allocator hook (`victory_game::alloc_hook`): entry 0 (allocate) of the title's 13 allocator function tables, and entry 2 (free) of the 9 that free, point at stubs of ours that call the title's function and note the call in a ring that never allocates or locks; every 10 s a line per allocator: allocations and frees a second, MB a second, blocks and MB alive. The entries are checked against build 1.0.2.1 first; the stubs keep the Windows x64 convention and are described to Windows' unwinder. Observation only |
+| `VICTORY_ALLOC_LIFETIMES=1` | With the allocator hook: once a minute, per allocator, the blocks freed by how long they lived and the blocks alive by age ("block lifetimes", `victory_game::lifetimes`). Follows up to 4 million blocks in memory of its own. Counts only; **not run yet** |
 | `VICTORY_ALLOCATORS=1` | 30 and 150 s in, the title's allocator table is read (game 1.0.2.1 only: the lookup's bytes are checked first, and reads that would fault fail instead) and each allocator's function table and first fields logged ("allocator census"): what the allocator hook will be written from |
 
 ### From codec_d's tree, switches here
