@@ -72,6 +72,8 @@
 use crate::ShaderError::{self, Malformed};
 use crate::dxbc::{u32_at, u64_at};
 
+pub mod pieces;
+
 const XDAT_OFFSET: usize = 0x18;
 const MAX_XDAT_ENTRIES: usize = 64;
 const KIND_NATIVE: u32 = 0x0d;
@@ -428,7 +430,7 @@ pub struct UsedResource {
 /// The native programs in a `DXIL` part's data, or in an `ACCC` part's
 /// ([`fspx_program`]); empty for the PC layout.
 pub fn native_programs(part: &[u8]) -> Result<Vec<NativeProgram>, ShaderError> {
-    if part.starts_with(b"FSPX") {
+    if part.starts_with(b"FSPX") || part.starts_with(pieces::MAGIC) {
         return Ok(vec![fspx_program(part)?]);
     }
     if part.get(XDAT_OFFSET..XDAT_OFFSET + 4) != Some(b"XDAT") {
@@ -481,6 +483,7 @@ pub fn native_programs(part: &[u8]) -> Result<Vec<NativeProgram>, ShaderError> {
 ///   0x43  the shader hash (16 B); the last record
 /// ```
 pub fn fspx_program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
+    let loose = part.starts_with(pieces::MAGIC);
     if u32_at(part, 4)? != FSPX_VERSION {
         return Err(Malformed("unknown FSPX version"));
     }
@@ -520,6 +523,15 @@ pub fn fspx_program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
     {
         match e[0] {
             0x41 => {}
+            0x42 if loose && e[9] == 3 => {
+                if !used.iter().any(|u: &UsedResource| {
+                    u.kind == ResourceType::Sampler && u.root == RootType::Table
+                        && u.lower_bound == le32(e, 12)
+                }) {
+                    return Err(Malformed("a loose compute shader uses an unbound sampler heap"));
+                }
+                continue;
+            }
             0x42 => continue,
             0x43 => break,
             _ => return Err(Malformed("unknown FSPX metadata record")),
@@ -536,7 +548,7 @@ pub fn fspx_program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
             root,
             table_offset_dwords: le32(e, 8),
             lower_bound: le32(e, 12),
-            stride: 0,
+            stride: if loose { le32(e, 16) } else { 0 },
             dwords: e[20],
             user_data: e[21],
             slot: e[22],
@@ -546,6 +558,7 @@ pub fn fspx_program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
             RootType::Descriptor => 2,
             // The code holds its words; no user data.
             RootType::ImmediateSampler => 0,
+            RootType::Constants if loose => 1,
             _ => return Err(Malformed("an FSPX resource of an unknown root type")),
         };
         if sgprs > 0 && !layout.iter().any(|p| p.slot == u.slot) {
@@ -559,6 +572,21 @@ pub fn fspx_program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
             });
         }
         used.push(u);
+    }
+    if loose {
+        let user_sgprs = (u32_at(packet, PACKET_RSRC2)? >> 1) & 0x1f;
+        layout.sort_by_key(|p| p.user_data);
+        for i in 0..layout.len() {
+            let end = layout.get(i + 1).map_or(user_sgprs, |p| u32::from(p.user_data));
+            let param = &mut layout[i];
+            let start = u32::from(param.user_data);
+            if param.root == RootType::Constants {
+                param.sgprs = end.saturating_sub(start);
+            }
+            if param.sgprs == 0 || start + param.sgprs > end || end > user_sgprs {
+                return Err(Malformed("overlapping or out-of-range loose compute root parameters"));
+            }
+        }
     }
     Ok(NativeProgram {
         stage: HwStage::Cs,

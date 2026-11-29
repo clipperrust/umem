@@ -247,10 +247,15 @@ fn a_geometry_program_reads_its_vertices_and_emits_its_rows() {
     vertices.sort_unstable();
     assert_eq!(vertices, [(0, 0), (0, 0), (1, 0), (1, 0), (2, 0), (2, 0)]);
     assert_eq!((m.emits, m.writes.len(), m.messages.len()), (3, 6, 4));
-    let shader = translate(&native, &position, &position).unwrap();
-    assert_eq!(shader.stage, HwStage::Gs);
-    assert_eq!(psv_stage(&shader), 2);
-    validate(&shader);
+    for lanes in [32, 64] {
+        super::set_thread_max_wave(Some(lanes));
+        let shader = translate(&native, &position, &position);
+        super::set_thread_max_wave(None);
+        let shader = shader.unwrap();
+        assert_eq!(shader.stage, HwStage::Gs);
+        assert_eq!(psv_stage(&shader), 2);
+        validate(&shader);
+    }
     // An output written after its vertex was emitted is refused.
     let e = translate(&geometry_program(true), &position, &position).unwrap_err();
     assert!(

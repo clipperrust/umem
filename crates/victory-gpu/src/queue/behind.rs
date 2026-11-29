@@ -438,6 +438,12 @@ impl<W: Work> Lane<W> {
 
 type Recordings = std::sync::Arc<[std::sync::Arc<crate::list::thin::Recording>]>;
 
+#[derive(Clone, Copy)]
+struct Origin {
+    address: usize,
+    kind: Option<u32>,
+}
+
 /// What the title's queues put in the line.
 enum Job {
     /// The queue waits for the fence (its address) to reach the value.
@@ -446,13 +452,13 @@ enum Job {
     Value(crate::list::ValueWait),
     /// A submission, or a part of one: the lists' host sides and the order
     /// they run in.
-    Run(usize, Vec<crate::list::Detached>, Vec<usize>),
+    Run(Origin, Vec<crate::list::Detached>, Vec<usize>),
     /// A submission whose lists are being translated ([`crate::list::thin`]):
     /// the parts of it are known when they are.
-    Lists(usize, Recordings),
+    Lists(Origin, Recordings),
     /// Parts taken along with a submission ([`crate::host::joins`]): where they
     /// begin in the order, and the signals given behind them.
-    Joined(usize, Vec<crate::list::Detached>, Vec<usize>, Vec<usize>, Vec<(usize, u64)>),
+    Joined(Origin, Vec<crate::list::Detached>, Vec<usize>, Vec<usize>, Vec<(usize, u64)>),
     /// A signal of the queue's.
     Signal(usize, u64),
     /// A frame is shown: the base texture (and optional overlay plane) and the states their lists leave them in.
@@ -495,7 +501,7 @@ impl Work for Job {
             return vec![self];
         };
         let lists: Vec<This> = recordings.iter().map(|r| r.back()).collect();
-        let jobs = jobs_of(queue as This, &lists);
+        let jobs = jobs_of(queue, &lists);
         // It stood for one submission not begun.
         let runs = jobs.iter().filter(|j| j.runs()).count() as u64;
         QUEUED.fetch_add(runs, Relaxed);
@@ -632,9 +638,9 @@ impl Work for Job {
             Job::Run(queue, lists, order) => {
                 let _ = queue;
                 #[cfg(feature = "diagnostics")]
-                crate::capture::op(queue, || format!("RUN submission of {} lists (its thread's)", order.len()));
+                crate::capture::op(queue.address, || format!("RUN submission of {} lists (its thread's)", order.len()));
                 match crate::host::host() {
-                    Some(host) => host.execute_late(lists, order),
+                    Some(host) => host.execute_late(lists, order, queue.kind),
                     None => drop(lists),
                 }
                 QUEUED.fetch_sub(1, Relaxed);
@@ -642,11 +648,11 @@ impl Work for Job {
             Job::Joined(queue, lists, order, parts, signals) => {
                 let _ = queue;
                 #[cfg(feature = "diagnostics")]
-                crate::capture::op(queue, || {
+                crate::capture::op(queue.address, || {
                     format!("RUN {} parts of submissions in one, {} lists (its thread's)", 1 + parts.len(), order.len())
                 });
                 match crate::host::host() {
-                    Some(host) => host.execute_parts(lists, order, &parts),
+                    Some(host) => host.execute_parts(lists, order, &parts, queue.kind),
                     None => drop(lists),
                 }
                 // (A part that had no list is one all the same.)
@@ -823,7 +829,7 @@ pub(super) fn drain() {
 
 /// A submission of `lists` to queue `this`.
 pub(super) fn submit(this: This, lists: &[This]) {
-    let queue = this as usize;
+    let queue = Origin { address: this as usize, kind: super::kind_of(this as usize) };
     if crate::list::thin::on() {
         let recordings = crate::list::thin::submitted(lists);
         if recordings.is_empty() {
@@ -832,17 +838,17 @@ pub(super) fn submit(this: This, lists: &[This]) {
         let before = QUEUED.fetch_add(1, Relaxed);
         STATS[DEPTH].fetch_add(before, Relaxed);
         STATS[DEEPEST].fetch_max(before + 1, Relaxed);
-        LANE.push(queue, [Job::Lists(queue, recordings)]);
+        LANE.push(queue.address, [Job::Lists(queue, recordings)]);
         room(before + 1);
         return;
     }
-    let jobs = jobs_of(this, lists);
+    let jobs = jobs_of(queue, lists);
     let runs = jobs.iter().filter(|j| j.runs()).count() as u64;
     let before = QUEUED.fetch_add(runs, Relaxed);
     STATS[RUNS].fetch_add(runs, Relaxed);
     STATS[DEPTH].fetch_add(before, Relaxed);
     STATS[DEEPEST].fetch_max(before + runs, Relaxed);
-    LANE.push(queue, jobs);
+    LANE.push(queue.address, jobs);
     room(before + runs);
 }
 
@@ -857,13 +863,12 @@ fn room(queued: u64) {
 }
 
 /// What a submission of `lists` is in the line.
-fn jobs_of(this: This, lists: &[This]) -> Vec<Job> {
-    let queue = this as usize;
+fn jobs_of(queue: Origin, lists: &[This]) -> Vec<Job> {
     // In one piece up to the first list that waits for a memory value, as
     // `super::submit_cut` runs them; the rest part by part.
     let first = lists.iter().position(|&l| crate::list::cut_list(l)).unwrap_or(lists.len());
     #[cfg(feature = "diagnostics")]
-    crate::capture::op(queue, || {
+    crate::capture::op(queue.address, || {
         let named: Vec<String> = lists
             .iter()
             .map(|&l| match crate::list::host_list(l) {
@@ -872,8 +877,8 @@ fn jobs_of(this: This, lists: &[This]) -> Vec<Job> {
             })
             .collect();
         format!(
-            "SUBMIT queue kind {} lists {named:?} to the line (the first {first} in one piece)",
-            super::queue(this).kind
+            "SUBMIT queue kind {:?} lists {named:?} to the line (the first {first} in one piece)",
+            queue.kind
         )
     });
     let mut jobs: Vec<Job> = Vec::new();

@@ -567,6 +567,7 @@ impl Tiled {
                     D3D12_TILE_MAPPING_FLAG_NONE,
                 );
             }
+            crate::host::compute_plan::tile_mapped();
             STATS[6].fetch_add(1, Ordering::Relaxed);
             STATS[7].fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
             match level {

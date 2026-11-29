@@ -355,6 +355,19 @@ Commands and debugging switches: [docs/README-fxceless.md](docs/README-fxceless.
 
 `VICTORY_DESCRIPTOR_BITMAP=1` enables the bitmap search for free dynamic descriptor slots. It speeds up allocation without changing heap capacity. The Windows diagnostics log reports allocation time and refused tables for comparison with the default allocator.
 
+`VICTORY_ASYNC_QUEUE=plan` enables the two-queue diagnostic adapted from
+[VIctory-TUFF](https://github.com/GamingCommunityCC/VIctory-TUFF). Add it under
+**Advanced options → Extra engine switches** and look for `async compute plan`
+in the session log. It counts game compute submissions, candidates, and new
+waits due to texture use, graphics transitions, or shared work such as uploads.
+The plan samples recorded texture states and submission dependencies. The game
+still uses the existing queue and resource retirement paths in this mode.
+
+`VICTORY_PIPELINE_PIECES=compute` enables experimental compute pipeline creation
+from separate code and metadata. Unsupported descriptions and shaders are
+refused at creation so the title can follow its existing fallback. The option
+is off by default and covers the console compute method at slot `0x218`.
+
 **Read-only GPU memory** in the launcher starts Off. Verify (`VICTORY_GPU_RO_CHECK=1`) keeps normal write-back checks and logs eligible shader ranges and any byte differences in protected memory. Optimize (`VICTORY_GPU_RO_SKIP=1`) skips read-only portions of shader UAV write-back. Verify takes precedence if both switches are set. Compare the same save and route on Windows before using Optimize regularly.
 
 ### Renderer patches (off by default while they are tested)

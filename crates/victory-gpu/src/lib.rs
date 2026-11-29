@@ -19,6 +19,8 @@
 mod ambient;
 #[cfg(windows)]
 mod lightprobe;
+#[cfg(any(windows, test))]
+mod queue_plan;
 #[cfg(windows)]
 mod texlate;
 #[cfg(windows)]
