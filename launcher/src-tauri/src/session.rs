@@ -180,9 +180,28 @@ struct Run {
     stop: Arc<AtomicBool>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum LauncherMode {
+    #[default]
+    Simple,
+    Advanced,
+}
+
+impl LauncherMode {
+    fn from_launcher_path(path: &Path) -> Self {
+        let selection = fs::read_to_string(path.with_file_name("launcher-mode.txt"));
+        match selection.as_deref().map(str::trim) {
+            Ok("advanced") => Self::Advanced,
+            _ => Self::Simple,
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    launcher_mode: LauncherMode,
     game_folder: Option<PathBuf>,
     game_ready: bool,
     shaders_ready: bool,
@@ -190,6 +209,9 @@ pub struct Snapshot {
     windows: bool,
     run: Option<RunStatus>,
     comparison_ready: bool,
+    low_memory: bool,
+    keyboard_mouse: bool,
+    report_ready: bool,
 }
 
 #[derive(Default)]
@@ -198,10 +220,12 @@ struct State {
     run: Option<Run>,
     options: Options,
     comparison: Option<(Options, bool)>,
+    latest_report: Option<PathBuf>,
 }
 
 pub struct Launcher {
     base: PathBuf,
+    launcher_mode: LauncherMode,
     state: Mutex<State>,
 }
 
@@ -212,9 +236,14 @@ impl Launcher {
             state: Mutex::new(State {
                 game,
                 options: read_options(&base),
+                latest_report: latest_report(&base.join("runs")),
                 ..State::default()
             }),
             base,
+            launcher_mode: std::env::current_exe()
+                .ok()
+                .map(|path| LauncherMode::from_launcher_path(&path))
+                .unwrap_or_default(),
         }
     }
 
@@ -222,6 +251,7 @@ impl Launcher {
         let state = self.state.lock().unwrap();
         let game_folder = state.game.clone();
         Snapshot {
+            launcher_mode: self.launcher_mode,
             game_ready: game_folder
                 .as_ref()
                 .is_some_and(|folder| folder.join(GAME_EXE).is_file()),
@@ -232,6 +262,9 @@ impl Launcher {
             windows: cfg!(windows),
             game_folder,
             comparison_ready: state.comparison.is_some(),
+            low_memory: state.options.low_memory,
+            keyboard_mouse: state.options.keyboard_mouse,
+            report_ready: !is_running(&state) && state.latest_report.is_some(),
             run: state.run.as_ref().map(|run| run.status.clone()),
         }
     }
@@ -263,11 +296,24 @@ impl Launcher {
     }
 
     pub fn save_options(&self, options: Options) -> Result<()> {
+        self.update_options(|_| options)
+    }
+
+    pub fn save_quick_options(&self, low_memory: bool, keyboard_mouse: bool) -> Result<()> {
+        self.update_options(|mut options| {
+            options.low_memory = low_memory;
+            options.keyboard_mouse = keyboard_mouse;
+            options
+        })
+    }
+
+    fn update_options(&self, update: impl FnOnce(Options) -> Options) -> Result<()> {
         let mut state = self.state.lock().unwrap();
         ensure!(
             !is_running(&state),
             "Wait for the current session to finish."
         );
+        let options = update(state.options.clone());
         options.validate()?;
         self.save(OPTIONS_FILE, &options)
             .context("Could not save launcher options")?;
@@ -397,6 +443,12 @@ impl Launcher {
         Ok(sections.join("\n\n"))
     }
 
+    pub fn report_folder(&self) -> Result<PathBuf> {
+        let state = self.state.lock().unwrap();
+        ensure!(!is_running(&state), "Quit the game before saving a report.");
+        state.latest_report.clone().context("Play once to create a report.")
+    }
+
     fn work(&self, session: Session) {
         let Session {
             action,
@@ -445,6 +497,9 @@ impl Launcher {
         if let Some(run) = state.run.as_mut() {
             run.status.stage = stage;
             run.status.outcome = Some(outcome);
+        }
+        if folder.join("session.txt").is_file() {
+            state.latest_report = Some(folder);
         }
     }
 
@@ -529,8 +584,44 @@ fn is_running(state: &State) -> bool {
 fn validate_game(folder: &Path) -> Result<()> {
     ensure!(
         folder.join(GAME_EXE).is_file(),
-        "Choose the folder that contains {GAME_EXE}."
+        "That folder doesn't contain your game. Open the folder where you copied your game files and select it. Look for {GAME_EXE} inside."
     );
+    Ok(())
+}
+
+fn latest_report(runs: &Path) -> Option<PathBuf> {
+    fs::read_dir(runs).ok()?.filter_map(|entry| {
+        let entry = entry.ok()?;
+        if !entry.file_type().ok()?.is_dir() {
+            return None;
+        }
+        let path = entry.path();
+        let metadata = path.join("session.txt").metadata().ok()?;
+        metadata.is_file().then_some((metadata.modified().ok()?, path))
+    }).max().map(|(_, path)| path)
+}
+
+/// Export the full text logs without loading large sessions into memory.
+pub fn save_report(folder: &Path, destination: &Path) -> Result<()> {
+    victory_core::ensure_outside_repo(destination)?;
+    let parent = destination.parent().context("Choose a folder for the report.")?;
+    let mut report = tempfile::NamedTempFile::new_in(parent).context("Could not create the report file")?;
+    writeln!(report, "VIctory problem report")?;
+    for (name, label) in [
+        ("session.txt", "Session"),
+        ("log.txt", "Game log"),
+        ("output.txt", "Game output"),
+    ] {
+        let mut input = match File::open(folder.join(name)) {
+            Ok(input) => input,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && name != "session.txt" => continue,
+            Err(error) => return Err(error).with_context(|| format!("Could not read {label}")),
+        };
+        writeln!(report, "\n--- {label} ---")?;
+        io::copy(&mut input, &mut report)?;
+        writeln!(report)?;
+    }
+    report.persist(destination).context("Could not save the report")?;
     Ok(())
 }
 
@@ -621,6 +712,60 @@ fn read_tail(path: &Path) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_installer_choice_from_beside_the_launcher() {
+        let directory = tempfile::tempdir().unwrap();
+        let launcher = directory.path().join("victory-launcher.exe");
+        let marker = directory.path().join("launcher-mode.txt");
+        assert_eq!(LauncherMode::from_launcher_path(&launcher), LauncherMode::Simple);
+        for (contents, mode, serialized) in [
+            ("advanced", LauncherMode::Advanced, "advanced"),
+            ("simple", LauncherMode::Simple, "simple"),
+            ("invalid", LauncherMode::Simple, "simple"),
+        ] {
+            fs::write(&marker, contents).unwrap();
+            let installed = LauncherMode::from_launcher_path(&launcher);
+            assert_eq!(installed, mode);
+            assert_eq!(serde_json::to_value(installed).unwrap(), serialized);
+        }
+    }
+
+    #[test]
+    fn quick_settings_remember_choices_without_replacing_advanced_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let launcher = Launcher::new(directory.path().into());
+        launcher.save_options(Options {
+            console: "series-x".into(),
+            renderer: true,
+            ..Options::default()
+        }).unwrap();
+        launcher.save_quick_options(true, true).unwrap();
+        let reopened = Launcher::new(directory.path().into());
+        let status = reopened.snapshot();
+        assert!(status.low_memory && status.keyboard_mouse);
+        assert_eq!(reopened.options().console, "series-x");
+        assert!(reopened.options().renderer);
+    }
+
+    #[test]
+    fn saves_previous_session_as_one_report_after_reopening() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("runs/test-1");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("session.txt"), "Result: Game closed").unwrap();
+        fs::write(folder.join("log.txt"), "memory test sample: frames=10\n").unwrap();
+        fs::write(folder.join("other.txt"), "unrelated").unwrap();
+        let launcher = Launcher::new(directory.path().into());
+        assert!(launcher.snapshot().report_ready);
+        assert_eq!(launcher.report_folder().unwrap(), folder);
+        let report = directory.path().join("VIctory-report.txt");
+        save_report(&folder, &report).unwrap();
+        let text = fs::read_to_string(report).unwrap();
+        assert!(text.contains("Result: Game closed"));
+        assert!(text.contains("memory test sample: frames=10"));
+        assert!(!text.contains("unrelated"));
+    }
 
     #[test]
     fn game_choice_is_validated_and_remembered() {

@@ -3,24 +3,32 @@ const byId = (id) => document.getElementById(id);
 const primary = byId("primary");
 const details = byId("details");
 const dialog = byId("confirm");
-const safeMode = byId("safe-mode");
 const settings = byId("settings");
+const help = byId("help-dialog");
+const quickMemory = byId("quick-memory");
+const quickInput = byId("quick-input");
 const settingsForm = byId("settings-form");
 const settingsFields = [...settingsForm.querySelectorAll("[name]")];
 const actionNames = {
-  play: "Game session", test: "Test run", memoryTest: "Memory test", prepare: "Shader preparation",
+  play: "Game session", test: "Detailed test", memoryTest: "Play test", prepare: "Preparing graphics",
   memoryLearn: "Memory comparison · Learning", memoryApply: "Memory comparison · Applying",
   pipelineImport: "Pipeline import", pipelineExport: "Pipeline export",
 };
 
 let snapshot;
+let viewOverride;
 let pending = false;
 let readVersion = 0;
-let priorOutcome;
 let settingsDirty = false;
 
 function error(message) {
   const notice = byId("error");
+  notice.textContent = message;
+  notice.hidden = !message;
+}
+
+function feedback(message) {
+  const notice = byId("feedback");
   notice.textContent = message;
   notice.hidden = !message;
 }
@@ -33,10 +41,11 @@ function render() {
   const available = Boolean(snapshot?.windows);
   const canRun = available && snapshot.engineReady && gameReady && !active && !pending;
   const canChoose = Boolean(snapshot) && !active && !pending;
+  const advancedView = (viewOverride ?? snapshot?.launcherMode) === "advanced";
 
   let label = "Checking setup";
   let tone = "neutral";
-  let instructions = "Choose the folder that contains game_scarlett_master.exe.";
+  let instructions = "Choose the folder where you copied your game files. If they’re on an external drive, connect it first.";
   let button = "Choose game folder";
   let symbol = "→";
   let kind = "choose";
@@ -44,8 +53,8 @@ function render() {
   if (snapshot && !available) {
     label = "Desktop preview";
     instructions = gameFolder
-      ? "Your folder is saved. Open Advanced options to try the settings."
-      : "Choose any folder to try the picker. You can also open Advanced options.";
+      ? "Your folder is saved. You can try the switches and open Help & tests."
+      : "Choose any folder to try the folder picker.";
     if (gameFolder) {
       button = "Change game folder";
     }
@@ -53,7 +62,9 @@ function render() {
     label = actionNames[snapshot.run.action];
     tone = "ready";
     instructions = snapshot.run.action === "prepare"
-      ? "You can leave this window open while VIctory prepares your shaders."
+      ? "Leave this window open while VIctory prepares graphics for your PC."
+      : snapshot.run.action === "memoryTest"
+      ? "Load your save, play for about ten minutes, and quit from the game menu. Then save your report here."
       : snapshot.run.action.startsWith("pipeline")
       ? "VIctory is processing the pipeline list."
       : "The game opens in its own window. Startup can take a few minutes.";
@@ -62,18 +73,19 @@ function render() {
     kind = "stop";
     disabled = pending || stopping;
   } else if (gameReady) {
-    label = snapshot.engineReady ? "Ready to play" : "Engine missing";
+    label = snapshot.engineReady ? "Ready to play" : "Installation needs repair";
     tone = snapshot.engineReady ? "ready" : "attention";
     instructions = snapshot.engineReady
       ? "Press Play to open the game. The first launch may take a few minutes."
-      : "Run the VIctory Launcher setup again to restore the engine.";
-    button = safeMode.checked ? "Play in safe mode" : "Play";
+      : "Run VIctory Setup again to restore the missing game launcher files.";
+    button = "Play";
     symbol = "▶";
     kind = "play";
     disabled = !canRun;
   } else if (snapshot) {
     label = gameFolder ? "Game files missing" : "Game folder needed";
     tone = "attention";
+    if (gameFolder) instructions = "Reconnect your game drive or choose the folder again if the files moved.";
   }
 
   byId("readiness").dataset.tone = tone;
@@ -92,15 +104,32 @@ function render() {
   byId("change-folder").hidden = !available || !gameReady;
   byId("change-folder").disabled = !canChoose;
   byId("preview-note").hidden = !snapshot || available;
-  byId("prepare").disabled = !canRun || !snapshot?.shadersReady;
-  byId("prepare-note").textContent = gameReady && !snapshot.shadersReady
-    ? "This folder needs shaders.rpf to prepare shaders."
-    : "Builds graphics shaders ahead of time to reduce stutter. You can stop it and resume later.";
-  byId("test").disabled = !canRun;
-  byId("memory-test").disabled = !canRun;
-  safeMode.disabled = !canRun;
-  byId("all-logs").disabled = !available;
+  byId("technical-tools").hidden = !advancedView;
+  const switchView = byId("switch-view");
+  switchView.hidden = !snapshot;
+  switchView.textContent = advancedView ? "Switch to Simple" : "Switch to Advanced";
+  switchView.title = "Change views until you close the launcher.";
+  switchView.setAttribute("aria-expanded", String(advancedView));
+  const shadersMissing = gameReady && !snapshot.shadersReady;
+  byId("prepare").disabled = byId("advanced-prepare").disabled = !canRun || !snapshot?.shadersReady;
+  byId("prepare-note").textContent = shadersMissing
+    ? "The selected folder is missing the graphics files needed for this step."
+    : "Do this before playing if the game stutters while loading new areas. It may take several minutes.";
+  byId("advanced-prepare-note").textContent = shadersMissing
+    ? "The selected folder is missing shaders.rpf."
+    : "Build the shaders and saved pipelines before playing.";
+  byId("advanced-test").disabled = !canRun;
+  byId("test").disabled = !canRun || settingsDirty;
+  byId("memory-test").disabled = byId("advanced-memory-test").disabled = !canRun;
+  byId("safe-play").disabled = !canRun;
+  byId("all-logs").disabled = byId("advanced-logs").disabled = !available;
+  byId("advanced").textContent = advancedView ? "Engine settings" : "Advanced";
   byId("advanced").disabled = !snapshot || active || pending;
+  byId("help").disabled = !snapshot || pending;
+  quickMemory.checked = Boolean(snapshot?.lowMemory);
+  quickInput.checked = Boolean(snapshot?.keyboardMouse);
+  quickMemory.disabled = quickInput.disabled = !canChoose;
+  byId("help-report").disabled = !snapshot?.reportReady || pending;
   for (const id of ["memory-learn", "memory-apply", "pipeline-import", "pipeline-export"]) {
     byId(id).disabled = !canRun || settingsDirty;
   }
@@ -115,13 +144,18 @@ function render() {
     const { action, outcome, stage } = snapshot.run;
     session.dataset.outcome = outcome || "running";
     byId("session-title").textContent = actionNames[action];
-    if (byId("session-status").textContent !== stage) {
-      byId("session-status").textContent = stage;
+    const message = outcome === "failed"
+      ? "This session ended unexpectedly. Save a report or open Help & tests."
+      : outcome === "complete" && action === "memoryTest"
+      ? "Test finished. Save the report and send it to the person helping you."
+      : stage;
+    if (byId("session-status").textContent !== message) {
+      byId("session-status").textContent = message;
     }
-    if (outcome === "failed" && priorOutcome !== "failed") {
-      details.open = true;
-    }
-    priorOutcome = outcome;
+    byId("session-error").hidden = outcome !== "failed";
+    byId("session-error").textContent = outcome === "failed" ? stage : "";
+    byId("save-report").hidden = !snapshot.reportReady;
+    byId("save-report").disabled = pending;
   }
 }
 
@@ -159,7 +193,7 @@ async function perform(command, args) {
   error("");
   render();
   try {
-    await invoke(command, args);
+    return await invoke(command, args);
   } catch (failure) {
     error(String(failure));
   } finally {
@@ -168,10 +202,11 @@ async function perform(command, args) {
   }
 }
 
-function run(action) {
+function run(action, safeMode = false) {
   details.open = false;
   byId("log").textContent = "";
-  return perform("start_action", { action, safeMode: safeMode.checked });
+  feedback("");
+  return perform("start_action", { action, safeMode });
 }
 
 function settingsError(message) {
@@ -238,12 +273,13 @@ settingsForm.addEventListener("submit", async (event) => {
   settingsError("");
   try {
     await invoke("save_options", { options });
+    settingsDirty = false;
     settings.close();
   } catch (failure) {
     settingsError(String(failure));
   } finally {
     pending = false;
-    render();
+    await refresh();
   }
 });
 for (const button of settingsForm.querySelectorAll("[data-upscaler-folder]")) {
@@ -297,8 +333,33 @@ primary.addEventListener("click", () => {
   }
 });
 byId("change-folder").addEventListener("click", () => perform("choose_game"));
+byId("switch-view").addEventListener("click", () => {
+  viewOverride = byId("technical-tools").hidden ? "advanced" : "simple";
+  render();
+});
 byId("advanced").addEventListener("click", openSettings);
 byId("settings-cancel").addEventListener("click", () => settings.close());
+byId("help").addEventListener("click", () => help.showModal());
+byId("help-close").addEventListener("click", () => help.close());
+settings.addEventListener("close", () => { settingsDirty = false; render(); });
+for (const toggle of [quickMemory, quickInput]) {
+  toggle.addEventListener("change", () => perform("save_quick_options", {
+    lowMemory: quickMemory.checked,
+    keyboardMouse: quickInput.checked,
+  }));
+}
+async function saveReport() {
+  if (help.open) help.close();
+  feedback("");
+  const path = await perform("save_problem_report");
+  if (path) feedback(`Report saved. Send this file to the person helping you: ${path}`);
+}
+byId("save-report").addEventListener("click", saveReport);
+byId("help-report").addEventListener("click", saveReport);
+byId("safe-play").addEventListener("click", () => {
+  help.close();
+  run("play", true);
+});
 byId("memory-learn").addEventListener("click", () => {
   settings.close();
   confirmAction("Start a memory learning run", "Play for about ten minutes, then quit normally. For the apply run, load the same save and visit the same place.", "Start learning", () => run("memoryLearn"));
@@ -317,16 +378,29 @@ for (const [id, shouldImport] of [["pipeline-import", true], ["pipeline-export",
     perform("transfer_pipeline_list", { import: shouldImport });
   });
 }
-byId("prepare").addEventListener("click", () => run("prepare"));
-byId("memory-test").addEventListener("click", () => {
-  confirmAction("Record a memory test", "Load your save, follow the usual route for about ten minutes, then quit normally. Use Open session folder to share the results.", "Start memory test", () => run("memoryTest"));
+byId("prepare").addEventListener("click", () => {
+  help.close();
+  run("prepare");
 });
-byId("test").addEventListener("click", () => {
+byId("advanced-prepare").addEventListener("click", () => run("prepare"));
+function recordMemoryTest() {
+  if (help.open) help.close();
+  confirmAction("Record a play test", "Load your save, follow the route you were asked to test for about ten minutes, then quit from the game menu. Come back here to save the report.", "Start play test", () => run("memoryTest"));
+}
+byId("memory-test").addEventListener("click", recordMemoryTest);
+byId("advanced-memory-test").addEventListener("click", recordMemoryTest);
+function recordDetailedTest() {
+  if (settings.open) settings.close();
   confirmAction("Record a test run", "Play for about ten minutes, then quit the game normally. Use Open session folder to find the logs after the run.", "Start test run", () => run("test"));
+}
+byId("test").addEventListener("click", recordDetailedTest);
+byId("advanced-test").addEventListener("click", recordDetailedTest);
+byId("all-logs").addEventListener("click", () => {
+  settings.close();
+  openLogs(false);
 });
-byId("all-logs").addEventListener("click", () => openLogs(false));
+byId("advanced-logs").addEventListener("click", () => openLogs(false));
 byId("session-logs").addEventListener("click", () => openLogs(true));
-safeMode.addEventListener("change", render);
 details.addEventListener("toggle", refreshLog);
 
 async function poll() {

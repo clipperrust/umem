@@ -148,7 +148,10 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     let mut problems = Vec::new();
     let name = path.rsplit('/').next().unwrap_or(path);
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
-    let launcher_source = matches!(path, "launcher/build.mjs" | "launcher/icon.svg")
+    let launcher_source = matches!(
+        path,
+        "launcher/build.mjs" | "launcher/icon.svg" | "launcher/src-tauri/setup.nsh"
+    )
         || (path.starts_with("launcher/ui/")
             && matches!(ext.as_deref(), Some("html" | "css" | "js")));
     let allowed = launcher_source

@@ -120,29 +120,37 @@ A PC with 32 GB of RAM, Series S profile, the `pareto-residency` settings
 
 ### Tauri launcher for Windows testers
 
-1. Run the **VIctory Launcher** setup executable on a Windows 10 or 11 x64 PC.
-2. Open **VIctory Launcher** from the Start menu. Click **Choose game folder**
-   and select the folder containing `game_scarlett_master.exe` from your own copy.
-3. Click **Play**. The launcher remembers the folder. The game may take a few
-   minutes to open the first time.
+1. Run **VIctory Setup** on Windows 10 or 11 x64. Keep the suggested
+   install location. Before clicking Finish, choose **Simple** for Play and
+   guided help, or **Advanced** for shader preparation, diagnostics, and logs
+   on the home screen. Leave **Open VIctory Launcher** checked. Setup includes
+   the engine and downloads Microsoft WebView2 if this PC needs it.
+2. Click **Choose game folder** and select the folder where you copied your
+   game files. If the files are on an external drive, connect it first.
+3. Click **Play**. The launcher remembers the folder and your switches.
+   The first launch may take a few minutes.
 
-The installer includes the VIctory engine. The launcher uses the Series S
-profile with residency enabled. **Prepare shaders** can reduce first-run
-stutter. **Safe mode** is available if startup fails. For a bug report, choose
-**Record a test run**, play for about ten minutes, then quit the game and use
-**Open session folder** to find the logs. Review them before sharing since they
-may contain local paths.
+Both views share the engine and your saved launcher settings. Use **Switch to
+Advanced** or **Switch to Simple** to try the other view for the current session.
+The choice you made in Setup is used each time the launcher opens.
 
-**Advanced options** remembers your console profile, output resolution, 4K
+The default profile is Series S. **Use less memory** enables the
+experimental memory-saving mode. **Keyboard and mouse** enables PC-style
+controls. Open **Help & tests** from the home screen to try safer settings,
+prepare graphics, or record a play test. **Save report** writes the latest
+session to one text file, which may include local paths.
+
+**Advanced** in Simple view and **Engine settings** in Advanced view open the
+settings for your console profile, output resolution, 4K
 FSR/DLSS settings, GPU selection, ray-traced lighting, NVIDIA Wave64 shaders,
 renderer patches, texture cache, RTX residency preset, thread placement,
 unified memory, PC-style controls, performance overlay and diagnostics.
 Use **Extra engine switches** for other documented `VICTORY_*` settings.
 
-**Record memory test** keeps the selected play settings and records installed RAM, per-second process and system memory, Windows paging rates when available, frame intervals, and periodic memory maps. It also records active page-file capacity and usage at startup and normal shutdown. The paging counters cover the whole PC. Enable **Allocator tracing** for a separate run that includes allocation lifetimes. Use `cargo xtask compare-runs <session-folder>` to summarize the results.
+**Record a play test** keeps the selected play settings and records installed RAM, per-second process and system memory, Windows paging rates when available, frame intervals, and periodic memory maps. It also records active page-file capacity and usage at startup and normal shutdown. The paging counters cover the whole PC. Enable **Allocator tracing** for a separate run that includes allocation lifetimes. Use `cargo xtask compare-runs <report-file-or-session-folder>` to summarize the results.
 
 For a CrossOver install check, run `node build.mjs --cross --crossover` from `launcher/` with the Windows cross-build tools. The resulting `VIctory-CrossOver-Windows-x64-setup.exe` skips the Microsoft WebView2 installer step. The launcher still needs WebView2 installed in the same bottle. To test the engine independently, use the bottle's Run Command to run the installed `victory.exe` with `--version`. [CrossOver guide](https://support.codeweavers.com/en_US/crossover-mac-user-guide)
-When texture caching is enabled, **Prepare shaders** also builds the BCPack
+When texture caching is enabled, **Prepare graphics** also builds the BCPack
 cache. Import a pipeline list before preparing shaders, or export your own
 recorded list after playing.
 

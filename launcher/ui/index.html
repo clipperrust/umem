@@ -12,8 +12,9 @@
       <div class="shell topbar-inner">
         <div class="brand"><span class="brand-icon" aria-hidden="true">V</span><span>VIctory <span class="brand-secondary">Launcher</span></span></div>
         <div class="topbar-actions">
-          <button class="quiet" id="advanced" type="button" disabled>Advanced options</button>
-          <button class="quiet" id="all-logs" type="button" title="Open the folder containing all saved session logs" disabled>Open logs <span aria-hidden="true">↗</span></button>
+          <button class="quiet" id="switch-view" type="button" aria-controls="technical-tools" hidden>Switch to Advanced</button>
+          <button class="quiet" id="advanced" type="button" disabled>Advanced</button>
+          <button class="quiet" id="help" type="button" disabled>Help &amp; tests</button>
         </div>
       </div>
     </header>
@@ -22,8 +23,8 @@
         <section class="launch-card" aria-labelledby="headline">
           <div class="launch-content">
             <div class="status" id="readiness" data-tone="neutral" role="status"><span class="status-dot"></span><span id="readiness-label">Checking setup</span></div>
-            <h1 id="headline">Play your<br>game.</h1>
-            <p id="instructions">Choose the folder that contains your copy of the game to get started.</p>
+            <h1 id="headline">Play your game</h1>
+            <p id="instructions">Choose the folder where you copied your game files.</p>
             <button class="primary" id="primary" type="button" disabled><span id="primary-icon" aria-hidden="true">→</span><span id="primary-label">Choose game folder</span></button>
           </div>
           <div class="folder">
@@ -36,37 +37,31 @@
         </section>
 
         <aside class="tools" aria-labelledby="tools-title">
-          <h2 id="tools-title">Testing tools</h2>
-          <p class="preview-note" id="preview-note" hidden>Play, shader preparation and test runs require Windows.</p>
-          <div class="tool">
-            <span class="tool-icon" aria-hidden="true">✦</span>
-            <div class="tool-body">
-              <button class="tool-button" id="prepare" type="button" disabled>Prepare shaders <span aria-hidden="true">→</span></button>
-              <p id="prepare-note">Builds graphics shaders ahead of time to reduce stutter. You can stop it and resume later.</p>
-            </div>
-          </div>
-          <div class="tool">
-            <span class="tool-icon record" aria-hidden="true">●</span>
-            <div class="tool-body">
-              <button class="tool-button" id="test" type="button" disabled>Record a test run <span aria-hidden="true">→</span></button>
-              <p>Play with extra memory and graphics logging. After quitting, open the session folder to share the logs.</p>
-            </div>
-          </div>
-          <div class="tool">
-            <span class="tool-icon record" aria-hidden="true">●</span>
-            <div class="tool-body">
-              <button class="tool-button" id="memory-test" type="button" disabled>Record memory test <span aria-hidden="true">→</span></button>
-              <p>Records RAM, graphics memory, and stutter with your current play settings. Share the session folder after quitting.</p>
-            </div>
-          </div>
-          <label class="safe-option">
-            <input id="safe-mode" type="checkbox" disabled>
-            <span><strong>Safe mode</strong><small>Turns off several fast rendering shortcuts. Try it if the game crashes or fails to start.</small></span>
+          <h2 id="tools-title">Quick settings</h2>
+          <label class="quick-option">
+            <span><strong>Use less memory</strong><small>Try this on a PC with 16 GB of RAM. Some textures may take longer to load.</small></span>
+            <input id="quick-memory" type="checkbox" role="switch" disabled>
           </label>
+          <label class="quick-option">
+            <span><strong>Keyboard and mouse</strong><small>Use PC-style controls. Press F2 in the game to turn mouse look on or off.</small></span>
+            <input id="quick-input" type="checkbox" role="switch" disabled>
+          </label>
+          <p class="preview-note" id="preview-note" hidden>Choose a folder and try the settings here. The game runs on Windows.</p>
         </aside>
       </div>
 
       <p class="notice" id="error" role="alert" hidden></p>
+      <p class="notice" id="feedback" role="status" hidden></p>
+
+      <section class="technical-tools" id="technical-tools" aria-labelledby="technical-title" hidden>
+        <h2 id="technical-title">Testing tools</h2>
+        <div class="technical-grid">
+          <div class="setting tool-setting"><button class="quiet" id="advanced-prepare" type="button" aria-describedby="advanced-prepare-note" disabled>Prepare shaders</button><small id="advanced-prepare-note">Build the shaders and saved pipelines before playing.</small></div>
+          <div class="setting tool-setting"><button class="quiet" id="advanced-test" type="button" disabled>Record a detailed test</button><small>Run the game with extra graphics and memory logging.</small></div>
+          <div class="setting tool-setting"><button class="quiet" id="advanced-memory-test" type="button" disabled>Record a memory test</button><small>Measure memory use, Windows paging, and frame times.</small></div>
+          <div class="setting tool-setting"><button class="quiet" id="advanced-logs" type="button" disabled>Open all session folders</button><small>Find the logs from previous games and tests.</small></div>
+        </div>
+      </section>
 
       <section class="session" id="session" aria-labelledby="session-title" hidden>
         <div class="session-header">
@@ -75,16 +70,28 @@
             <p id="session-status"></p>
           </div>
           <button class="quiet" id="continue-comparison" type="button" hidden>Start apply run →</button>
-          <button class="quiet" id="session-logs" type="button">Open session folder <span aria-hidden="true">↗</span></button>
+          <button class="quiet" id="save-report" type="button" hidden>Save report</button>
         </div>
         <details id="details">
-          <summary>Recent log output</summary>
+          <summary>Technical details</summary>
+          <p id="session-error" hidden></p>
+          <button class="quiet" id="session-logs" type="button">Open session folder</button>
           <pre id="log" tabindex="0"></pre>
         </details>
       </section>
 
-      <footer>Windows 10 or 11 x64 · 64 GB RAM recommended</footer>
     </main>
+
+    <dialog id="help-dialog" aria-labelledby="help-title">
+      <header class="settings-heading"><h2 id="help-title">Help &amp; tests</h2></header>
+      <div class="help-options">
+        <div class="help-option"><button class="quiet" id="safe-play" type="button" disabled>Try safer settings</button><p>If the game crashes or opens to a blank screen, try this once. Your saved settings stay the same.</p></div>
+        <div class="help-option"><button class="quiet" id="prepare" type="button" disabled>Prepare graphics</button><p id="prepare-note">Do this before playing if the game stutters while loading new areas. It may take several minutes.</p></div>
+        <div class="help-option"><button class="quiet" id="memory-test" type="button" disabled>Record a play test</button><p>Play for about ten minutes and quit from the game menu. The report includes memory use and frame timing.</p></div>
+        <div class="help-option"><button class="quiet" id="help-report" type="button" disabled>Save latest report</button><p>Save one text file to send to whoever is helping you. It may contain local file paths.</p></div>
+      </div>
+      <div class="settings-footer dialog-actions"><button class="quiet" id="help-close" type="button">Close</button></div>
+    </dialog>
 
     <dialog id="settings" aria-labelledby="settings-title">
       <form id="settings-form">
@@ -137,6 +144,8 @@
         <fieldset><legend>Testing tools</legend>
           <p>Save your changes to apply them before starting a tool.</p>
           <div class="settings-tools">
+            <div class="setting tool-setting"><button class="quiet" id="test" type="button">Record a detailed test</button><small>Starts the game with extra graphics and memory logging for the developer.</small></div>
+            <div class="setting tool-setting"><button class="quiet" id="all-logs" type="button">Open all session folders</button><small>View logs from earlier games and tests.</small></div>
             <div class="setting tool-setting">
               <button class="quiet" id="memory-learn" type="button" aria-describedby="memory-learn-help">Start memory learning run</button>
               <small id="memory-learn-help">Play from a save to record how the game uses memory. Quit normally when you’re done.</small>

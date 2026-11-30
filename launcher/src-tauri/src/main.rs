@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use options::Options;
-use session::{Action, GAME_EXE, Launcher, Snapshot};
+use session::{Action, Launcher, Snapshot};
 use tauri::{AppHandle, Manager, State, WebviewWindow, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
@@ -30,9 +30,9 @@ async fn choose_game(window: WebviewWindow, launcher: LauncherState<'_>) -> Resu
     let selected = tauri::async_runtime::spawn_blocking(move || {
         let app = window.app_handle();
         let title = if cfg!(windows) {
-            format!("Choose the folder containing {GAME_EXE}")
+            "Choose your game folder"
         } else {
-            "Choose a folder for the launcher preview".into()
+            "Choose a folder for the launcher preview"
         };
         let mut picker = app.dialog().file().set_title(title).set_parent(&window);
         if let Some(folder) = previous.filter(|folder| folder.is_dir()) {
@@ -73,6 +73,38 @@ fn load_options(launcher: LauncherState<'_>) -> Options {
 #[tauri::command]
 fn save_options(launcher: LauncherState<'_>, options: Options) -> Result<(), String> {
     launcher.save_options(options).map_err(message)
+}
+
+#[tauri::command]
+fn save_quick_options(launcher: LauncherState<'_>, low_memory: bool, keyboard_mouse: bool) -> Result<(), String> {
+    launcher.save_quick_options(low_memory, keyboard_mouse).map_err(message)
+}
+
+#[tauri::command]
+async fn save_problem_report(
+    window: WebviewWindow,
+    launcher: LauncherState<'_>,
+) -> Result<Option<PathBuf>, String> {
+    let folder = launcher.report_folder().map_err(message)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(destination) = window
+            .app_handle()
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("Save a VIctory report to share")
+            .add_filter("Text report", &["txt"])
+            .set_file_name("VIctory-report.txt")
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let path = destination.into_path().map_err(|error| error.to_string())?;
+        session::save_report(&folder, &path).map_err(message)?;
+        Ok(Some(path))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -198,6 +230,8 @@ fn main() {
             choose_game,
             load_options,
             save_options,
+            save_quick_options,
+            save_problem_report,
             choose_upscaler_folder,
             transfer_pipeline_list,
             start_action,
