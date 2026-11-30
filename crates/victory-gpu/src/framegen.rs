@@ -30,13 +30,10 @@ pub(crate) struct Inputs {
 static SUBMITTED: Mutex<Option<Inputs>> = Mutex::new(None);
 
 pub fn initialize(amd_dir: &Path) {
-    match std::env::var("VICTORY_FRAMEGEN").as_deref() {
-        Ok("fsr") => {
-            if let Err(error) = fsr::load(amd_dir) {
-                tracing::warn!(%error, "FSR frame generation unavailable; ordinary presentation is active");
-            }
-        }
-        _ => {}
+    if std::env::var("VICTORY_FRAMEGEN").as_deref() == Ok("fsr")
+        && let Err(error) = fsr::load(amd_dir)
+    {
+        tracing::warn!(%error, "FSR frame generation unavailable; ordinary presentation is active");
     }
 }
 

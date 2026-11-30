@@ -297,14 +297,21 @@ pub(crate) fn amd(device: &ID3D12Device) -> bool {
 /// takes the rest, so that every record after it runs empty too
 /// (`VICTORY_INDIRECT_REST=1`; off by default so one oversized record takes
 /// nothing and later valid draws still run).
-fn rest() -> u32 {
-    u32::from(std::env::var("VICTORY_INDIRECT_REST").is_ok_and(|v| v == "1"))
+fn rest() -> bool {
+    std::env::var("VICTORY_INDIRECT_REST").as_deref() == Ok("1")
 }
 
 /// The clamp compiled from `source` (ours, or in the benchmark the one it
 /// replaced).
 fn make_from(device: &ID3D12Device, source: &str) -> windows::core::Result<Clamp> {
-    let source = &format!("#define WIDEST {}u\n#define REST {}\n{source}", widest(amd(device)), rest());
+    make_with_rest(device, source, rest())
+}
+
+fn make_with_rest(device: &ID3D12Device, source: &str, spend_remainder: bool) -> windows::core::Result<Clamp> {
+    let source = &format!(
+        "#define WIDEST {}u\n#define REST {}\n{source}",
+        widest(amd(device)), u32::from(spend_remainder)
+    );
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
     // SAFETY: the source and names live through the call; out pointers ours.
@@ -2603,8 +2610,7 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
     /// left then, and the records as clamped.
     fn four_records_of_a_group(rest: bool) -> Option<(u32, Vec<u32>)> {
         let mut warp = WarpHarness::new()?;
-        let source = SOURCE.replace("REST ?", if rest { "true ?" } else { "false ?" });
-        let clamp = make_from(&warp.device, &source).expect("the clamp must compile on WARP");
+        let clamp = make_with_rest(&warp.device, SOURCE, rest).expect("the clamp must compile on WARP");
         const KIND_DRAW: u32 = 0;
         const STRIDE: u32 = 16;
         const BUDGET_CAP: u32 = 1 << 27;
@@ -2694,8 +2700,9 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
             }
             sig.unwrap()
         };
-        // Three records of 65,535 x 16 groups: about half the budget each.
-        let Some((big, big_ptr)) = host.shared_buffer(3 * u64::from(STRIDE)) else {
+        // Two records at the dispatch limit of 2^20 groups, costing 2^26
+        // each. They fill the 2^27 budget exactly under either overflow policy.
+        let Some((big, big_ptr)) = host.shared_buffer(2 * u64::from(STRIDE)) else {
             return;
         };
         let Some((small, small_ptr)) = host.shared_buffer(u64::from(STRIDE)) else {
@@ -2706,8 +2713,8 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
         };
         // SAFETY: mapped buffers of these sizes; nothing runs yet.
         unsafe {
-            for i in 0..3 {
-                let words = [65535u32, 16, 1];
+            for i in 0..2 {
+                let words = [32768u32, 32, 1];
                 std::ptr::copy_nonoverlapping(
                     words.as_ptr().cast::<u8>(),
                     big_ptr.add(i * STRIDE as usize),
@@ -2721,7 +2728,7 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
         let hits_gpu = unsafe { hits_buf.GetGPUVirtualAddress() };
         for round in 0..2 {
             // Spends the budget (clamped, not executed), then one group.
-            bound(&list, (&big, 0), None, (KIND_DISPATCH, STRIDE, 3)).unwrap();
+            bound(&list, (&big, 0), None, (KIND_DISPATCH, STRIDE, 2)).unwrap();
             let scratch = bound(&list, (&small, 0), None, (KIND_DISPATCH, STRIDE, 1)).unwrap();
             // SAFETY: an open list; the worker's root signature and
             // pipeline; buffers the test holds until the list has run.
@@ -3150,10 +3157,25 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_DispatchThreadID) {
         let Some(mut warp) = WarpHarness::new() else {
             return;
         };
-        let pass = make_from(&warp.device, batch::SOURCE).expect("the batched clamp must compile on WARP");
-        const BUDGET: u32 = 1 << 27;
-        // 2^26 vertices each, as much as a draw is let run: two fill it.
-        for (times, records, filled) in [(1u32, 3u64, 2usize), (2, 1, 1), (1, 1, 1), (3, 1, 0)] {
+        for spend_remainder in [false, true] {
+            check_batch_charges(&mut warp, spend_remainder);
+        }
+    }
+
+    fn check_batch_charges(warp: &mut WarpHarness, spend_remainder: bool) {
+        let pass = make_with_rest(&warp.device, batch::SOURCE, spend_remainder)
+            .expect("the batched clamp must compile on WARP");
+        const COST: u32 = 1 << 26;
+        const BUDGET: u32 = 2 * COST;
+        // Three uses of one record cost more than the entire budget, so all
+        // three run empty. The overflow policy controls what they charge.
+        let rejected_charge = if spend_remainder { BUDGET } else { 0 };
+        for (times, records, filled, expected_spent) in [
+            (1u32, 3u64, 2usize, BUDGET),
+            (2, 1, 1, BUDGET),
+            (1, 1, 1, COST),
+            (3, 1, 0, rejected_charge),
+        ] {
             let (_src, src_ptr, src_gpu) = warp.shared_buffer(64 << 10);
             let (_budget, budget_ptr, budget_gpu) = warp.shared_buffer(256);
             let (back, back_ptr, _) = warp.shared_buffer(1024);
@@ -3190,7 +3212,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_DispatchThreadID) {
             };
             assert_eq!(out.iter().filter(|&&v| v == 1 << 22).count(), filled, "{times} times {records}: {out:?}");
             assert!(out.iter().all(|&v| v == 0 || v == 1 << 22));
-            assert_eq!(spent, BUDGET.min((1 << 26) * times * records as u32));
+            assert_eq!(spent, expected_spent, "{times} times {records}, spend remainder {spend_remainder}");
         }
     }
 
