@@ -70,7 +70,8 @@ without waiting between submissions. Reported, from timestamps on the card:
 the frame (first list's start to last list's end), each submission, copies
 that stand for what the CPU wrote between submissions (not the title's cost),
 and gaps. With `--timing detailed`, each command: sums by kind and the
-costliest pipelines with the names the runtime logs and their DXIL hashes
+costliest title pipelines and the bridge pipelines and texture copies in
+separate rankings, with the names the runtime logs and their DXIL hashes
 (blake3). A command's time is from the end of the one before to its own end:
 draws overlap, so it is a share of the list, not a cost alone; the extra
 timestamps cost a little too. The picture goes to `replay.png` and is compared
@@ -92,6 +93,7 @@ with the presented one.
 | `--no-merge` | copies of what the CPU wrote also overwrite the card's own results (below) |
 | `--skip-shader <text>` | leaves out what runs pipelines with the text in their name or DXIL hash (repeatable) |
 | `--shaders <folder>` | takes shaders from the folder where it has them: `<hash>.dxil`, by the hash the runtime names the title's shader by (a pass of ours: its own DXIL hash); with `--compare --shaders-b <folder>` a second set, turn by turn with the first |
+| `--require-shader-override` | fails if the supplied replacement folder matches no pipelines or if the driver rejects a replacement |
 | `--retranslate <folder>` | only writes that folder: the capture's shaders translated by this build with the `VICTORY_*` switches of this run (`--view-limit`, `--raw-views`: the view heap's null slot and where raw views start, as the capture's shaders have them) |
 | `--no-restore` | leaves what a loop changed, and makes no copies to restore from (of a capture that does not fit in the card's memory with them) |
 | `--pace <ms>` | a wait after each submission sent: the card stands idle between them, as in a game that prepares the next one |
@@ -103,6 +105,21 @@ Use the median of several loops; the first is slower. An experiment that
 leaves out waits or work can draw another picture and, with wild data, lose
 the device: save work in other programs first. Do not run the title at the
 same time.
+
+## Phase 5 pass comparison
+
+Run `victory replay <capture> --timing detailed --loops 9 --top 30` to rank
+title pipelines by GPU time. Use `--compare --skip-shader <hash-or-name>` to
+measure a pass removal. The result applies to the captured scene. Check the
+pass outputs and test scenes that consume them before enabling a removal.
+
+For an HLSL candidate, compile to the captured stage and preserve its root
+bindings, input and output signatures and thread-group shape. Put its DXIL
+under the shader hash expected by the capture, then run
+`victory replay <capture> --timing detailed --loops 9 --compare --shaders-b <folder> --require-shader-override`.
+The report compares the two replay images directly. It records changed
+RGB pixels, maximum channel difference, first changed pixel, and raw texel
+equality. Per-loop hashes show whether each variant's output is repeatable.
 
 ## What draws a pixel
 

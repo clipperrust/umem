@@ -132,10 +132,9 @@ pub fn run(
         victory_hle::modules::fidelityfx::use_host_dir(&ffx_dir)
             .map_err(anyhow::Error::msg)
             .with_context(|| format!("loading the PC FSR upscaler from {}", ffx_dir.display()))?;
-        let output = format!("{}x{}", output.0, output.1);
-        // SAFETY: Windows supports setting the environment across threads.
         // No title code has run or queried DXGI yet.
-        unsafe { std::env::set_var("VICTORY_DISPLAY_MODE", &output) };
+        victory_hle::use_display_mode(output.0, output.1);
+        let output = format!("{}x{}", output.0, output.1);
         let profile = if output == "3840x2160" { "4k" } else { &output };
         let cache = cfg.cache_subdir(&format!("images/fsr-{}-{profile}-sdr", preset.name()))?;
         victory_loader::load(&prepared, &cache)?

@@ -850,6 +850,19 @@ fn dropped(pipeline: usize) {
 
 /// Dispatches run on the host so far.
 static DISPATCHED: AtomicU64 = AtomicU64::new(0);
+static EMPTY_DISPATCHES: AtomicU64 = AtomicU64::new(0);
+
+fn skip_empty_dispatch() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_SKIP_EMPTY_DISPATCH"))
+}
+
+pub(crate) fn log_empty_dispatches() {
+    if skip_empty_dispatch() {
+        let skipped = EMPTY_DISPATCHES.swap(0, Ordering::Relaxed);
+        tracing::info!(skipped, "empty direct dispatches skipped");
+    }
+}
 
 pub(crate) fn dispatched() -> u64 {
     DISPATCHED.load(Ordering::Relaxed)
@@ -3197,6 +3210,15 @@ impl State {
         };
         if !p.compute {
             once!("a dispatch with a graphics pipeline");
+            return;
+        }
+        // A direct dispatch with an empty dimension runs no shader group.
+        // Preserve calls with lighting hooks, which also run bridge work.
+        if (x == 0 || y == 0 || z == 0)
+            && skip_empty_dispatch()
+            && p.stages.iter().all(|s| s.shader.ambient.is_none() && s.shader.probe.is_none())
+        {
+            EMPTY_DISPATCHES.fetch_add(1, Ordering::Relaxed);
             return;
         }
         if !self.bind(list, p, true) {

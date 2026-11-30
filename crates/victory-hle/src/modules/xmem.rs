@@ -25,7 +25,7 @@ use windows_sys::Win32::System::Memory::{
 };
 use windows_sys::Win32::System::ProcessStatus::{
     K32GetPerformanceInfo, K32GetProcessMemoryInfo, PERFORMANCE_INFORMATION,
-    PROCESS_MEMORY_COUNTERS,
+    PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::core::BOOL;
@@ -1823,23 +1823,41 @@ fn reserve_given_up(len: usize, what: &str) -> bool {
     true
 }
 
+/// This process's memory counters (`K32GetProcessMemoryInfo`, extended
+/// form); `None` if Windows refuses. Safe to call from any thread.
+pub fn process_memory() -> Option<PROCESS_MEMORY_COUNTERS_EX> {
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the current-process pseudo handle needs no closing; the
+    // pointer is to a local of the size `cb` names, which Windows fills
+    // (the extended form is accepted where the plain one is asked for).
+    let ok = unsafe {
+        K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut counters).cast(), counters.cb)
+    } != 0;
+    ok.then_some(counters)
+}
+
+/// The system's memory and commit totals (`K32GetPerformanceInfo`); `None`
+/// if Windows refuses. Safe to call from any thread.
+pub fn system_performance() -> Option<PERFORMANCE_INFORMATION> {
+    let mut info = PERFORMANCE_INFORMATION {
+        cb: size_of::<PERFORMANCE_INFORMATION>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the pointer is to a local of the size `cb` names.
+    let ok = unsafe { K32GetPerformanceInfo(&mut info, info.cb) } != 0;
+    ok.then_some(info)
+}
+
 /// Reports memory the host would not give: at the Windows commit limit to
 /// `crashes.log`, since the title usually faults soon after on the null it
 /// gets; otherwise as a warning.
 fn commit_refused(len: usize, what: &str, error: std::io::Error) {
     if error.raw_os_error() == Some(ERROR_COMMITMENT_LIMIT as i32) {
-        let mut info = PERFORMANCE_INFORMATION {
-            cb: size_of::<PERFORMANCE_INFORMATION>() as u32,
-            ..Default::default()
-        };
-        // SAFETY: the buffer and size describe a writable PERFORMANCE_INFORMATION.
-        let queried = unsafe { K32GetPerformanceInfo(&mut info, info.cb) } != 0;
-        victory_loader::log_crash(&commit_limit_message(
-            len,
-            what,
-            &error,
-            queried.then_some(&info),
-        ));
+        let info = system_performance();
+        victory_loader::log_crash(&commit_limit_message(len, what, &error, info.as_ref()));
     } else {
         tracing::warn!(len, %error, "committing {what} failed");
     }
@@ -2028,19 +2046,30 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
 }
 
 /// CPU protection changes invalidate any earlier GPU access assumption.
+/// Served to the title only while GPU read-only tracking is on ([`module`]);
+/// otherwise the title calls Windows' own `VirtualProtect` as before.
 extern "system" fn title_virtual_protect(address: *const c_void, size: usize, protect: u32, old: *mut u32) -> BOOL {
+    // Forget first: if the call fails the range is only re-learned later,
+    // which costs a write-back, never a skipped one.
     victory_gpu::title_gpu_protection_lost(address as usize, size);
-    // SAFETY: forwarded title arguments, just as with VirtualFree.
+    // SAFETY: a pure pass-through with the title's own arguments, unchanged
+    // and never dereferenced here. The signature matches Windows'
+    // `VirtualProtect`, so the title gets exactly the result (or the fault
+    // on a bad `old` pointer) it would get calling Windows directly.
     unsafe { VirtualProtect(address, size, protect, old) }
 }
 
 pub(crate) fn module() -> HleModule {
+    let mut exports = vec![
+        crate::HleExport { name: "VirtualFree", address: title_virtual_free as *const () as usize },
+    ];
+    if victory_gpu::title_gpu_protection_tracked() {
+        exports.push(crate::HleExport { name: "VirtualProtect", address: title_virtual_protect as *const () as usize });
+    }
     HleModule {
         name: "xmem",
         dlls: &["xmem.dll", "kernel32.dll", "kernelbase.dll", "api-ms-win-core-memory-*"],
-        exports: vec![
-            crate::HleExport { name: "VirtualFree", address: title_virtual_free as *const () as usize },
-            crate::HleExport { name: "VirtualProtect", address: title_virtual_protect as *const () as usize },
+        exports: exports.into_iter().chain([
             hle_export!(XMemAlloc),
             hle_export!(XMemFree),
             hle_export!(XMemAllocDefault),
@@ -2054,7 +2083,7 @@ pub(crate) fn module() -> HleModule {
             hle_export!(XMemVirtualQuery),
             hle_export!(XMemGetWorkingSetStatistics),
             hle_export!(XMemTransferMemory),
-        ],
+        ]).collect(),
     }
 }
 

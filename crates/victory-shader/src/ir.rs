@@ -753,6 +753,11 @@ pub(crate) fn without_early_outs(p: &Program) -> Option<Program> {
     Some(rename(blocks, p.wave64, p.vgprs))
 }
 
+/// Whether a wave exits early when its execution mask becomes empty.
+pub(crate) fn has_early_outs(p: &Program) -> bool {
+    (0..p.blocks.len()).any(|block| early_out_continuation(p, block).is_some())
+}
+
 /// Whether block `b` only ends the program.
 fn ends_program(p: &Program, b: usize) -> bool {
     p.blocks[b].exit == Exit::End

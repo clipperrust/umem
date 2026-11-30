@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 
 use super::HostList;
-use crate::queue_plan::{COMPUTE, Dependency, Plan, Submission, compute_texture_state};
+use crate::queue_plan::{CardCosts, COMPUTE, Dependency, Plan, Submission, Tag, Verdict, compute_texture_state};
 
 pub(super) fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -60,7 +60,9 @@ impl Probe {
         probe
     }
 
-    pub(super) fn record(self, number: u64, finished: u64, shared: bool, had_uploads: bool) {
+    /// Plans the submission and says what was made of it, for its card
+    /// time ([`card_time`]).
+    pub(super) fn record(self, number: u64, finished: u64, shared: bool, had_uploads: bool) -> Tag {
         let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
         let state = state.get_or_insert_with(State::default);
         let tiles = TILE_UPDATES.load(Relaxed);
@@ -73,6 +75,20 @@ impl Probe {
         };
         state.tiles = tiles;
         let dependency = state.plan.place(work, finished);
+        let frame = crate::frame::current();
+        if frame != state.frame {
+            (state.frame, state.ordinal) = (frame, 0);
+        }
+        let ordinal = state.ordinal;
+        let verdict = match (self.requested_compute, self.eligible, dependency) {
+            (false, _, _) => Verdict::NotCompute,
+            (true, false, _) => Verdict::Ineligible,
+            (true, true, None) => Verdict::Free,
+            (true, true, Some(wait)) => Verdict::Waits(wait),
+        };
+        if self.requested_compute {
+            state.ordinal = state.ordinal.saturating_add(1);
+        }
         let stats = &mut state.stats;
         stats.total += 1;
         if self.requested_compute {
@@ -87,7 +103,18 @@ impl Probe {
                 }
             }
         }
+        Tag { verdict, ordinal }
     }
+}
+
+/// Card time of stamped submissions by verdict (`VICTORY_CARD_SPANS=1`
+/// beside `VICTORY_ASYNC_QUEUE=plan`, diagnostics builds).
+static COSTS: Mutex<Option<CardCosts>> = Mutex::new(None);
+
+/// A submission planned as `tag` took `ms` on the card.
+#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
+pub(super) fn card_time(tag: Tag, ms: f64) {
+    COSTS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(CardCosts::default).add(tag, ms);
 }
 
 #[derive(Default)]
@@ -106,6 +133,9 @@ struct State {
     plan: Plan,
     stats: Stats,
     tiles: u64,
+    /// The frame being counted, and its compute submissions so far.
+    frame: u64,
+    ordinal: u16,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -131,5 +161,9 @@ pub(super) fn report(frames: f64) {
             shared_work_wait = stats.shared_wait,
             "async compute plan (VICTORY_ASYNC_QUEUE=plan)"
         );
+    }
+    let lines = COSTS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|costs| costs.lines(frames, 5));
+    for line in lines.into_iter().flatten() {
+        tracing::info!("{line}");
     }
 }

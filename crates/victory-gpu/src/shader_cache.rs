@@ -179,6 +179,9 @@ fn build() -> [u8; 32] {
         if victory_shader::emit::constants_raw() {
             bytes.extend_from_slice(b"VICTORY_PORT_CBV=1");
         }
+        if victory_shader::emit::wave_local_early() {
+            bytes.extend_from_slice(b"VICTORY_WAVE_LOCAL_EARLY=1");
+        }
         bytes
     });
     let mut hash = blake3::Hasher::new();

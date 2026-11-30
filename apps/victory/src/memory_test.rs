@@ -1,16 +1,11 @@
 //! Windows samples taken independently of rendering, including before the first frame.
 
-use std::mem::size_of;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::System::ProcessStatus::{
-    K32GetPerformanceInfo, K32GetProcessMemoryInfo, PERFORMANCE_INFORMATION,
-    PROCESS_MEMORY_COUNTERS_EX,
-};
-use windows_sys::Win32::System::Threading::GetCurrentProcess;
+use victory_hle::modules::xmem::{process_memory, system_performance};
 
 pub(crate) struct Sampler {
     stop: Arc<AtomicBool>,
@@ -64,22 +59,9 @@ impl Drop for Sampler {
 }
 
 fn sample(start: Instant) -> bool {
-    let mut process = PROCESS_MEMORY_COUNTERS_EX {
-        cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
-        ..Default::default()
-    };
-    let mut system = PERFORMANCE_INFORMATION {
-        cb: size_of::<PERFORMANCE_INFORMATION>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: both calls write to local, correctly sized structures.
-    let ok = unsafe {
-        K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut process).cast(), process.cb) != 0
-            && K32GetPerformanceInfo(&mut system, system.cb) != 0
-    };
-    if !ok {
+    let (Some(process), Some(system)) = (process_memory(), system_performance()) else {
         return false;
-    }
+    };
     let mib = |bytes: usize| bytes >> 20;
     let pages = |count: usize| mib(count.saturating_mul(system.PageSize));
     let frames = victory_hle::frames_begun();

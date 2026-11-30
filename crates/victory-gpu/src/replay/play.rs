@@ -104,6 +104,7 @@ pub struct Options {
     pub shaders_b: Option<PathBuf>,
     /// Run the frame unchanged first, and compare.
     pub compare: bool,
+    pub require_shader_override: bool,
     /// The debug layer, if it is installed.
     pub debug: bool,
     /// The system's breadcrumbs after every command, as
@@ -138,6 +139,7 @@ impl Default for Options {
             shaders: None,
             shaders_b: None,
             compare: false,
+            require_shader_override: false,
             debug: false,
             breadcrumbs: false,
         }
@@ -192,6 +194,8 @@ pub struct Report {
     pub categories: Vec<(String, f64, u32)>,
     /// With detailed timing: ms, count and name of the costliest pipelines.
     pub shaders: Vec<(f64, u32, String)>,
+    /// With detailed timing: bridge-owned pipelines and copies to textures.
+    pub bridge: Vec<(f64, u32, String)>,
     /// Against the presented picture: dB (infinite: the same), and whether
     /// its bytes are the same.
     pub picture: Option<(f64, bool)>,
@@ -242,9 +246,15 @@ impl Report {
                 let _ = writeln!(t, "    {ms:8.2}  {n:6}  {name}");
             }
         }
-        if !self.shaders.is_empty() {
-            let _ = writeln!(t, "  costliest pipelines, ms (commands):");
-            for (ms, n, name) in &self.shaders {
+        for (label, rows) in [
+            ("costliest title pipelines", &self.shaders),
+            ("bridge pipelines and texture copies", &self.bridge),
+        ] {
+            if rows.is_empty() {
+                continue;
+            }
+            let _ = writeln!(t, "  {label}, ms (commands):");
+            for (ms, n, name) in rows {
                 let _ = writeln!(t, "    {ms:8.2}  {n:6}  {name}");
             }
         }
@@ -451,6 +461,12 @@ pub fn listing(folder: &Path, lists: (u32, u32), line: &mut dyn FnMut(&str)) -> 
 /// Loads a capture and runs it: the whole of `victory replay`. The reports,
 /// with what each is of.
 pub fn replay(folder: &Path, options: &Options) -> Result<Vec<(String, Report)>> {
+    if options.require_shader_override
+        && options.shaders.is_none()
+        && !(options.compare && options.shaders_b.is_some())
+    {
+        bail!("--require-shader-override needs --shaders or --compare --shaders-b");
+    }
     let mut player = Player::load(folder, options)?;
     let mut out = Vec::new();
     if options.compare && (options.edited() || options.shaders_b.is_some()) {
@@ -465,16 +481,38 @@ pub fn replay(folder: &Path, options: &Options) -> Result<Vec<(String, Report)>>
         let _pipelines = match &options.shaders_b {
             Some(folder) => {
                 let kept = std::mem::take(&mut player.pipelines);
-                player.make_pipelines(Some(folder))?;
+                player.make_pipelines(Some(folder), options.require_shader_override)?;
                 kept
             }
             None => HashMap::new(),
         };
         let mut b = player.prepare(options)?;
         let (mut stamps_a, mut stamps_b) = (Vec::new(), Vec::new());
-        for _ in 0..options.loops.max(1) {
+        let loops = options.loops.max(1);
+        let mut a_picture = None;
+        let mut b_picture = None;
+        for index in 0..loops {
             stamps_a.push(player.once(&plain, &mut a)?);
+            if index + 1 == loops {
+                a_picture = player.picture(&plain, &mut a.1)?;
+            }
             stamps_b.push(player.once(options, &mut b)?);
+            if index + 1 == loops {
+                b_picture = player.picture(options, &mut b.1)?;
+            }
+        }
+        if let (Some((baseline_rgb, baseline_raw)), Some((candidate_rgb, candidate_raw))) = (a_picture, b_picture)
+            && let Some(present) = player.frame.presents.last()
+            && let Some((pixels, changed, max_error, first)) = super::picture_diff::compare(&baseline_rgb, &candidate_rgb)
+        {
+            let raw = if rows_equal(present, &baseline_raw, &candidate_raw) { "same" } else { "different" };
+            b.1.notes.push(format!(
+                "A/B picture: {changed}/{pixels} RGB pixels differ, greatest channel change {max_error}/255, raw texels {raw}"
+            ));
+            let width = present.width as usize;
+            if let Some(first) = first.filter(|_| width != 0) {
+                b.1.notes.push(format!("first changed pixel at {},{}", first % width, first / width));
+            }
         }
         out.push(("unchanged".into(), player.finish(&plain, a, &stamps_a)?));
         out.push(("with the experiments".into(), player.finish(options, b, &stamps_b)?));
@@ -488,6 +526,7 @@ pub fn replay(folder: &Path, options: &Options) -> Result<Vec<(String, Report)>>
     out.push((what.into(), player.run(options)?));
     Ok(out)
 }
+
 
 struct Object {
     res: ID3D12Resource,
@@ -631,7 +670,7 @@ impl Player {
         let mut at = Instant::now();
         player.make_resources(options.buffers, &options.only_buffers)?;
         step("resources", &mut at);
-        player.make_pipelines(options.shaders.as_deref())?;
+        player.make_pipelines(options.shaders.as_deref(), options.require_shader_override)?;
         step("pipelines", &mut at);
         player.make_descriptors()?;
         step("descriptors", &mut at);
@@ -885,7 +924,7 @@ impl Player {
         Ok(())
     }
 
-    fn make_pipelines(&mut self, shaders: Option<&Path>) -> Result<()> {
+    fn make_pipelines(&mut self, shaders: Option<&Path>, require_override: bool) -> Result<()> {
         for (id, blob) in &self.frame.roots {
             if self.roots.contains_key(id) {
                 // (Made for another set of shaders: the root signatures are the same.)
@@ -981,11 +1020,16 @@ impl Player {
             }
         }
         if shaders.is_some() {
+            let swapped = swapped.into_inner();
+            let kept = kept.into_inner();
+            if require_override && (swapped == 0 || kept != 0) {
+                bail!("shader override failed: {swapped} pipelines used replacements, {kept} rejected them");
+            }
             let n = format!(
                 "{} of {} pipelines made with shaders of the folder given, {} refused with them (as recorded)",
-                swapped.into_inner(),
+                swapped,
                 self.frame.pipelines.len(),
-                kept.into_inner()
+                kept
             );
             self.note(n);
         }
@@ -3082,6 +3126,7 @@ impl Player {
         for _ in 0..o.loops.max(1) {
             stamps.push(self.once(o, &mut made)?);
         }
+        self.picture(o, &mut made.1)?;
         self.finish(o, made, &stamps)
     }
 
@@ -3148,7 +3193,6 @@ impl Player {
             let notes = self.merge_notes(o.loops)?;
             report.notes.extend(notes);
         }
-        self.picture(o, &mut report)?;
         if let Some(q) = &self.info {
             report.notes.extend(debug_messages(q));
         }
@@ -3199,21 +3243,24 @@ impl Player {
             .into_iter()
             .map(|(pso, (ms, n))| (ms, n, pso))
             .collect();
-        all.sort_by(|a, b| b.0.total_cmp(&a.0));
-        all.truncate(o.top);
-        report.shaders = all
-            .into_iter()
-            .map(|(ms, n, pso)| {
-                let name = match self.objects.get(&(pso & !COPY_TO)).filter(|_| pso & COPY_TO != 0) {
-                    Some(o) => {
-                        let r = &self.frame.resources[o.index];
-                        format!("copies to #{} {}", pso & !COPY_TO, r.name)
-                    }
-                    None => self.pipeline_name(pso),
-                };
-                (ms, n, name)
-            })
+        let bridge: HashSet<u32> = self.frame.pipelines.iter()
+            .filter(|p| p.name.starts_with("victory:"))
+            .map(|p| p.id)
+            .chain([edit::BATCH])
             .collect();
+        all.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.2.cmp(&b.2)));
+        for (ms, n, pso) in all {
+            let copy = pso & COPY_TO != 0;
+            let rows = if copy || bridge.contains(&pso) { &mut report.bridge } else { &mut report.shaders };
+            if rows.len() >= o.top {
+                continue;
+            }
+            let name = match self.objects.get(&(pso & !COPY_TO)).filter(|_| copy) {
+                Some(o) => format!("copies to #{} {}", pso & !COPY_TO, self.frame.resources[o.index].name),
+                None => self.pipeline_name(pso),
+            };
+            rows.push((ms, n, name));
+        }
     }
 
     /// The presented picture as it is now: dB against the recorded one,
@@ -3245,22 +3292,22 @@ impl Player {
     }
 
     /// Saves the presented picture and compares it with the recorded one.
-    fn picture(&mut self, o: &Options, report: &mut Report) -> Result<()> {
+    fn picture(&mut self, o: &Options, report: &mut Report) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
         let Some(p) = self.frame.presents.last().cloned() else {
             report.notes.push("no picture was presented".into());
-            return Ok(());
+            return Ok(None);
         };
         let Some(bytes) = self.contents(p.res)? else {
             report
                 .notes
                 .push("the presented texture is not there".into());
-            return Ok(());
+            return Ok(None);
         };
         let Some(rgb) = gpu::rgb(p.width, p.height, p.pitch, p.format, &bytes) else {
             report
                 .notes
                 .push("the presented format is not shown".into());
-            return Ok(());
+            return Ok(None);
         };
         let path = o
             .image
@@ -3281,7 +3328,7 @@ impl Player {
             &blake3::hash(&rgb).to_hex()[..16],
             &blake3::hash(&was).to_hex()[..16]
         ));
-        Ok(())
+        Ok(Some((rgb, bytes)))
     }
 
     /// What a resource holds now (after a run): a buffer's bytes, or a
@@ -3364,7 +3411,7 @@ fn rows_equal(p: &wire::Present, a: &[u8], b: &[u8]) -> bool {
     (0..p.height as usize).all(|y| {
         let from = y * p.pitch as usize;
         let to = from + p.width as usize * texel;
-        a.get(from..to) == b.get(from..to)
+        a.get(from..to).zip(b.get(from..to)).is_some_and(|(a, b)| a == b)
     })
 }
 

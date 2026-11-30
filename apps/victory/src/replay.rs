@@ -44,6 +44,9 @@ pub(crate) struct Replay {
     /// Run the frame unchanged first, and print both.
     #[arg(long)]
     compare: bool,
+    /// Fail if no replacement shader is used, or if a replacement is rejected.
+    #[arg(long)]
+    require_shader_override: bool,
     /// Leave out unordered-access barriers.
     #[arg(long)]
     no_barriers: bool,
@@ -295,6 +298,7 @@ pub(crate) fn run(r: Replay) -> Result<()> {
         shaders: r.shaders,
         shaders_b: r.shaders_b,
         compare: r.compare,
+        require_shader_override: r.require_shader_override,
         debug: r.debug_layer,
         breadcrumbs: r.breadcrumbs,
     };

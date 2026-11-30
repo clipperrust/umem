@@ -6020,14 +6020,17 @@ impl Host {
         }
         let declared = declared_writes(runs, batch.protection.as_ref());
         let card = self.card_before(&declared, &picked, flown);
-        if let Some(probe) = compute_probe {
+        let compute_tag = compute_probe.map(|probe| {
             probe.record(
                 this_submission,
                 FINISHED.load(Ordering::Acquire),
                 card.is_some() || own.is_some() || !declared.is_empty() || !picked.looked.is_empty(),
                 compute_uploads,
-            );
-        }
+            )
+        });
+        // Card time is read only from diagnostics builds' stamps.
+        #[cfg(not(feature = "diagnostics"))]
+        let _ = compute_tag;
         // The sends are taken: from here on the references hold what the
         // copies in the lists put.
         for (shadow, at, bytes) in batch.placed.drain(..) {
@@ -6068,7 +6071,7 @@ impl Host {
         if late {
             *submitted += 1;
             #[cfg(feature = "diagnostics")]
-            if let Some([front, behind]) = self.span_lists() {
+            if let Some([front, behind]) = self.span_lists(compute_tag) {
                 lists.insert(0, Some(front));
                 lists.push(Some(behind));
                 firsts.iter_mut().for_each(|first| *first += 1);
@@ -9518,6 +9521,7 @@ impl Meter {
                 COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames
             });
             let dropped = crate::draw::take_dropped() as f64 / frames;
+            crate::draw::log_empty_dispatches();
             let indirect = crate::list::take_indirect() as f64 / frames;
             let mesh_largest = MESH_GROUPS[0].swap(0, Ordering::Relaxed);
             let mesh_groups = MESH_GROUPS[1].swap(0, Ordering::Relaxed) as f64 / frames;

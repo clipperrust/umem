@@ -539,6 +539,20 @@ pub fn emit(
                 false
             }
         };
+        // TUFF's early-out ordering, restricted to the allocation idiom.
+        // The normal emitter retains its LDS and convergence checks. Never
+        // prioritize this path for programs with explicit group barriers.
+        if local_on && !exact_only && wave_local_early()
+            && ir::has_early_outs(p)
+            && !p.blocks.iter().flat_map(|block| &block.insts).any(|inst| inst.name() == "s_barrier")
+            && idiom(p, st)
+        {
+            let local = lower::with_local_waves(|| emit_program(c, native, p, st, io, res));
+            report("local waves (idiom), early-outs kept", &local);
+            if done(&local) {
+                return local.map(|(shader, _)| shader);
+            }
+        }
         // The program in two other forms: without its early-outs, and
         // without any branch that only skips code no lane is left for.
         let form = |label: &str, p: Option<ir::Program>| {
@@ -761,6 +775,11 @@ pub fn emit(
     let io = io::raise(&p, native)?;
     let res = resource::track(&p, &native.layout, native.stage, Some(&st))?;
     emit_program(c, native, &p, &st, &io, &res).and_then(supported)
+}
+
+/// Prefer local-wave allocation lowering with the original EXEC exits.
+pub fn wave_local_early() -> bool {
+    std::env::var_os("VICTORY_WAVE_LOCAL_EARLY").is_some_and(|value| value == "1")
 }
 
 /// `p` (a console wave64 compute program on a host of 32-lane waves) with the per-lane

@@ -91,7 +91,7 @@ fn pages(at: usize, len: usize) -> Option<Range<usize>> {
 #[cfg(windows)]
 pub(crate) use runtime::{Mode, snapshot};
 #[cfg(windows)]
-pub use runtime::{title_gpu_protection, title_gpu_protection_lost};
+pub use runtime::{title_gpu_protection, title_gpu_protection_lost, title_gpu_protection_tracked};
 
 #[cfg(windows)]
 pub(crate) use runtime::{active, check, forget_from, report, submitted, tracks_from};
@@ -166,6 +166,12 @@ mod runtime {
 
     pub(crate) fn active() -> bool {
         mode() != Mode::Off
+    }
+
+    /// Whether `VICTORY_GPU_RO_CHECK` or `VICTORY_GPU_RO_SKIP` is on: only
+    /// then does the layer need to see the title's protection changes.
+    pub fn title_gpu_protection_tracked() -> bool {
+        active()
     }
 
     pub(crate) fn forget_from(at: usize) {
@@ -251,7 +257,7 @@ mod tests {
         };
         assert_eq!(writable(24..64), (16, vec![32..48, 56..64]));
         assert_eq!(writable(18..22), (4, vec![]));
-        assert_eq!(writable(56..64), (0, vec![56..64]));
+        assert_eq!(writable(56..64), (0, std::iter::once(56..64).collect::<Vec<_>>()));
         assert_eq!(writable(20..20), (0, vec![]));
     }
 

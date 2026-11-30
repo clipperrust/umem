@@ -362,6 +362,13 @@ in the session log. It counts game compute submissions, candidates, and new
 waits due to texture use, graphics transitions, or shared work such as uploads.
 The plan samples recorded texture states and submission dependencies. The game
 still uses the existing queue and resource retirement paths in this mode.
+Add `VICTORY_CARD_SPANS=1` as well (diagnostics builds, such as the tester
+installer) to time each submission on the GPU: the log then has `async compute
+card time per frame`, the GPU ms of each kind of submission, and the five
+costliest candidates as `async compute candidate` lines, named by their order
+among the frame's compute submissions. Pick a costly candidate with no new
+wait for the first real two-queue experiment. The stamps add two tiny lists
+to every submission, so leave this run out of frame-time comparisons.
 
 `VICTORY_PIPELINE_PIECES=compute` enables experimental compute pipeline creation
 from separate code and metadata. Unsupported descriptions and shaders are
@@ -379,6 +386,8 @@ is off by default and covers the console compute method at slot `0x218`.
 | `VICTORY_PORT_CBV=1` | Translated shaders read constant buffers in place as raw bytes (~22,000 fills a frame to none; -4.7 ms) |
 | `VICTORY_PORT_GUARD=1` | The write guards' lock is shared by faults and refreshes, with a claim per 64 KiB block; the submission's planning runs beside it (title threads' waits 29 ms to ~2 ms a frame; -2 ms) |
 | `VICTORY_PORT_JOURNAL=1` | The heaps' records are asked for at the title's submit, and the journal's notes are split into 64 parts with locks of their own (the submit thread's waits ~5 ms + 1 ms to ~0.3 ms; -1 to -3 ms) |
+| `VICTORY_SKIP_EMPTY_DISPATCH=1` | Skip direct compute dispatches with a zero dimension before binding unless they have bridge lighting work. Logs the count. |
+| `VICTORY_WAVE_LOCAL_EARLY=1` | On 32-lane hosts, try keeping EXEC early-outs in Wave64 compute shaders whose local-wave allocation pattern passes the existing checks. Uses a separate shader cache key. |
 
 ### Memory
 

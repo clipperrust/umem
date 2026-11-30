@@ -27,6 +27,8 @@ pub(super) struct Spans {
     ticks_per_ms: f64,
     next: usize,
     sums: Sums,
+    /// What the async-compute planner made of each slot's submission.
+    tags: Vec<Option<crate::queue_plan::Tag>>,
 }
 
 // SAFETY: free-threaded objects and a mapping only read behind a lock.
@@ -73,8 +75,9 @@ static SPANS_MADE: Mutex<Option<Option<Spans>>> = Mutex::new(None);
 
 impl Host {
     /// The lists that go in front of and behind a submission about to be
-    /// sent to the drawing queue, if stamps are asked for.
-    pub(super) fn span_lists(&self) -> Option<[ID3D12CommandList; 2]> {
+    /// sent to the drawing queue, if stamps are asked for. `tag`: what the
+    /// async-compute planner made of it, to add its card time by kind.
+    pub(super) fn span_lists(&self, tag: Option<crate::queue_plan::Tag>) -> Option<[ID3D12CommandList; 2]> {
         if !on() {
             return None;
         }
@@ -99,6 +102,12 @@ impl Host {
             read
         };
         spans.sums.add(start, end);
+        if let Some(old) = std::mem::replace(&mut spans.tags[i], tag)
+            && start != 0
+            && end >= start
+        {
+            super::compute_plan::card_time(old, (end - start) as f64 / spans.ticks_per_ms);
+        }
         Some([spans.lists[2 * i].clone(), spans.lists[2 * i + 1].clone()])
     }
 
@@ -140,6 +149,7 @@ impl Host {
                 ticks_per_ms: self.queue.GetTimestampFrequency()? as f64 / 1000.0,
                 next: 0,
                 sums: Sums::default(),
+                tags: vec![None; SPANS],
             })
         }
     }

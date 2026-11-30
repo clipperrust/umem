@@ -25,6 +25,8 @@ mod states;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod wire;
 mod geometry;
+#[cfg(any(windows, test))]
+mod picture_diff;
 
 use std::path::{Path, PathBuf};
 

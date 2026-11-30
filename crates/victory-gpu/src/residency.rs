@@ -229,48 +229,6 @@ pub(crate) fn prefetch_limit(bytes: u64, pressure: bool, critical: bool, limited
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bake_and_lookahead_leave_room_for_live_game_allocations() {
-        for (commit, bake, lookahead, growth) in [
-            (128 * MIB, false, false, false),
-            (256 * MIB, true, false, false),
-            (512 * MIB, true, true, false),
-            (768 * MIB, true, true, false),
-            (1024 * MIB, true, true, true),
-        ] {
-            assert_eq!(has_upload_reserve(commit, true), bake);
-            assert_eq!(has_upload_reserve(commit, false), lookahead);
-            assert_eq!(has_growth_reserve(commit, false), growth);
-        }
-    }
-
-    #[test]
-    fn either_constraint_enters_pressure_and_both_must_recover() {
-        assert!(next_pressure(false, 12 * GIB, 4 * GIB));
-        assert!(next_pressure(false, 3 * GIB, 16 * GIB));
-        assert!(next_pressure(true, 4 * GIB, 7 * GIB));
-        assert!(next_pressure(true, 6 * GIB, 5 * GIB));
-        assert!(!next_pressure(true, 5 * GIB, 6 * GIB));
-        assert!(!next_pressure(false, 4 * GIB, 5 * GIB));
-    }
-
-    #[test]
-    fn prefetch_respects_existing_budgets_and_resumes_after_recovery() {
-        assert_eq!(prefetch_limit(512 << 20, false, false, true, GIB), 64 << 20);
-        assert_eq!(prefetch_limit(512 << 20, false, false, true, GIB - 1), 512 << 20);
-        assert_eq!(prefetch_limit(512 << 20, false, false, false, 2 * GIB), 512 << 20);
-        assert_eq!(prefetch_limit(0, true, true, false, 0), 0);
-        assert_eq!(prefetch_limit(8 << 20, true, true, false, 0), 8 << 20);
-        assert_eq!(prefetch_limit(512 << 20, true, false, false, 0), 64 << 20);
-        assert_eq!(prefetch_limit(512 << 20, true, true, false, 0), 16 << 20);
-        assert_eq!(prefetch_limit(192 << 20, false, false, false, 0), 192 << 20);
-    }
-}
-
 /// Opt-in budgets for caches on a 16–18 GiB test machine.
 fn low_memory_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -314,5 +272,47 @@ pub(crate) fn cache_lifetime(used: u64, held: bool, policy: victory_umem::reclai
         Lifetime::Idle
     } else {
         Lifetime::Recent
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bake_and_lookahead_leave_room_for_live_game_allocations() {
+        for (commit, bake, lookahead, growth) in [
+            (128 * MIB, false, false, false),
+            (256 * MIB, true, false, false),
+            (512 * MIB, true, true, false),
+            (768 * MIB, true, true, false),
+            (1024 * MIB, true, true, true),
+        ] {
+            assert_eq!(has_upload_reserve(commit, true), bake);
+            assert_eq!(has_upload_reserve(commit, false), lookahead);
+            assert_eq!(has_growth_reserve(commit, false), growth);
+        }
+    }
+
+    #[test]
+    fn either_constraint_enters_pressure_and_both_must_recover() {
+        assert!(next_pressure(false, 12 * GIB, 4 * GIB));
+        assert!(next_pressure(false, 3 * GIB, 16 * GIB));
+        assert!(next_pressure(true, 4 * GIB, 7 * GIB));
+        assert!(next_pressure(true, 6 * GIB, 5 * GIB));
+        assert!(!next_pressure(true, 5 * GIB, 6 * GIB));
+        assert!(!next_pressure(false, 4 * GIB, 5 * GIB));
+    }
+
+    #[test]
+    fn prefetch_respects_existing_budgets_and_resumes_after_recovery() {
+        assert_eq!(prefetch_limit(512 << 20, false, false, true, GIB), 64 << 20);
+        assert_eq!(prefetch_limit(512 << 20, false, false, true, GIB - 1), 512 << 20);
+        assert_eq!(prefetch_limit(512 << 20, false, false, false, 2 * GIB), 512 << 20);
+        assert_eq!(prefetch_limit(0, true, true, false, 0), 0);
+        assert_eq!(prefetch_limit(8 << 20, true, true, false, 0), 8 << 20);
+        assert_eq!(prefetch_limit(512 << 20, true, false, false, 0), 64 << 20);
+        assert_eq!(prefetch_limit(512 << 20, true, true, false, 0), 16 << 20);
+        assert_eq!(prefetch_limit(192 << 20, false, false, false, 0), 192 << 20);
     }
 }
