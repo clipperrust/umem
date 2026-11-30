@@ -41,7 +41,7 @@ static SPARES: AtomicUsize = AtomicUsize::new(SPARE);
 /// Sets how many empty blocks stay, by the card's memory (budget and use):
 /// [`SPARE_KEPT`] below 85 % ([`crate::host::keep_freed`]), else [`SPARE`].
 /// Asked once a second.
-pub(crate) fn room(memory: Option<[u64; 4]>, low_memory: Option<victory_umem::reclaim::Policy>) {
+pub(crate) fn room(memory: Option<[u64; 4]>, low_memory: Option<victory_umem::reclaim::Policy>, shed: bool) {
     if !crate::residency::on() && low_memory.is_none() {
         SPARES.store(spares(memory, crate::host::keep_freed()), Ordering::Relaxed);
         return;
@@ -51,10 +51,22 @@ pub(crate) fn room(memory: Option<[u64; 4]>, low_memory: Option<victory_umem::re
     // not at the pool's next allocation.)
     let pressure = crate::residency::pressured();
     let limit = spares(memory, crate::host::keep_freed() && !pressure);
-    SPARES.store(limit, Ordering::Relaxed);
+    let local = memory.map(|[budget, used, ..]| (budget, used));
+    let gpu_limit = low_memory.and_then(|policy| if shed { Some(0) } else { policy.gpu_heap_spares(local) });
+    // Retain one placed-texture heap when preallocation is enabled so the
+    // checks for heaps made while submissions were in flight stay active.
+    let texture_limit = gpu_limit.map_or(limit, |cap| limit.min(cap.max(usize::from(ahead() != 0))));
+    SPARES.store(texture_limit, Ordering::Relaxed);
     let tick = now();
-    if let Ok(mut pool) = TEXTURES.try_lock() {
-        pool.reclaim(tick, limit, true);
+    let placed_released = TEXTURES.try_lock().map_or(0, |mut pool| pool.reclaim(tick, texture_limit, true));
+    let tiled_released = if gpu_limit == Some(0) { crate::tiles::release_empty_heaps() } else { 0 };
+    if low_memory.is_some() && (placed_released != 0 || tiled_released != 0) {
+        tracing::info!(
+            placed_released_mib = placed_released as u64 * (BLOCK >> 20),
+            tiled_released_mib = tiled_released >> 20,
+            placed_heap_limit = texture_limit,
+            "low-memory empty GPU texture heaps reclaimed"
+        );
     }
     if let Ok(mut pool) = STAGING.try_lock() {
         let mut staging_limit = if crate::residency::critical_commit() {
@@ -67,9 +79,7 @@ pub(crate) fn room(memory: Option<[u64; 4]>, low_memory: Option<victory_umem::re
         if let Some(policy) = low_memory {
             staging_limit = staging_limit.min(policy.staging_spares);
         }
-        let before = pool.blocks();
-        pool.reclaim(tick, staging_limit, true);
-        let released = before - pool.blocks();
+        let released = pool.reclaim(tick, staging_limit, true);
         if low_memory.is_some() && released != 0 {
             tracing::info!(released_mib = released as u64 * (BLOCK >> 20), "low-memory empty staging blocks reclaimed");
         }
@@ -335,7 +345,7 @@ impl<B: Clone> Pool<B> {
 
     /// [`Pool::rested`] with at most `limit` empty blocks kept; `sweep`: the
     /// empty blocks are looked at even if no piece came back.
-    fn reclaim(&mut self, now: u64, limit: usize, sweep: bool) {
+    fn reclaim(&mut self, now: u64, limit: usize, sweep: bool) -> usize {
         let mut any = false;
         while let Some(&(ready, piece)) = self.resting.front()
             && ready <= now
@@ -350,7 +360,9 @@ impl<B: Clone> Pool<B> {
         let most = limit.min(self.most);
         let previous = std::mem::replace(&mut self.spare, most);
         if sweep || any || most < previous {
-            self.release_empty(most);
+            self.release_empty(most)
+        } else {
+            0
         }
     }
 

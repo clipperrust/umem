@@ -20,6 +20,8 @@ pub struct Policy {
     pub idle_ms: u64,
     pub prefetch: u64,
     pub staging_spares: usize,
+    /// Idle GPU texture heaps retained under host memory pressure.
+    pub gpu_texture_spares: Option<usize>,
     pub upload_scratch: u64,
     /// Idle buffers that hold a submission's private upload bytes.
     pub submission_uploads: u64,
@@ -35,6 +37,18 @@ pub struct Policy {
 }
 
 impl Policy {
+    /// Strong local-budget pressure can release idle GPU heaps even when
+    /// the host still has RAM and commit available.
+    pub fn gpu_heap_spares(self, local_memory: Option<(u64, u64)>) -> Option<usize> {
+        if local_memory.is_some_and(|(budget, used)| {
+            budget != 0 && u128::from(used) * 100 >= u128::from(budget) * 90
+        }) {
+            Some(0)
+        } else {
+            self.gpu_texture_spares
+        }
+    }
+
     pub fn wait_for_uploads(self, active: u64) -> bool {
         active >= self.in_flight_uploads
     }
@@ -122,6 +136,11 @@ impl Pressure {
             idle_ms,
             prefetch: prefetch * MIB,
             staging_spares: if matches!(self, Self::Critical) { 0 } else { 1 },
+            gpu_texture_spares: match self {
+                Self::Normal => None,
+                Self::Low => Some(2),
+                Self::Critical => Some(0),
+            },
             upload_scratch: upload_scratch * MIB,
             submission_uploads: submission_uploads * MIB,
             in_flight_uploads: in_flight_uploads * MIB,
@@ -256,6 +275,18 @@ pub fn select(entries: &[Entry], target: u64) -> Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_gpu_heaps_respond_to_either_budget() {
+        let budget = 8 * 1024 * MIB;
+        let near_budget = Some((budget, budget * 9 / 10 + 1));
+        assert_eq!(Pressure::Normal.policy().gpu_heap_spares(Some((budget, budget / 2))), None);
+        assert_eq!(Pressure::Normal.policy().gpu_heap_spares(Some((0, 0))), None);
+        assert_eq!(Pressure::Normal.policy().gpu_heap_spares(near_budget), Some(0));
+        assert_eq!(Pressure::Low.policy().gpu_heap_spares(None), Some(2));
+        assert_eq!(Pressure::Low.policy().gpu_heap_spares(near_budget), Some(0));
+        assert_eq!(Pressure::Critical.policy().gpu_heap_spares(None), Some(0));
+    }
 
     #[test]
     fn command_list_pool_trims_oldest_without_discarding_a_recent_burst() {

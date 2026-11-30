@@ -575,7 +575,7 @@ fn sweep() {
     } else {
         low_memory.map_or(0, |policy| trim_spare_chunks(policy.upload_scratch))
     };
-    crate::pool::room(host().and_then(|h| h.video_memory()), low_memory);
+    crate::pool::room(host().and_then(|h| h.video_memory()), low_memory, shed);
     crate::umem::tick();
     crate::pipeline::trim_library();
     crate::shadow::let_go_idle(low_memory);

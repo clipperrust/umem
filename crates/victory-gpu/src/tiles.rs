@@ -147,6 +147,23 @@ impl Heap {
 /// the card (a texture names its heaps by place).
 static POOL: Mutex<Vec<Option<Heap>>> = Mutex::new(Vec::new());
 
+/// Shed spare heaps under pressure. Tiles still assigned to a texture are
+/// absent from its heap's free runs until the texture retires.
+pub(crate) fn release_empty_heaps() -> u64 {
+    let Ok(mut pool) = POOL.try_lock() else { return 0 };
+    let mut released = 0;
+    for slot in pool.iter_mut() {
+        if slot.as_ref().is_some_and(|heap| heap.free_tiles() == HEAP_TILES) {
+            *slot = None;
+            released += 1;
+        }
+    }
+    let bytes = released * u64::from(HEAP_TILES) * TILE;
+    STATS[3].fetch_sub(bytes, Ordering::Relaxed);
+    STATS[8].fetch_add(released, Ordering::Relaxed);
+    bytes
+}
+
 /// `count` tiles of one heap, in as many runs as it takes, the lowest free
 /// tiles first (single free tiles are used up before a long run is cut):
 /// the heap, its place in the pool and the runs (first tile, tiles). A new

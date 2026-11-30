@@ -163,6 +163,14 @@ and later calls refresh it at most four times a second. This lets active
 upload admission respond to memory pressure even when there has been no
 gap in GPU work for a cache sweep.
 
+Low-memory mode also reclaims completely empty GPU texture heaps. When
+local VRAM reaches 90% of its DXGI budget or the host enters critical
+pressure, the tile pool returns its empty heaps. The placed-texture pool
+trims to one spare heap when preallocation is enabled, so its checks for
+newly created heaps stay active. Otherwise it can release all empty heaps.
+The sweep reports reclaimed capacity by pool and preserves existing texture
+references, mip mappings, and reuse delays.
+
 | Pressure | Title windows and exact view copies | Texture staging | Idle snapshots | Idle upload scratch | Idle submission uploads | Speculative textures per frame | Allocator reset limit |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Normal | 1,024 MiB | 384 MiB | 128 MiB | 128 MiB | 256 MiB | 64 MiB | 128 |
