@@ -161,9 +161,12 @@ npm run build
 
 The setup executable is under
 `launcher/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`.
-The **Windows launcher installer** workflow builds the same file and uploads
-it as an Actions artifact. Extract the artifact ZIP before sharing the setup
-executable. The installer can download WebView2 if the PC needs it.
+The **Windows launcher installer** workflow runs on pushes to `main` and can
+also be started from Actions. Each successful build gets its own GitHub
+prerelease tagged `windows-build-<run-id>-<attempt>` with the unsigned x64
+installer and its SHA-256 checksum. The installer includes the engine,
+launcher, and pinned AMD and NVIDIA runtimes. It can download WebView2 if
+the PC needs it.
 
 ### Running from source
 
@@ -338,7 +341,19 @@ right change, F4 closes.
 | DLSS jitter | as the game gives it, or flipped (if DLSS shimmers or smears) |
 | Performance panel (F3) | the numbers in the corner, on or off |
 
-Frame generation is not in it: neither FSR's nor DLSS's yet.
+The launcher offers experimental **FSR frame generation** with Series X PC
+upscaling in SDR. It uses the analytical frame-generation provider from AMD's
+FSR SDK, and works with either starting upscaler when the required frame data
+is available. It can also be enabled with `VICTORY_FRAMEGEN=fsr`. Fresh depth
+and motion inputs and ordered submission are required. The log reports
+preparation and generated dispatches.
+
+For a DLSS Frame Generation readiness check on Windows, run Series X with
+PC upscaling and add `VICTORY_FRAMEGEN=dlss` under **Extra engine switches**
+in the launcher's Advanced options. The session log records which Streamline features
+the adapter and driver support, including a reason when a required feature
+is unavailable. NVIDIA interpolation still needs a Streamline swap chain
+and title-provided camera reprojection and HUD-free scene color.
 
 ### Hybrid graphics
 

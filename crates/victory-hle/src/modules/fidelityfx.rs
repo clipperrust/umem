@@ -261,6 +261,10 @@ pub fn use_host_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub fn initialize_frame_generation(dir: &Path) {
+    victory_gpu::framegen::initialize(dir);
+}
+
 /// Whether the host's FidelityFX serves the title's.
 pub fn serving() -> bool {
     HOST.get().is_some()
@@ -689,6 +693,23 @@ fn record_dispatch(
     output_size: [u32; 2],
 ) -> u32 {
     let output = dispatch.resources[6].resource.cast::<Object>();
+    let depth = dispatch.resources[1].resource.cast::<Object>();
+    let motion = dispatch.resources[2].resource.cast::<Object>();
+    let note_frame = |dispatch: &DispatchUpscale| {
+        list.frame_generation_inputs(depth, motion, victory_gpu::framegen::Camera {
+            render: dispatch.render_size,
+            output: output_size,
+            jitter: dispatch.jitter,
+            motion_scale: dispatch.motion_scale,
+            frame_ms: f32::from_bits(dispatch.settings[2]),
+            near: f32::from_bits(dispatch.settings[NEAR]),
+            far: f32::from_bits(dispatch.settings[FAR]),
+            fov: f32::from_bits(dispatch.settings[FOV]),
+            metres_per_unit: f32::from_bits(dispatch.settings[8]),
+            flags: ctx.creation.description.flags,
+            reset: dispatch.settings[RESET] & 1 != 0,
+        });
+    };
     // Alive for the call (the list holds them too).
     let mut textures = Vec::new();
     let mut backing_extents = [None; 7];
@@ -751,6 +772,7 @@ fn record_dispatch(
     if victory_core::live::upscaler() == victory_core::live::Upscaler::Dlss
         && by_dlss(list, ctx, dispatch, output_size, &by_index) == Some(OK)
     {
+        note_frame(dispatch);
         victory_gpu::external::output_written(output);
         return OK;
     }
@@ -763,6 +785,7 @@ fn record_dispatch(
     // SAFETY: the PC dispatch on host objects. The context is live and locked.
     let code = unsafe { (host.dispatch)(context, &raw mut dispatch.header) };
     if code == OK {
+        note_frame(dispatch);
         victory_gpu::external::output_written(output);
         ctx.first_dispatch.call_once(|| {
             tracing::info!(render = ?dispatch.render_size, output = ?output_size, ?backing_extents,

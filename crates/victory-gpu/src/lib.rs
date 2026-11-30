@@ -51,6 +51,8 @@ mod draw;
 pub mod dxgi;
 #[cfg(windows)]
 pub mod external;
+#[cfg(windows)]
+pub mod framegen;
 pub mod fence;
 pub mod frame;
 #[cfg(any(windows, feature = "diagnostics", test))]

@@ -20,6 +20,7 @@ pub struct Options {
     pub gpu_read_only: String,
     pub fsr: String,
     pub upscaler: String,
+    pub fsr_frame_generation: bool,
     pub fsr_dir: String,
     pub dlss_dir: String,
     pub adapter: String,
@@ -52,6 +53,7 @@ impl Default for Options {
             gpu_read_only: "off".into(),
             fsr: String::new(),
             upscaler: String::new(),
+            fsr_frame_generation: false,
             fsr_dir: String::new(),
             dlss_dir: String::new(),
             adapter: String::new(),
@@ -152,6 +154,8 @@ impl Options {
                     .is_ok_and(|value| value.is_finite() && value > 0.0),
             "Mouse sensitivity must be greater than zero."
         );
+        ensure!(!self.fsr_frame_generation || !self.fsr.is_empty(),
+            "Select a PC upscaling quality mode to use FSR frame generation.");
         self.overrides()?;
         Ok(())
     }
@@ -266,6 +270,9 @@ impl Options {
             }
         }
         environment.extend(self.overrides()?);
+        if self.fsr_frame_generation {
+            environment.entry("VICTORY_FRAMEGEN".into()).or_insert_with(|| "fsr".into());
+        }
         for (mode, key) in [
             ("verify", "VICTORY_GPU_RO_CHECK"),
             ("optimize", "VICTORY_GPU_RO_SKIP"),
@@ -292,6 +299,7 @@ impl Options {
             }
         }
         if safe_mode {
+            environment.remove("VICTORY_FRAMEGEN");
             for key in [
                 "VICTORY_THIN",
                 "VICTORY_JOIN_PARTS",

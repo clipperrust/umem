@@ -118,6 +118,7 @@ pub fn run(
         let ffx_dir = runtime_dir(
             cfg.fidelityfx_dir.clone(), installed.as_deref(), "amd", "amd_fidelityfx_upscaler_dx12.dll",
         ).context("FSR requires amd_fidelityfx_upscaler_dx12.dll. Use the installer with upscalers or set VICTORY_FIDELITYFX_DIR.")?;
+        victory_hle::modules::fidelityfx::initialize_frame_generation(&ffx_dir);
         // DLSS (VICTORY_DLSS_DIR, a Streamline release's folder), before the
         // host device is made (FidelityFX's loading makes it): the in-game
         // menu (F4) then switches the title's upscaling between DLSS and FSR.
@@ -127,6 +128,8 @@ pub fn run(
             installed.as_deref(), "nvidia", "sl.interposer.dll",
         ) {
             victory_hle::modules::dlss::use_streamline_dir(&sl);
+        } else if std::env::var("VICTORY_FRAMEGEN").as_deref() == Ok("dlss") {
+            tracing::warn!("DLSS Frame Generation readiness check needs the installed NVIDIA runtime or VICTORY_DLSS_DIR");
         }
         // Select the provider before the first lookup builds the import registry.
         victory_hle::modules::fidelityfx::use_host_dir(&ffx_dir)
@@ -139,6 +142,9 @@ pub fn run(
         let cache = cfg.cache_subdir(&format!("images/fsr-{}-{profile}-sdr", preset.name()))?;
         victory_loader::load(&prepared, &cache)?
     } else {
+        if std::env::var("VICTORY_FRAMEGEN").as_deref() == Ok("dlss") {
+            tracing::warn!("DLSS Frame Generation readiness check requires Series X PC upscaling");
+        }
         if std::env::var_os("VICTORY_DLSS_DIR").is_some_and(|v| !v.is_empty()) {
             println!("DLSS: not used: select a PC upscaling quality mode (VICTORY_FSR_4K) to enable it");
         }

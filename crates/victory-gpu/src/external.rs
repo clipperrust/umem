@@ -18,6 +18,16 @@ pub fn host_device() -> Option<ID3D12Device> {
 pub struct Recording<'a>(&'a crate::host::HostList);
 
 impl Recording<'_> {
+    /// Associate a successful temporal upscale with the list that produced it.
+    pub fn frame_generation_inputs(&self, depth: This, motion: This, camera: crate::framegen::Camera) {
+        if !crate::framegen::enabled() || depth.is_null() || motion.is_null() {
+            return;
+        }
+        if let (Some(depth), Some(motion)) = (crate::resource::host_copy(depth), crate::resource::host_copy(motion)) {
+            self.0.frame_generation_inputs(crate::framegen::Inputs { depth, motion, camera });
+        }
+    }
+
     /// Move a title texture to the state the provider will see. The list
     /// holds the backing resource through submission.
     pub fn texture(&self, resource: This, state: u32) -> Option<(ID3D12Resource, u32)> {

@@ -2481,6 +2481,7 @@ enum Step {
 /// the upload buffers its GPU commands read, kept until the list is reset.
 #[derive(Default)]
 struct Deferred {
+    frame_generation: Option<crate::framegen::Inputs>,
     /// Destination, source, bytes.
     copies: Vec<Step>,
     uploads: Vec<ID3D12Resource>,
@@ -2543,6 +2544,12 @@ impl Deferred {
         self.refreshed.clear();
         self.gpu_written.clear();
         self.filled.clear();
+    }
+}
+
+impl HostList {
+    pub(crate) fn frame_generation_inputs(&self, inputs: crate::framegen::Inputs) {
+        self.deferred().frame_generation = Some(inputs);
     }
 }
 
@@ -5882,6 +5889,9 @@ impl Host {
         let behind = late && flying();
         stage.next("submit: gathering what to ask about");
         let this_submission = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
+        let frame_generation = crate::framegen::enabled()
+            .then(|| runs.iter().rev().find_map(|list| list.deferred().frame_generation.clone()))
+            .flatten();
         let compute_probe = compute_plan::enabled().then(|| compute_plan::Probe::new(kind, runs));
         let mut compute_uploads = false;
         // The ranges shaders write are counted for it (with the relay).
@@ -6094,6 +6104,9 @@ impl Host {
             if let Err(e) = signalled {
                 fail(format_args!("a submission sent ahead could not be followed by a signal ({e})"));
             }
+            if let Some(inputs) = frame_generation {
+                crate::framegen::submitted(inputs);
+            }
             #[cfg(feature = "diagnostics")]
             split.part(5);
             let back = crate::picked::with(declared, &picked.written);
@@ -6196,6 +6209,9 @@ impl Host {
         }
         let _ = &firsts;
         FINISHED.store(this_submission, Ordering::Release);
+        if let Some(inputs) = frame_generation {
+            crate::framegen::submitted(inputs);
+        }
         bury(this_submission);
         let gpu = prepared.elapsed();
         SUBMISSION_US[0].fetch_add((prepared - started).as_micros() as u64, Ordering::Relaxed);
@@ -6821,7 +6837,7 @@ impl HostList {
     /// as [`HostList::transition`] does a title resource's host copy, and
     /// records the barrier: for textures that are not a title resource's
     /// host copy (colour twins) and for the copies between the two.
-    fn settle(&self, copy: &std::sync::Arc<crate::resource::HostTexture>, wanted: u32) {
+    pub(crate) fn settle(&self, copy: &std::sync::Arc<crate::resource::HostTexture>, wanted: u32) {
         let wanted = legal_for(copy.flags(), wanted);
         self.changed_something();
         let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
@@ -9353,6 +9369,7 @@ fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
 const BUFFERS: u32 = 2;
 
 struct Presenter {
+    frame_generation: Option<crate::framegen::fsr::Session>,
     swap_chain: IDXGISwapChain3,
     width: u32,
     height: u32,
@@ -9534,6 +9551,7 @@ impl Meter {
             crate::descriptor::sync_line(frames);
             late_line(frames);
             compute_plan::report(frames);
+            crate::framegen::fsr::report();
             crate::queue::behind_line(frames);
             card_clock_line(frames, ms);
             upq::line(frames);
@@ -9870,6 +9888,12 @@ impl Host {
         if (p.width, p.height, p.format) != (width, height, format) {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
+            if let Some(session) = p.frame_generation.as_mut() {
+                crate::framegen::take();
+                if !session.retire() {
+                    return None;
+                }
+            }
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
@@ -9881,6 +9905,9 @@ impl Host {
                         p.composer = None;
                     }
                     (p.width, p.height, p.format) = (width, height, format);
+                    if let Some(session) = p.frame_generation.as_mut() {
+                        session.resized([width, height], format);
+                    }
                     tracing::info!(
                         width,
                         height,
@@ -9920,7 +9947,7 @@ impl Host {
             let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
             #[cfg(not(feature = "diagnostics"))]
             let read_now = false;
-            let slot = if late_free_present() && !read_now {
+            let slot = if late_free_present() && !read_now && p.frame_generation.is_none() {
                 let finished = FINISHED.load(Ordering::Acquire);
                 p.ahead.iter().position(|(_, flown)| *flown <= finished).or_else(|| {
                     let list = self.new_list().ok()?;
@@ -10063,7 +10090,14 @@ impl Host {
                 ));
                 list.ResourceBarrier(&post);
             }
+            let presentable = match p.frame_generation.as_mut() {
+                Some(session) => session.prepare(&self.device, copy, crate::framegen::take()),
+                None => true,
+            };
             copy.close();
+            if !presentable {
+                return None;
+            }
             let flown = match slot {
                 Some(i) => {
                     let flown = self.execute_own(copy);
@@ -10130,14 +10164,16 @@ impl Host {
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
                 ..Default::default()
             };
-            let swap_chain = factory
-                .CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?
-                .cast::<IDXGISwapChain3>()?;
+            let (swap_chain, frame_generation) = match crate::framegen::fsr::swap_chain(&factory, &self.device, &self.queue, hwnd, &desc) {
+                Some((chain, session)) => (chain, Some(session)),
+                None => (factory.CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?.cast::<IDXGISwapChain3>()?, None),
+            };
             let copy = self.new_list()?;
             copy.close();
             tracing::info!(width, height, format = format.0, "presenting to a window");
             self.log_video_memory("right after the swap chain is made");
             Ok(Presenter {
+                frame_generation,
                 swap_chain,
                 width,
                 height,

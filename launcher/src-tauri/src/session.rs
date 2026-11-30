@@ -764,6 +764,22 @@ mod tests {
     }
 
     #[test]
+    fn fsr_frame_generation_requires_upscaling_and_safe_mode_disables_it() {
+        let mut options = Options {
+            console: "series-x".into(),
+            fsr_frame_generation: true,
+            ..Options::default()
+        };
+        assert!(options.validate().is_err());
+        options.fsr = "quality".into();
+        let base = Path::new(".");
+        let enabled = options.environment(Action::Play, false, base).unwrap();
+        assert_eq!(enabled["VICTORY_FRAMEGEN"], "fsr");
+        let safe = options.environment(Action::Play, true, base).unwrap();
+        assert!(!safe.contains_key("VICTORY_FRAMEGEN"));
+    }
+
+    #[test]
     fn advanced_options_persist_and_drive_shader_preparation() {
         let directory = tempfile::tempdir().unwrap();
         let base = directory.path();

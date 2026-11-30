@@ -1,6 +1,8 @@
 name: Windows launcher installer
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -10,6 +12,8 @@ jobs:
   installer:
     runs-on: windows-latest
     timeout-minutes: 60
+    outputs:
+      tag: ${{ steps.package.outputs.tag }}
     defaults:
       run:
         working-directory: launcher
@@ -29,9 +33,117 @@ jobs:
       - run: npm ci
       - run: npm run icons
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Stage official AMD and NVIDIA runtimes
+        shell: bash
+        env:
+          VICTORY_UPSCALER_SDK_DIR: ${{ runner.temp }}/victory-upscalers
+        run: |
+          python - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+          import shutil
+          from urllib.request import urlopen
+          from zipfile import ZipFile
+
+          root = Path(os.environ["VICTORY_UPSCALER_SDK_DIR"])
+          root.mkdir(parents=True, exist_ok=True)
+
+          def download(name, url):
+              path = root / name
+              if not path.exists():
+                  temporary = path.with_suffix(".part")
+                  with urlopen(url, timeout=120) as response, temporary.open("wb") as output:
+                      shutil.copyfileobj(response, output)
+                  temporary.replace(path)
+              return path
+
+          def verify(actual, expected, name):
+              if actual != expected:
+                  raise SystemExit(f"Incorrect SHA-256 for {name}: {actual}")
+
+          amd = download("fidelityfx-2.4.0.zip",
+              "https://codeload.github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/zip/refs/tags/v2.4.0")
+          # GitHub can regenerate source archives. Pin the bytes of the entries we ship.
+          amd_files = {
+              "amd_fidelityfx_upscaler_dx12.dll": ("Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll", "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace"),
+              "amd_fidelityfx_loader_dx12.dll": ("Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll", "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb"),
+              "amd_fidelityfx_framegeneration_dx12.dll": ("Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_dx12.dll", "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6"),
+              "LICENSE.txt": ("Kits/FidelityFX/docs/license.md", "32357259b965d6a8001e9e508ba60eda6034027c5923a7d226ffbaff813c2bfb"),
+              "THIRD-PARTY-NOTICES.txt": ("3rdpartynotice.md", "3b69b1a1011622557a81b55a9a211dd797d01b8160924a5ec51b4c3432d33a4f"),
+          }
+          (root / "amd").mkdir(exist_ok=True)
+          with ZipFile(amd) as archive:
+              for name, (entry, digest) in amd_files.items():
+                  data = archive.read(f"FidelityFX-SDK-2.4.0/{entry}")
+                  verify(hashlib.sha256(data).hexdigest(), digest, name)
+                  (root / "amd" / name).write_bytes(data)
+
+          nvidia = download("streamline-2.14.16.zip",
+              "https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip")
+          with nvidia.open("rb") as package:
+              verify(hashlib.file_digest(package, "sha256").hexdigest(),
+                     "32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b", nvidia.name)
+          nvidia_files = {
+              name: f"bin/x64/{name}" for name in (
+                  "sl.interposer.dll", "sl.common.dll", "sl.dlss.dll", "nvngx_dlss.dll",
+                  "sl.dlss_g.dll", "nvngx_dlssg.dll", "sl.reflex.dll", "sl.pcl.dll")
+          }
+          nvidia_files.update({
+              "LICENSE.txt": "license.txt",
+              "DLSS-LICENSE.txt": "bin/x64/nvngx_dlss.license.txt",
+              "REFLEX-LICENSE.txt": "bin/x64/reflex.license.txt",
+              "THIRD-PARTY-NOTICES.txt": "3rd-party-licenses.md",
+          })
+          (root / "nvidia").mkdir(exist_ok=True)
+          with ZipFile(nvidia) as archive:
+              for name, entry in nvidia_files.items():
+                  (root / "nvidia" / name).write_bytes(archive.read(entry))
+          PY
       - run: npm run build
+        env:
+          VICTORY_UPSCALER_SDK_DIR: ${{ runner.temp }}/victory-upscalers
+      - name: Prepare the installer and checksum
+        id: package
+        shell: pwsh
+        run: |
+          $tag = "windows-build-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $installer = "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/VIctory Launcher_${version}_x64-setup.exe"
+          $name = "VIctory-Windows-x64-setup.exe"
+          $release = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/victory-release"
+          Copy-Item -LiteralPath $installer -Destination (Join-Path $release.FullName $name)
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $release.FullName $name)).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText((Join-Path $release.FullName "$name.sha256"), "$hash  $name" + [char]10)
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - uses: actions/upload-artifact@v4
         with:
-          name: VIctory-Launcher-Windows-x64
-          path: launcher/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+          name: ${{ steps.package.outputs.tag }}
+          path: ${{ runner.temp }}/victory-release/*
           if-no-files-found: error
+
+  release:
+    needs: installer
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.installer.outputs.tag }}
+      - name: Publish this build as a prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.installer.outputs.tag }}
+        run: |
+          sha256sum --check VIctory-Windows-x64-setup.exe.sha256
+          cat > release-notes.md <<EOF
+          Windows x64 test installer with the VIctory engine, launcher, and AMD and NVIDIA runtimes.
+          The installer is unsigned.
+
+          Commit: $GITHUB_SHA
+          Build: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+          EOF
+          gh release create "$RELEASE_TAG" VIctory-Windows-x64-setup.exe VIctory-Windows-x64-setup.exe.sha256 \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "VIctory $RELEASE_TAG" --notes-file release-notes.md

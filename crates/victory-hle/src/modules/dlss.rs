@@ -58,10 +58,15 @@ const VIEWPORT: Base = base(0x171b_6435, 0x9b3c, 0x4fc8, [0x99, 0x94, 0xfb, 0xe5
 const DLSS_OPTIONS: Base = base(0x6ac8_26e4, 0x4c61, 0x4101, [0xa9, 0x2d, 0x63, 0x8d, 0x42, 0x10, 0x57, 0xb8], 3);
 const DLSS_OPTIMAL: Base = base(0xef1d_0957, 0xfd58, 0x4df7, [0xb5, 0x04, 0x8b, 0x69, 0xd8, 0xaa, 0x6b, 0x76], 1);
 const ADAPTER_INFO: Base = base(0x0677_315f, 0xa746, 0x4492, [0x9f, 0x42, 0xcb, 0x61, 0x42, 0xc9, 0xc3, 0xd4], 1);
+const DLSSG_STATE: Base = base(0xcc8a_c8e1, 0xa179, 0x44f5, [0x97, 0xfa, 0xe7, 0x41, 0x12, 0xf9, 0xbc, 0x61], 4);
 
 /// `sl::kSDKVersion` of the headers these structures are from (2.14.16).
 const SDK_VERSION: u64 = (2 << 48) | (14 << 32) | (16 << 16) | 0xfedc;
 const FEATURE_DLSS: u32 = 0;
+const FRAME_GENERATION_FEATURES: [(u32, &str); 3] =
+    [(1000, "DLSS Frame Generation"), (3, "Reflex"), (4, "PC Latency")];
+const FRAME_GENERATION_DLLS: [&str; 4] =
+    ["sl.dlss_g.dll", "nvngx_dlssg.dll", "sl.reflex.dll", "sl.pcl.dll"];
 const OK: i32 = 0;
 
 // PreferenceFlags.
@@ -252,6 +257,25 @@ type SetConstants = unsafe extern "C" fn(*const Constants, *const c_void, *const
 type EvaluateFeature = unsafe extern "C" fn(u32, *const c_void, *const *const Base, u32, *mut c_void) -> i32;
 type DlssSetOptions = unsafe extern "C" fn(*const Viewport, *const DlssOptions) -> i32;
 type DlssGetOptimalSettings = unsafe extern "C" fn(*const DlssOptions, *mut DlssOptimalSettings) -> i32;
+type DlssgGetState = unsafe extern "C" fn(*const Viewport, *mut DlssgState, *const c_void) -> i32;
+
+#[repr(C)]
+struct DlssgState {
+    base: Base,
+    estimated_vram_usage_in_bytes: u64,
+    status: u32,
+    min_width_or_height: u32,
+    frames_actually_presented: u32,
+    max_frames_to_generate: u32,
+    reserved: u8,
+    vsync_available: u8,
+    inputs_completion_fence: *mut c_void,
+    inputs_completion_value: u64,
+    dynamic_mfg_supported: u8,
+}
+
+const _: () = assert!(size_of::<DlssgState>() == 88);
+const _: () = assert!(std::mem::offset_of!(DlssgState, inputs_completion_fence) == 64);
 
 struct Streamline {
     _module: windows_sys::Win32::Foundation::HMODULE,
@@ -338,7 +362,19 @@ fn load(dir: &Path) -> Result<(), String> {
     };
     let plugins: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
     let paths = [plugins.as_ptr()];
-    let features = [FEATURE_DLSS];
+    let probe_requested = std::env::var("VICTORY_FRAMEGEN").as_deref() == Ok("dlss");
+    let missing: Vec<_> = FRAME_GENERATION_DLLS
+        .into_iter()
+        .filter(|file| probe_requested && !dir.join(file).is_file())
+        .collect();
+    let probe = probe_requested && missing.is_empty();
+    if !missing.is_empty() {
+        tracing::warn!(?missing, "DLSS Frame Generation readiness check requires the full NVIDIA runtime");
+    }
+    let mut features = vec![FEATURE_DLSS];
+    if probe {
+        features.extend(FRAME_GENERATION_FEATURES.map(|(id, _)| id));
+    }
     let preferences = Preferences {
         base: PREFERENCES,
         show_console: false,
@@ -376,6 +412,9 @@ fn load(dir: &Path) -> Result<(), String> {
     let adapter = AdapterInfo { base: ADAPTER_INFO, device_luid: luid_bytes.as_ptr(), device_luid_size: 8, vk_physical_device: null_mut() };
     // SAFETY: an adapter description that lives for the call.
     let code = unsafe { supported(FEATURE_DLSS, &adapter) };
+    if probe {
+        probe_frame_generation(&adapter, supported, feature_function);
+    }
     if code != OK {
         return Err(format!("DLSS is not supported on this GPU or driver (result {code}; an NVIDIA RTX card is needed)"));
     }
@@ -394,6 +433,61 @@ fn load(dir: &Path) -> Result<(), String> {
     };
     let _ = SL.set(Streamline { _module: module, new_frame, set_constants, evaluate, set_options, optimal });
     Ok(())
+}
+
+/// Queries plugin and adapter support before presentation is set up.
+fn probe_frame_generation(
+    adapter: &AdapterInfo,
+    supported: IsFeatureSupported,
+    feature_function: GetFeatureFunction,
+) {
+    let mut ready = true;
+    for (id, feature) in FRAME_GENERATION_FEATURES {
+        // SAFETY: Streamline is initialized and the adapter LUID lives for the call.
+        let result = unsafe { supported(id, adapter) };
+        if result != OK {
+            let reason = match result {
+                2 => "NVIDIA driver update required",
+                3 => "Windows update required",
+                4 => "Windows hardware-accelerated GPU scheduling is disabled",
+                6 | 7 | 32 => "feature unsupported on the selected adapter",
+                31 | 34 | 36 => "plugin or dependency unavailable",
+                _ => "see the Streamline log",
+            };
+            tracing::warn!(feature, result, reason, "Streamline adapter capability check failed");
+            ready = false;
+        }
+    }
+    if !ready {
+        return;
+    }
+    let mut get_state = null_mut();
+    // SAFETY: SDK feature ID and NUL-terminated function name, with room for the export.
+    let result = unsafe {
+        feature_function(FRAME_GENERATION_FEATURES[0].0, c"slDLSSGGetState".as_ptr(), &mut get_state)
+    };
+    if result == OK && !get_state.is_null() {
+        // SAFETY: exact SDK signature and version-4 state. Zero is valid for all state fields.
+        let get_state = unsafe { std::mem::transmute::<*mut c_void, DlssgGetState>(get_state) };
+        let mut state: DlssgState = unsafe { std::mem::zeroed() };
+        state.base = DLSSG_STATE;
+        let viewport = Viewport { base: VIEWPORT, value: 0 };
+        // SAFETY: fresh state, single call from the initialization thread, no options.
+        let result = unsafe { get_state(&viewport, &mut state, null()) };
+        if result == OK {
+            tracing::info!(
+                max_generated_per_rendered_frame = state.max_frames_to_generate,
+                minimum_output_dimension = state.min_width_or_height,
+                dynamic_multi_frame_generation = state.dynamic_mfg_supported == TRUE,
+                "DLSS Frame Generation adapter capabilities"
+            );
+        } else {
+            tracing::info!(result, "DLSS Frame Generation capabilities unavailable before swap-chain setup");
+        }
+    }
+    tracing::info!(
+        "DLSS Frame Generation and Reflex are supported on the selected adapter; interpolation requires renderer inputs and a Streamline swap chain"
+    );
 }
 
 /// A texture DLSS reads or writes, and the state it is in on the list.

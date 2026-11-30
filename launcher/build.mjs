@@ -34,8 +34,12 @@ const engineEnv = {
 // Official Windows redistributables staged by the builder, outside the source tree.
 const runtimeDir = process.env["VICTORY_UPSCALER_SDK_DIR"];
 const runtimeFiles = {
-  amd: ["amd_fidelityfx_upscaler_dx12.dll", "LICENSE.txt", "THIRD-PARTY-NOTICES.txt"],
-  nvidia: ["sl.interposer.dll", "sl.common.dll", "sl.dlss.dll", "sl.pcl.dll", "nvngx_dlss.dll", "LICENSE.txt", "DLSS-LICENSE.txt", "THIRD-PARTY-NOTICES.txt"],
+  amd: ["amd_fidelityfx_upscaler_dx12.dll", "amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_framegeneration_dx12.dll", "LICENSE.txt", "THIRD-PARTY-NOTICES.txt"],
+  nvidia: [
+    "sl.interposer.dll", "sl.common.dll", "sl.dlss.dll", "nvngx_dlss.dll",
+    "sl.dlss_g.dll", "nvngx_dlssg.dll", "sl.reflex.dll", "sl.pcl.dll",
+    "LICENSE.txt", "DLSS-LICENSE.txt", "REFLEX-LICENSE.txt", "THIRD-PARTY-NOTICES.txt",
+  ],
 };
 const resources = {};
 if (runtimeDir) {
