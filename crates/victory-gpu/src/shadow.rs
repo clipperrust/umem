@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
+use windows::Win32::Graphics::Direct3D12::{D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT, ID3D12Resource};
 
 use crate::host::{HostList, host};
 use crate::watch::PAGE;
@@ -1368,6 +1368,14 @@ pub(crate) fn trim_snapshots(max_bytes: u64) {
         let bytes: usize = retired.iter().map(Vec::capacity).sum();
         tracing::info!(bytes, target_bytes = max_bytes, "low-memory snapshot pool reclaimed");
     }
+}
+
+pub(crate) fn try_release_idle_snapshots() -> u64 {
+    let retired = {
+        let Ok(mut pool) = POOL.try_lock() else { return 0 };
+        std::mem::take(&mut *pool)
+    };
+    retired.iter().map(|buffer| buffer.capacity() as u64).sum()
 }
 
 /// Returns a snapshot buffer to the pool: at most [`snapshots_kept`] kept,
@@ -2989,7 +2997,7 @@ pub(crate) fn windows() -> [u64; 3] {
 /// bytes (they stay until the title writes the slot again); the windows a
 /// list or a pass over the heap holds and their bytes; the windows asked
 /// for without a length (root views, which keep the 4 MiB grid) and their
-/// bytes; and the window grid in bytes ([`window`]).
+/// bytes; and the named window grid in bytes ([`window_grids`]).
 #[cfg(feature = "diagnostics")]
 pub(crate) fn window_use() -> [u64; 8] {
     let mut out = [0u64; 8];
@@ -3011,7 +3019,7 @@ pub(crate) fn window_use() -> [u64; 8] {
             out[6] += s.len;
         }
     }
-    out[7] = window();
+    out[7] = window_grids().0;
     out
 }
 
@@ -3058,8 +3066,8 @@ fn window_victims(entries: &[(u64, u64, usize)], keep: u64) -> Vec<usize> {
 static WINDOW_BAND: std::sync::Mutex<crate::host::RamBand> =
     std::sync::Mutex::new(crate::host::RamBand::Calm);
 
-/// Lets go of the copies of windows outside buffers that nothing names any
-/// more. They were never freed, and the world's streaming keeps asking for
+/// Lets go of cached copies that nothing names any more.
+/// Loose windows were never freed, and the world's streaming keeps asking for
 /// new ones: 648 windows (2.8 GB) when the cutscene began, 974 (4.3 GB)
 /// eight minutes later (run 24). A window goes when
 /// - only the table of windows holds its copy: no list not yet reset reads
@@ -3070,8 +3078,9 @@ static WINDOW_BAND: std::sync::Mutex<crate::host::RamBand> =
 ///   it through a slot made earlier;
 /// - nothing asked for it for `IDLE_MS` and `IDLE_FRAMES` frames.
 ///
-/// The next read of that memory makes a new copy and copies the window
-/// again. Called before a submission starts, by the thread that submits.
+/// The next read of that memory makes a new copy. Low-memory mode also
+/// sweeps exact view copies and budgets the two caches together.
+/// Called before a submission starts, by the thread that submits.
 pub(crate) fn let_go_idle(policy: Option<victory_umem::reclaim::Policy>) {
     const IDLE_FRAMES: u64 = 4;
     let budget = policy.is_none().then(window_budget).flatten();
@@ -3098,30 +3107,49 @@ pub(crate) fn let_go_idle(policy: Option<victory_umem::reclaim::Policy>) {
         // Held from the look to the removal: `loose` hands a copy out
         // under the same lock, so none is handed out in between.
         let mut map = LOOSE.write().unwrap_or_else(|e| e.into_inner());
-        if map.is_empty() {
-            return;
-        }
         if let Some(policy) = policy {
             use victory_umem::reclaim::{Entry, select};
+            // Neither cache hands out a copy while its keys are selected and
+            // removed. No recording path locks both caches at once.
+            let mut exact = EXACT.lock().unwrap_or_else(|e| e.into_inner());
             let mut seen = std::collections::HashSet::new();
-            let (keys, entries): (Vec<_>, Vec<_>) = map.iter()
+            let entry = |shadow: &Arc<Shadow>, bytes| {
+                let used = shadow.used.load(Ordering::Relaxed);
+                let held = Arc::strong_count(shadow) != 1 || crate::host::references(&shadow.buffer) != 1;
+                Entry { used, bytes, lifetime: crate::residency::cache_lifetime(used, held, policy) }
+            };
+            let (mut keys, mut entries): (Vec<_>, Vec<_>) = map.iter()
                 .filter(|(_, shadow)| seen.insert(Arc::as_ptr(shadow)))
                 .map(|(&key, shadow)| {
-                    let used = shadow.used.load(Ordering::Relaxed);
-                    let held = Arc::strong_count(shadow) != 1 || crate::host::references(&shadow.buffer) != 1;
                     let bytes = if shadow.in_place() || shadow.mapped { 0 } else { shadow.len };
-                    (key, Entry { used, bytes, lifetime: crate::residency::cache_lifetime(used, held, policy) })
+                    (key, entry(shadow, bytes))
                 }).unzip();
+            let exact_start = keys.len();
+            for (&key, (shadow, _)) in &exact.1 {
+                keys.push(key);
+                // Each exact copy has its own committed buffer. Account for
+                // 64 KiB placement alignment even for a small view.
+                let bytes = shadow.len.next_multiple_of(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT.into());
+                entries.push(entry(shadow, bytes));
+            }
             let selection = select(&entries, policy.windows);
             if selection.reclaimed != 0 || selection.remaining > policy.windows {
                 tracing::info!(
                     reclaimed_bytes = selection.reclaimed,
                     remaining_bytes = selection.remaining,
                     target_bytes = policy.windows,
-                    "low-memory loose window cache"
+                    exact_view_bytes = entries[exact_start..].iter().map(|e| e.bytes).sum::<u64>(),
+                    exact_view_reclaimed_bytes = selection.indices.iter().filter(|&&i| i >= exact_start).map(|&i| entries[i].bytes).sum::<u64>(),
+                    "low-memory title copy cache"
                 );
             }
-            selection.indices.into_iter().filter_map(|i| map.remove(&keys[i])).collect()
+            selection.indices.into_iter().filter_map(|i| {
+                if i < exact_start {
+                    map.remove(&keys[i])
+                } else {
+                    exact.1.remove(&keys[i]).map(|(shadow, _)| shadow)
+                }
+            }).collect()
         } else {
             let mut eligible: Vec<(u64, (u64, u64), usize, u64)> = map
                 .iter()
@@ -3150,12 +3178,14 @@ pub(crate) fn let_go_idle(policy: Option<victory_umem::reclaim::Policy>) {
     if !gone.is_empty() {
         let (went, bytes) = (gone.len(), gone.iter().map(|s| s.len).sum::<u64>());
         crate::host::trail(|| {
-            format!("sweep: {went} host copies of windows of title memory let go ({} KiB), held by no list and no slot", bytes >> 10)
+            format!("sweep: {went} host copies of title memory let go ({} KiB), held by no list and no slot", bytes >> 10)
         });
     }
     for shadow in gone {
-        LET_GO[0].fetch_add(1, Ordering::Relaxed);
-        LET_GO[1].fetch_add(shadow.len, Ordering::Relaxed);
+        if shadow.window {
+            LET_GO[0].fetch_add(1, Ordering::Relaxed);
+            LET_GO[1].fetch_add(shadow.len, Ordering::Relaxed);
+        }
         // Nothing runs now and nothing names it: freed at once unless a
         // submission is running after all.
         crate::host::retire(shadow);
@@ -5323,9 +5353,7 @@ pub(crate) fn find(address: u64, len: u64) -> Option<Arc<Shadow>> {
 /// against 120 MB, 7,087 write-watch askings against 2,600, and 5,263
 /// windows (4.5 GB) let go in two minutes against 393 in a whole run.
 pub(crate) fn find_any(address: u64, len: u64) -> Option<Arc<Shadow>> {
-    // With whole windows (the default) there is one window to a cell and
-    // nothing to choose: exactly `find`.
-    if !fine() {
+    if window_grids().1 == WINDOW && !tails() {
         return find(address, len);
     }
     lookup(address, len, true)
@@ -5473,10 +5501,10 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
 /// A window nothing names any more is let go ([`let_go_idle`]).
 /// shortcut: a window is 4 MiB however little of it is read (the memory
 /// line says how much was ever asked for, and how much was ever copied);
-/// [`window`] cuts the windows of asks that give a length on a finer grid.
+/// [`window_grids`] can use finer grids for asks with a known length.
 const WINDOW: u64 = 4 << 20;
 
-/// The grid the windows of asks with a length are cut on, in bytes: 4 MiB
+/// The named descriptor grid in bytes: 4 MiB
 /// unless `VICTORY_WINDOW_KB` names a smaller power of two (64 at least).
 /// A window is the PC's memory, all of it, however little of it is read:
 /// 803 windows held 3.3 GB in run 60's gameplay, and all that was ever
@@ -5484,14 +5512,24 @@ const WINDOW: u64 = 4 << 20;
 /// window ends nearer to what is read. An ask without a length keeps the
 /// 4 MiB grid whatever is set: a root view reads from its address to its
 /// window's end, and mesh streams bound that way reach megabytes.
-/// shortcut: the default stays 4 MiB until a run with the memory line's
-/// window counts has shown what the finer grids give; the same memory
-/// asked for with different ranges then lies in more than one window.
-fn window() -> u64 {
-    static GRID: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *GRID.get_or_init(|| {
-        let kb = std::env::var("VICTORY_WINDOW_KB").ok().and_then(|v| v.trim().parse::<u64>().ok());
-        grid(kb)
+///
+/// Returns the named descriptor grid and the grid for bounded reads that
+/// refresh the copy they bind. An explicit setting controls both.
+fn window_grids() -> (u64, u64) {
+    static GRIDS: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
+    *GRIDS.get_or_init(|| {
+        let kb = std::env::var_os("VICTORY_WINDOW_KB");
+        match kb {
+            Some(kb) => {
+                let width = grid(kb.to_str().and_then(|v| v.trim().parse::<u64>().ok()));
+                (width, width)
+            }
+            None if crate::residency::low_memory_policy().is_some() => {
+                tracing::info!(bounded_kib = 1024, "low-memory bounded title windows enabled");
+                (WINDOW, 1 << 20)
+            }
+            None => (WINDOW, WINDOW),
+        }
     })
 }
 
@@ -5509,6 +5547,18 @@ fn grid(kb: Option<u64>) -> u64 {
 fn window_of(address: u64, end: u64, grid: u64) -> (u64, u64) {
     let start = address & !(grid - 1);
     (start, end.next_multiple_of(grid) - start)
+}
+
+/// An adaptive bounded read can use a single small cell. Cross-cell reads
+/// use the usual grid so nearby large requests do not produce a series of
+/// slightly different overlapping spans.
+fn bounded_window(address: u64, end: u64, named: u64, bounded: u64) -> (u64, u64) {
+    let small = window_of(address, end, bounded);
+    if small.1 == bounded || named == bounded {
+        small
+    } else {
+        window_of(address, end, named)
+    }
 }
 
 /// Whether the window of an ask without a length begins at the ask instead
@@ -5555,12 +5605,6 @@ fn holder(windows: impl Iterator<Item = (u64, u64)>, address: u64, end: u64) -> 
     windows
         .filter(|&(start, bytes)| start <= address && start + bytes >= end)
         .max_by_key(|&(start, bytes)| (bytes, std::cmp::Reverse(start)))
-}
-
-/// Whether windows may be smaller than their 4 MiB cell (a finer grid, or
-/// tails): only then is there more than one window to choose from.
-fn fine() -> bool {
-    tails() || window() < WINDOW
 }
 
 /// For the memory line: the bytes of title memory the windows alive lie
@@ -5689,7 +5733,24 @@ static LOOSE: std::sync::RwLock<BTreeMap<(u64, u64), Arc<Shadow>>> = std::sync::
 
 fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Shadow>> {
     let (cell, _) = window_of(address, end, WINDOW);
-    let named = window_of(address, end, if unsized_ask { WINDOW } else { window() });
+    let (grid, bounded) = window_grids();
+    let named = if unsized_ask {
+        window_of(address, end, WINDOW)
+    } else if any {
+        bounded_window(address, end, grid, bounded)
+    } else {
+        window_of(address, end, grid)
+    };
+    let window_key = |map: &BTreeMap<(u64, u64), Arc<Shadow>>| {
+        let there = || map.range((cell, 0)..=(address, u64::MAX)).map(|(key, _)| *key);
+        if unsized_ask && tails() {
+            longest_tail(there(), address, end).unwrap_or_else(|| tail_of(address, end))
+        } else if any && !unsized_ask && (bounded < WINDOW || tails()) {
+            holder(there(), address, end).unwrap_or(named)
+        } else {
+            named
+        }
+    };
     // Under the lock, with the handing out: see `let_go_idle`.
     let note = |shadow: &Shadow| {
         // (Read first: the lines are shared by all recording threads.)
@@ -5708,26 +5769,15 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
         }
     };
     // The window is there already (nearly always): readers share the lock.
-    if !(unsized_ask && tails()) && !(any && fine() && !unsized_ask) {
+    {
         let map = LOOSE.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(shadow) = map.get(&named) {
+        if let Some(shadow) = map.get(&window_key(&map)) {
             note(shadow);
             return Some(shadow.clone());
         }
     }
     let mut map = LOOSE.write().unwrap_or_else(|e| e.into_inner());
-    let (start, len) = if unsized_ask && tails() {
-        let there = map.range((cell, 0)..=(address, u64::MAX)).map(|(key, _)| *key);
-        longest_tail(there, address, end).unwrap_or_else(|| tail_of(address, end))
-    } else if any && fine() && !unsized_ask {
-        // The windows that begin in the ask's cell at or below the ask (one
-        // that begins in a cell below and reaches this far is passed over:
-        // the ask then makes its own).
-        let there = map.range((cell, 0)..=(address, u64::MAX)).map(|(key, _)| *key);
-        holder(there, address, end).unwrap_or(named)
-    } else {
-        named
-    };
+    let (start, len) = window_key(&map);
     if let Some(shadow) = map.get(&(start, len)) {
         note(shadow);
         return Some(shadow.clone());
@@ -5906,9 +5956,22 @@ pub(crate) fn exact_line(frames: f64) {
 #[cfg(test)]
 mod window_tests {
     use super::{
-        WINDOW, cover, default_card_limits_mb, grid, holder, longest_tail, resolve_card_limits,
+        WINDOW, bounded_window, cover, default_card_limits_mb, grid, holder, longest_tail, resolve_card_limits,
         tail_of, window_of, window_victims,
     };
+
+    #[test]
+    fn bounded_windows_keep_full_coverage_and_respect_explicit_grids() {
+        const MIB: u64 = 1 << 20;
+        let cell = 0xd_1200_0000;
+        let address = cell + MIB + 7;
+        let end = cell + 2 * MIB;
+        assert_eq!(bounded_window(address, end, WINDOW, MIB), (cell + MIB, MIB));
+        assert_eq!(bounded_window(address, end + 1, WINDOW, MIB), (cell, WINDOW));
+        assert_eq!(bounded_window(address, end + 1, MIB, MIB), (cell + MIB, 2 * MIB));
+        assert_eq!(bounded_window(cell + WINDOW - 1, cell + WINDOW + 1, WINDOW, MIB), (cell, 2 * WINDOW));
+        assert_eq!(holder([(cell, WINDOW)].into_iter(), address, end), Some((cell, WINDOW)));
+    }
 
     #[test]
     fn window_budget_evicts_oldest_only_until_it_fits() {

@@ -21,11 +21,23 @@ struct Run {
     startup_private: Option<f64>,
     process_peak: Option<f64>,
     working_peak: Option<f64>,
+    installed_physical: Option<f64>,
     physical_total: Option<f64>,
     physical_low: Option<f64>,
     commit_peak: Option<f64>,
     commit_low: Option<f64>,
     faults_peak: Option<f64>,
+    startup_page_files: Option<[f64; 3]>,
+    shutdown_page_files: Option<[f64; 3]>,
+    first_frame_sample_ms: Option<f64>,
+    final_frame_sample_ms: Option<f64>,
+    page_reads: Vec<f64>,
+    sustained_page_reads: Option<PagingWindow>,
+    pages_in: Vec<f64>,
+    pages_out: Vec<f64>,
+    active_upload_peak: Option<f64>,
+    upload_wait_ms: Option<f64>,
+    buffer_retries: [u64; 2],
     umem_in_place_peak: Option<f64>,
     umem_upload_peak: Option<f64>,
     copy_bytes_peak: Option<f64>,
@@ -33,6 +45,65 @@ struct Run {
     snapshot_reserve_peak: Option<f64>,
     texture_staging_peak: Option<f64>,
     placement: Option<[u64; 4]>,
+}
+
+#[derive(Clone, Copy)]
+struct PagingSample {
+    elapsed_ms: f64,
+    frames: f64,
+    reads_per_sec: f64,
+}
+
+#[derive(Clone, Copy)]
+struct PagingWindow {
+    start: PagingSample,
+    end: PagingSample,
+    minimum_reads_per_sec: f64,
+}
+
+/// Find the highest sustained floor over at least ten seconds of samples.
+/// A gap, counter reset, or missing measurement breaks the sample sequence.
+fn sustained_paging(samples: &[Option<PagingSample>]) -> Option<PagingWindow> {
+    let mut best: Option<PagingWindow> = None;
+    let mut start = 0;
+    for (end, pair) in samples.windows(2).enumerate() {
+        let end = end + 1;
+        let [Some(previous), Some(last)] = pair else {
+            start = end;
+            continue;
+        };
+        let gap = last.elapsed_ms - previous.elapsed_ms;
+        if !(0.0 < gap && gap <= 2_000.0) || last.frames < previous.frames {
+            start = end;
+            continue;
+        }
+        while start < end
+            && samples[start + 1].is_some_and(|next| last.elapsed_ms - next.elapsed_ms >= 10_000.0)
+        {
+            start += 1;
+        }
+        let Some(first) = samples[start] else {
+            continue;
+        };
+        if last.elapsed_ms - first.elapsed_ms < 10_000.0 {
+            continue;
+        }
+        let minimum_reads_per_sec = samples[start..=end]
+            .iter()
+            .flatten()
+            .map(|sample| sample.reads_per_sec)
+            .fold(f64::INFINITY, f64::min);
+        if minimum_reads_per_sec > 0.0
+            && best.is_none_or(|window| minimum_reads_per_sec > window.minimum_reads_per_sec)
+        {
+            best = Some(PagingWindow {
+                start: first,
+                end: *last,
+                minimum_reads_per_sec,
+            });
+        }
+    }
+    best
 }
 
 const INTERVALS: &str = "frame intervals (us):";
@@ -83,6 +154,7 @@ fn record(slot: &mut Option<f64>, sample: Option<f64>, compare: impl Fn(f64, f64
 
 fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
     let mut run = Run::default();
+    let mut paging_samples = Vec::new();
     let (mut interval_windows, mut meter_windows) = (0, 0);
     for line in source.split(b'\n') {
         let line = line?;
@@ -117,6 +189,10 @@ fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
             run.private_mb.push(private);
             if field(sample, "frames") == Some(0.0) {
                 record(&mut run.startup_private, Some(private), f64::max);
+            } else if field(sample, "frames").is_some_and(|frames| frames > 0.0) {
+                let elapsed = field(sample, "elapsed_ms");
+                record(&mut run.first_frame_sample_ms, elapsed, f64::min);
+                record(&mut run.final_frame_sample_ms, elapsed, f64::max);
             }
             record(
                 &mut run.process_peak,
@@ -149,6 +225,66 @@ fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
                 field(sample, "faults_total"),
                 f64::max,
             );
+        }
+        if let Some((_, hardware)) = line.split_once("memory test hardware: ") {
+            record(
+                &mut run.installed_physical,
+                field(hardware, "installed_physical_mib"),
+                f64::max,
+            );
+        }
+        if let Some((_, page_files)) = line.split_once("memory test page files: ")
+            && let (Some(count), Some(allocated), Some(used)) = (
+                field(page_files, "count"),
+                field(page_files, "allocated_mib"),
+                field(page_files, "used_mib"),
+            )
+        {
+            let values = Some([count, allocated, used]);
+            match page_files.split_whitespace().next() {
+                Some("stage=startup") => run.startup_page_files = values,
+                Some("stage=shutdown") => run.shutdown_page_files = values,
+                _ => {}
+            }
+        }
+        if let Some((_, paging)) = line.split_once("memory test paging: ") {
+            if let Some(frames) = field(paging, "frames").filter(|&frames| frames > 0.0) {
+                let reads = field(paging, "page_reads_per_sec");
+                run.page_reads.extend(reads);
+                run.pages_in.extend(field(paging, "pages_in_per_sec"));
+                run.pages_out.extend(field(paging, "pages_out_per_sec"));
+                paging_samples.push(field(paging, "elapsed_ms").zip(reads).map(
+                    |(elapsed_ms, reads_per_sec)| PagingSample {
+                        elapsed_ms,
+                        frames,
+                        reads_per_sec,
+                    },
+                ));
+            } else {
+                paging_samples.push(None);
+            }
+        }
+        if let Some((_, upload)) = line.split_once("low-memory submission upload admission") {
+            record(
+                &mut run.active_upload_peak,
+                field(upload, "peak_mib"),
+                f64::max,
+            );
+            record(
+                &mut run.upload_wait_ms,
+                field(upload, "waited_us").map(|us| us / 1_000.0),
+                |a, b| a + b,
+            );
+        }
+        if let Some((_, retry)) = line.split_once("low-memory system buffer retry") {
+            for part in retry.split_whitespace() {
+                match part {
+                    "recovered=true" => run.buffer_retries[0] += 1,
+                    "recovered=false" => run.buffer_retries[1] += 1,
+                    _ => continue,
+                }
+                break;
+            }
         }
         if let Some((_, sample)) = line.split_once("unified memory actual placement") {
             record(
@@ -208,6 +344,10 @@ fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
         "no frame, memory or placement measurements found"
     );
     run.intervals_ms.sort_unstable_by(f64::total_cmp);
+    run.page_reads.sort_unstable_by(f64::total_cmp);
+    run.sustained_page_reads = sustained_paging(&paging_samples);
+    run.pages_in.sort_unstable_by(f64::total_cmp);
+    run.pages_out.sort_unstable_by(f64::total_cmp);
     Ok(run)
 }
 
@@ -236,7 +376,7 @@ fn percentile(sorted: &[f64], percent: usize) -> Option<f64> {
 }
 
 impl Run {
-    fn metrics(&self) -> [(&'static str, Option<f64>); 22] {
+    fn metrics(&self) -> [(&'static str, Option<f64>); 29] {
         [
             (
                 "Present interval median (ms)",
@@ -256,13 +396,40 @@ impl Run {
             ("Peak sampled private memory (MiB)", peak(&self.private_mb)),
             ("Peak sampled local VRAM (MiB)", peak(&self.dedicated_mb)),
             ("Peak sampled shared VRAM (MiB)", peak(&self.shared_mb)),
-            ("Installed usable physical RAM (MiB)", self.physical_total),
+            ("Installed physical RAM (MiB)", self.installed_physical),
+            ("Windows usable physical RAM (MiB)", self.physical_total),
             ("Lowest system free RAM (MiB)", self.physical_low),
             ("Pre-frame sampled private peak (MiB)", self.startup_private),
             ("Process peak commit (MiB)", self.process_peak),
             ("Process peak working set (MiB)", self.working_peak),
             ("Peak sampled system commit (MiB)", self.commit_peak),
             ("Lowest system commit headroom (MiB)", self.commit_low),
+            (
+                "Post-first-frame sample span (seconds)",
+                self.final_frame_sample_ms
+                    .zip(self.first_frame_sample_ms)
+                    .map(|(last, first)| (last - first) / 1_000.0),
+            ),
+            (
+                "System page reads/sec after first frame (p95)",
+                percentile(&self.page_reads, 95),
+            ),
+            (
+                "System pages input/sec after first frame (p95)",
+                percentile(&self.pages_in, 95),
+            ),
+            (
+                "System pages output/sec after first frame (p95)",
+                percentile(&self.pages_out, 95),
+            ),
+            (
+                "Peak active private upload buffers (MiB)",
+                self.active_upload_peak,
+            ),
+            (
+                "Total sampled upload admission wait (ms)",
+                self.upload_wait_ms,
+            ),
             ("UMEM peak in-place bytes (MiB)", self.umem_in_place_peak),
             ("UMEM peak GPU upload bytes (MiB)", self.umem_upload_peak),
             ("Peak tracked host copies (MiB)", self.copy_bytes_peak),
@@ -295,6 +462,45 @@ impl Run {
                 self.memory_samples,
                 self.faults_peak
                     .map_or_else(|| "unavailable".into(), |n| format!("{n:.0}"))
+            );
+        }
+        if !self.page_reads.is_empty() || !self.pages_in.is_empty() || !self.pages_out.is_empty() {
+            let _ = writeln!(
+                out,
+                "{label}: {} page-read, {} page-input, and {} page-output samples after the first frame. These counters cover the whole system.",
+                self.page_reads.len(),
+                self.pages_in.len(),
+                self.pages_out.len(),
+            );
+        }
+        if let Some(window) = self.sustained_page_reads {
+            let duration = (window.end.elapsed_ms - window.start.elapsed_ms) / 1_000.0;
+            let frames_per_sec = (window.end.frames - window.start.frames) / duration;
+            let _ = writeln!(
+                out,
+                "{label}: strongest sustained system page reads were at least {:.2}/s from {:.1}s to {:.1}s into recording. The game began {:.1} frames/s in that interval.",
+                window.minimum_reads_per_sec,
+                window.start.elapsed_ms / 1_000.0,
+                window.end.elapsed_ms / 1_000.0,
+                frames_per_sec,
+            );
+        }
+        for (stage, values) in [
+            ("startup", self.startup_page_files),
+            ("shutdown", self.shutdown_page_files),
+        ] {
+            if let Some([count, allocated, used]) = values {
+                let _ = writeln!(
+                    out,
+                    "{label}: Windows page files at {stage}: {count:.0} active, {allocated:.0} MiB allocated, {used:.0} MiB in use."
+                );
+            }
+        }
+        let [recovered, failed] = self.buffer_retries;
+        if recovered != 0 || failed != 0 {
+            let _ = writeln!(
+                out,
+                "{label}: D3D12 system buffer retries after reclaiming idle storage: {recovered} recovered, {failed} failed."
             );
         }
         if let Some([placed, asked, bar, asked_bar]) = self.placement {
@@ -397,6 +603,37 @@ mod tests {
     }
 
     #[test]
+    fn reads_hardware_paging_and_active_upload_pressure() {
+        let log = concat!(
+            "INFO memory test hardware: installed_physical_mib=16384\n",
+            "INFO memory test page files: stage=startup count=1 allocated_mib=4096 used_mib=120\n",
+            "INFO memory test page files: stage=shutdown count=2 allocated_mib=8192 used_mib=1100\n",
+            "INFO memory test sample: elapsed_ms=1000 frames=1 private_mib=9000\n",
+            "INFO memory test sample: elapsed_ms=601000 frames=18001 private_mib=10000\n",
+            "INFO memory test paging: elapsed_ms=900 frames=0 page_reads_per_sec=200.00 pages_in_per_sec=400.00\n",
+            "INFO memory test paging: elapsed_ms=1000 frames=1 page_reads_per_sec=0.00 pages_in_per_sec=0.00\n",
+            "INFO memory test paging: elapsed_ms=2000 frames=31 page_reads_per_sec=27.50 pages_in_per_sec=unavailable pages_out_per_sec=2.00\n",
+            "INFO low-memory submission upload admission active_mib=120 peak_mib=288 threshold_mib=128 waited_us=8200\n",
+            "INFO low-memory submission upload admission active_mib=40 peak_mib=300 threshold_mib=128 waited_us=350\n",
+            "INFO low-memory system buffer retry kind=\"upload\" size=67108864 released_bytes=33554432 recovered=true\n",
+            "INFO low-memory system buffer retry kind=\"shared\" size=67108864 released_bytes=33554432 recovered=false\n",
+            "INFO low-memory system buffer retry recovered=unavailable\n",
+        );
+        let run = summarize(log.as_bytes(), 0).unwrap();
+        assert_eq!(run.installed_physical, Some(16384.0));
+        assert_eq!(run.startup_page_files, Some([1.0, 4096.0, 120.0]));
+        assert_eq!(run.shutdown_page_files, Some([2.0, 8192.0, 1100.0]));
+        assert_eq!(run.first_frame_sample_ms, Some(1000.0));
+        assert_eq!(run.final_frame_sample_ms, Some(601000.0));
+        assert_eq!(run.page_reads, [0.0, 27.5]);
+        assert_eq!(run.pages_in, [0.0]);
+        assert_eq!(run.pages_out, [2.0]);
+        assert_eq!(run.active_upload_peak, Some(300.0));
+        assert!((run.upload_wait_ms.unwrap() - 8.55).abs() < 1e-9);
+        assert_eq!(run.buffer_retries, [1, 1]);
+    }
+
+    #[test]
     fn skips_timing_windows_and_leaves_missing_metrics_empty() {
         let log =
             "INFO 1 fps, 1000 ms/frame (0 preparing:)\nINFO 50 fps, 20 ms/frame (0 preparing:)\n";
@@ -405,5 +642,37 @@ mod tests {
         assert_eq!(percentile(&run.intervals_ms, 95), None);
         assert_eq!(peak(&run.private_mb), None);
         assert!(summarize(b"fatal startup error\n".as_slice(), 0).is_err());
+    }
+
+    #[test]
+    fn reports_sustained_page_reads_and_frame_progress_without_bridging_gaps() {
+        let mut log =
+            String::from("INFO memory test sample: elapsed_ms=0 frames=0 private_mib=1000\n");
+        for second in 1..=29 {
+            let rate = match second {
+                1..=8 => "500",
+                9..=10 => continue,
+                11..=17 => "500",
+                18 => "unavailable",
+                24 => "1000",
+                _ => "35",
+            };
+            let frames = 50 + second.min(19);
+            writeln!(
+                log,
+                "INFO memory test paging: elapsed_ms={} frames={frames} page_reads_per_sec={rate}",
+                second * 1_000,
+            )
+            .unwrap();
+        }
+        let run = summarize(log.as_bytes(), 0).unwrap();
+        let interval = run.sustained_page_reads.unwrap();
+        assert_eq!(interval.start.elapsed_ms, 19_000.0);
+        assert_eq!(interval.end.elapsed_ms, 29_000.0);
+        assert_eq!(interval.minimum_reads_per_sec, 35.0);
+        let mut output = String::new();
+        run.counts(&mut output, "Candidate");
+        assert!(output.contains("at least 35.00/s from 19.0s to 29.0s"));
+        assert!(output.contains("began 0.0 frames/s"));
     }
 }

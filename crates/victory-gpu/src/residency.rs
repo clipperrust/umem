@@ -229,37 +229,53 @@ pub(crate) fn prefetch_limit(bytes: u64, pressure: bool, critical: bool, limited
     }
 }
 
-/// Opt-in budgets for caches on a 16–18 GiB test machine.
+/// Opt-in budgets for the 16 GB system-memory target.
 fn low_memory_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_LOW_MEMORY").is_some_and(|v| v == "1"))
 }
 
 type Pressure = victory_umem::reclaim::Pressure;
-static LOW_MEMORY_PRESSURE: std::sync::Mutex<Pressure> = std::sync::Mutex::new(Pressure::Normal);
 
-pub(crate) fn low_memory_policy() -> Option<victory_umem::reclaim::Policy> {
-    low_memory_enabled().then(|| LOW_MEMORY_PRESSURE.lock().unwrap_or_else(|e| e.into_inner()).policy())
+struct LowMemoryPressure {
+    band: Pressure,
+    next_sample_ms: u64,
 }
 
-pub(crate) fn refresh_low_memory_policy() -> Option<victory_umem::reclaim::Policy> {
+static LOW_MEMORY_PRESSURE: std::sync::Mutex<LowMemoryPressure> = std::sync::Mutex::new(LowMemoryPressure {
+    band: Pressure::Normal,
+    next_sample_ms: 0,
+});
+
+/// Sample at first use and at most four times a second, independently of
+/// the sweep. Admission decisions also run while submissions are in flight.
+pub(crate) fn low_memory_policy() -> Option<victory_umem::reclaim::Policy> {
     if !low_memory_enabled() {
         return None;
     }
     let mut pressure = LOW_MEMORY_PRESSURE.lock().unwrap_or_else(|e| e.into_inner());
+    let now = crate::host::coarse_ms();
+    if now < pressure.next_sample_ms {
+        return Some(pressure.band.policy());
+    }
+    let first = pressure.next_sample_ms == 0;
+    pressure.next_sample_ms = now.saturating_add(250);
     if let Some(sample) = memory_status() {
-        let next = pressure.update(sample.ullAvailPhys, sample.ullAvailPageFile);
-        if *pressure != next {
+        let next = pressure.band.update(sample.ullAvailPhys, sample.ullAvailPageFile);
+        if first || pressure.band != next {
+            let policy = next.policy();
             tracing::info!(
                 ?next,
                 free_ram_mib = sample.ullAvailPhys >> 20,
                 free_commit_mib = sample.ullAvailPageFile >> 20,
-                "low-memory cache pressure changed"
+                upload_scratch_mib = policy.upload_scratch >> 20,
+                allocator_reset_limit = policy.allocator_resets,
+                "low-memory cache pressure sampled"
             );
         }
-        *pressure = next;
+        pressure.band = next;
     }
-    Some(pressure.policy())
+    Some(pressure.band.policy())
 }
 
 pub(crate) fn cache_lifetime(used: u64, held: bool, policy: victory_umem::reclaim::Policy) -> victory_umem::reclaim::Lifetime {

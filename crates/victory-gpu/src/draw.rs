@@ -3007,8 +3007,12 @@ impl State {
             }
             // The first upload of a texture no list has used: on a queue of
             // its own, and the slot shows it as soon as that has run.
+            let pick = crate::texture::PickedTexture {
+                mapped: there.filter(|_| partly.is_none()).unwrap_or(u64::MAX),
+                budgeted: !required && asked.is_none(),
+            };
             let ahead = if late && !tabled && texture.is_some_and(crate::pool::fresh) {
-                crate::texture::ahead::take(resource, first, there.filter(|_| partly.is_none()).unwrap_or(u64::MAX))
+                crate::texture::ahead::take(resource, first, pick)
             } else {
                 None
             };
@@ -3033,7 +3037,7 @@ impl State {
             {
                 // (What was found mapped of it a moment ago is not asked
                 // again, unless the host copy may need more.)
-                crate::texture::PICKING.set(Some(there.filter(|_| partly.is_none()).unwrap_or(u64::MAX)));
+                crate::texture::PICKING.set(Some(pick));
                 let _ = crate::residency::take_staging_deferred();
                 readable(list, sampled.kind, view);
                 crate::texture::PICKING.set(None);

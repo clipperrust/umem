@@ -17,6 +17,8 @@
 
 #[cfg(windows)]
 mod ambient;
+#[cfg(any(windows, test))]
+mod card_compare;
 #[cfg(windows)]
 mod lightprobe;
 #[cfg(any(windows, test))]

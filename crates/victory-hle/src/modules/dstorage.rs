@@ -242,7 +242,11 @@ extern "system" fn set_staging_buffer_size(_: Factory, size: u32) -> HRESULT {
     }) << 20;
     tracing::info!(size, floor, "dstorage: staging buffer size");
     if let Some(scheduler) = scheduler() {
-        scheduler.lock().staging = u64::from(size).max(floor);
+        let mut lanes = scheduler.lock();
+        lanes.staging = u64::from(size).max(floor);
+        if lanes.account_decode_scratch {
+            tracing::info!(limit_bytes = lanes.staging, "low-memory DirectStorage decode scratch budget enabled");
+        }
     }
     S_OK
 }
@@ -556,6 +560,8 @@ struct Lanes {
     /// Bytes of staging held by running requests, and the limit.
     staged: u64,
     staging: u64,
+    account_decode_scratch: bool,
+    staging_peak: u64,
     /// A start waited for staging space since the last finish.
     starved: bool,
     /// Weighted round robin: each class's virtual time (bytes × cost), and
@@ -621,6 +627,8 @@ fn scheduler() -> Option<&'static Scheduler> {
                     next_seq: 0,
                     staged: 0,
                     staging: STAGING,
+                    account_decode_scratch: std::env::var_os("VICTORY_LOW_MEMORY").is_some_and(|v| v == "1"),
+                    staging_peak: 0,
                     starved: false,
                     clock: [0; 3],
                     now: 0,
@@ -830,6 +838,7 @@ impl Lanes {
                 busy_workers = format_args!("{:.2}", busy.as_secs_f64() / elapsed.as_secs_f64()),
                 reading_workers = format_args!("{:.2}", reading / elapsed.as_secs_f64()),
                 staging_waits = std::mem::take(&mut self.refused),
+                staging_peak_bytes = std::mem::replace(&mut self.staging_peak, self.staged),
                 bcpack_mb = self.bcpack.0 / 1_000_000,
                 bcpack_workers = format_args!("{:.2}", self.bcpack.1.as_secs_f64() / elapsed.as_secs_f64()),
                 store_hits = STORE_HITS.swap(0, Ordering::Relaxed),
@@ -856,7 +865,7 @@ impl Lanes {
             .min()?;
         let lane = self.lanes.get_mut(&id)?;
         let &(seq, Read { request, note }) = lane.reads.front()?;
-        let staging = staging_bytes(&request);
+        let staging = staging_bytes(&request, self.account_decode_scratch, TEXTURE_STORE.get().is_some());
         if self.staged > 0 && self.staged + staging > self.staging {
             self.starved = true;
             self.refused += 1;
@@ -865,6 +874,7 @@ impl Lanes {
         lane.reads.pop_front();
         lane.running.insert(seq);
         self.staged += staging;
+        self.staging_peak = self.staging_peak.max(self.staged);
         let size = u64::from(request.destination_size.max(request.source_size)).max(1);
         self.now = self.clock[class];
         self.clock[class] += size * COST[class];
@@ -973,16 +983,37 @@ impl Lane {
     }
 }
 
-/// Staging bytes a request holds while it runs: what it buffers between
-/// the file and the destination. Raw reads go straight to their
-/// destination, memory sources need none (as on the console).
-fn staging_bytes(request: &Request) -> u64 {
-    let buffered = request.options & (ZLIB | BCPACK | PAGE_DESTINATION) != 0;
-    if buffered && request.options & MEMORY_SOURCE == 0 {
-        u64::from(request.source_size)
-    } else {
-        0
+/// Peak temporary storage the request can use. The scatter fallback can
+/// allocate a destination-sized buffer if the title pages cannot be mapped
+/// as a single view. In Low-memory mode reserve for that case upfront.
+fn staging_bytes(request: &Request, account_decode_scratch: bool, bcpack_cache_enabled: bool) -> u64 {
+    let options = request.options;
+    let (compressed, pages, file) = (
+        options & (ZLIB | BCPACK) != 0,
+        options & PAGE_DESTINATION != 0,
+        options & MEMORY_SOURCE == 0,
+    );
+    let source = u64::from(request.source_size);
+    if !account_decode_scratch {
+        return if file && (compressed || pages) { source } else { 0 };
     }
+    if !compressed {
+        return if pages { source } else { 0 };
+    }
+    let input = if file { source } else { 0 };
+    let output = u64::from(request.destination_size);
+    let scatter = if pages { output } else { 0 };
+    let bcpack = options & BCPACK != 0;
+    let decode = if bcpack && options & ZLIB != 0 {
+        let intermediate = u64::from(request.intermediate_size);
+        (input + intermediate).max(intermediate + scatter)
+    } else {
+        input + scatter
+    };
+    // A cache hit owns the decoded bytes while copying to the destination.
+    // A miss drops that allocation before reading the compressed source.
+    let cache = if file && bcpack && bcpack_cache_enabled { output + scatter } else { 0 };
+    decode.max(cache)
 }
 
 /// Ends a queue: what was not started is dropped, and this waits for the
@@ -2287,6 +2318,8 @@ mod tests {
             next_seq: 0,
             staged: 0,
             staging,
+            account_decode_scratch: false,
+            staging_peak: 0,
             starved: false,
             clock: [0; 3],
             now: 0,
@@ -2350,6 +2383,33 @@ mod tests {
         assert!(l.start().is_none());
         l.finish(&second, Ok(()));
         assert!(l.start().is_some());
+    }
+
+    #[test]
+    fn low_memory_charges_decode_scratch_and_serializes_large_scatter_reads() {
+        let mut request = request(ZLIB | BCPACK | PAGE_DESTINATION, std::ptr::null_mut(), 0, std::ptr::null(), 0, 0);
+        (request.source_size, request.intermediate_size, request.destination_size) = (20, 40, 100);
+        assert_eq!(staging_bytes(&request, false, true), 20);
+        assert_eq!(staging_bytes(&request, true, false), 140);
+        assert_eq!(staging_bytes(&request, true, true), 200);
+        request.options |= MEMORY_SOURCE;
+        assert_eq!(staging_bytes(&request, true, true), 140);
+        request.options = PAGE_DESTINATION | MEMORY_SOURCE;
+        assert_eq!(staging_bytes(&request, true, false), 20);
+        request.options = 0;
+        assert_eq!(staging_bytes(&request, true, false), 0);
+
+        let mut lanes = lanes(100);
+        lanes.account_decode_scratch = true;
+        lanes.lanes.insert(0, Lane::new(0, 64));
+        read(&mut lanes, 0, ZLIB | PAGE_DESTINATION, 60);
+        read(&mut lanes, 0, ZLIB | PAGE_DESTINATION, 60);
+        lanes.submit(0, false);
+        let first = lanes.start().unwrap();
+        assert_eq!(first.staging, 120);
+        assert!(lanes.start().is_none());
+        lanes.finish(&first, Ok(()));
+        assert_eq!(lanes.start().unwrap().staging, 120);
     }
 
     #[test]

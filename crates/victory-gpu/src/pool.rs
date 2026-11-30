@@ -76,6 +76,13 @@ pub(crate) fn room(memory: Option<[u64; 4]>, low_memory: Option<victory_umem::re
     }
 }
 
+/// Drop only staging blocks whose ranges have already finished resting.
+/// Staging growth itself can call the buffer allocator with this pool locked.
+pub(crate) fn try_release_empty_staging() -> u64 {
+    let Ok(mut pool) = STAGING.try_lock() else { return 0 };
+    pool.release_empty(0) as u64 * BLOCK
+}
+
 fn spares(memory: Option<[u64; 4]>, keep: bool) -> usize {
     match memory {
         Some([budget, used, ..]) if keep && u128::from(used) * 100 < u128::from(budget) * 85 => SPARE_KEPT,
@@ -343,16 +350,21 @@ impl<B: Clone> Pool<B> {
         let most = limit.min(self.most);
         let previous = std::mem::replace(&mut self.spare, most);
         if sweep || any || most < previous {
-            let mut spare = 0;
-            for block in &mut self.blocks {
-                if block.as_ref().is_some_and(|b| b.free.whole(BLOCK)) {
-                    spare += 1;
-                    if spare > most {
-                        *block = None;
-                    }
+            self.release_empty(most);
+        }
+    }
+
+    fn release_empty(&mut self, limit: usize) -> usize {
+        let mut spare = 0;
+        for block in &mut self.blocks {
+            if block.as_ref().is_some_and(|b| b.free.whole(BLOCK)) {
+                spare += 1;
+                if spare > limit {
+                    *block = None;
                 }
             }
         }
+        spare.saturating_sub(limit)
     }
 
     fn blocks(&self) -> usize {

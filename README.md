@@ -96,10 +96,11 @@ A PC with 32 GB of RAM, Series S profile, the `pareto-residency` settings
 
 - Windows 10/11 x64, a CPU with AVX2, a Direct3D 12 GPU with shader model 6.6
   and mesh shaders.
-- **64 GB of RAM recommended.** 32 GB works with the residency budgets
-  (`Play-VIctory.cmd` turns them on). 16 GB does not fit: the title's own
-  memory is about 13.5 GB in the Series X profile and about 8 GB in the
-  Series S one, and the layer's copies come on top.
+- **64 GB of RAM recommended.** Earlier runs fit 32 GB with the residency
+  budgets (`Play-VIctory.cmd` turns them on). The title's own memory is
+  about 13.5 GB in the Series X profile and about 8 GB in Series S, before
+  adding the layer's allocations. Experimental **Low-memory mode** targets
+  Series S on 16 GB of installed RAM. Native Windows validation is pending.
 - At least the 10 GB or so of VRAM the runs above used.
 
 ### What is known to be wrong
@@ -138,7 +139,7 @@ renderer patches, texture cache, RTX residency preset, thread placement,
 unified memory, PC-style controls, performance overlay and diagnostics.
 Use **Extra engine switches** for other documented `VICTORY_*` settings.
 
-**Record memory test** keeps the selected play settings and records memory from engine startup through play. It adds per-second process RAM and system commit readings, frame intervals, and periodic memory maps to the session log. Enable **Allocator tracing** for a separate run that includes allocation lifetimes. Use `cargo xtask compare-runs <session-folder>` to summarize the results.
+**Record memory test** keeps the selected play settings and records installed RAM, per-second process and system memory, Windows paging rates when available, frame intervals, and periodic memory maps. It also records active page-file capacity and usage at startup and normal shutdown. The paging counters cover the whole PC. Enable **Allocator tracing** for a separate run that includes allocation lifetimes. Use `cargo xtask compare-runs <session-folder>` to summarize the results.
 
 For a CrossOver install check, run `node build.mjs --cross --crossover` from `launcher/` with the Windows cross-build tools. The resulting `VIctory-CrossOver-Windows-x64-setup.exe` skips the Microsoft WebView2 installer step. The launcher still needs WebView2 installed in the same bottle. To test the engine independently, use the bottle's Run Command to run the installed `victory.exe` with `--version`. [CrossOver guide](https://support.codeweavers.com/en_US/crossover-mac-user-guide)
 When texture caching is enabled, **Prepare shaders** also builds the BCPack
@@ -409,8 +410,9 @@ is off by default and covers the console compute method at slot `0x218`.
 | Switch | What it does |
 |---|---|
 | `VICTORY_RESIDENCY=1` | Budgets under memory pressure: less texture prefetch, idle blocks let go; with 32 GB or less (or `VICTORY_RESIDENCY_LIMITED=1`) a smaller PC's budgets (codec_d) |
-| `VICTORY_ALLOCATOR_TRIM=<resets>` | A host list's allocator is made afresh every that many resets (300 is about ten seconds), so it holds what its recent recordings needed, not the largest one ever. The lists' allocators held 9 GB of 40-46 GB in codec_d's runs. **Not measured yet**: off by default |
+| `VICTORY_ALLOCATOR_TRIM=<resets>` | Replaces a host list's allocator after the given number of resets. Low-memory mode supplies a pressure-based limit and uses a shorter positive override when set. An explicit zero disables recycling. |
 | `VICTORY_WINDOWS_BAR_MB=<n>` | Windows of title memory in the card's memory, written by the CPU through a resizable BAR (a captured frame: 36 ms to 32 ms of card time) |
+| `VICTORY_CARD_COMPARE_RUNS=1` | Experimental. Shares the post-submission hash result for write ranges in the same 64 KiB piece and groups consecutive pieces in one dispatch. The session log reports compare passes and pieces per frame. |
 | `VICTORY_LEVELS_ON_DEMAND=1` | Host textures take the card's memory level by level |
 | `VICTORY_TEXTURE_STORE=<folder>` | Larger texture levels kept between runs (about 8 ms a frame for now: off) |
 | `VICTORY_MEMORY_MAP=1` | Lists what holds the memory |

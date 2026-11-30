@@ -212,10 +212,13 @@ impl Detached {
     }
 }
 
-/// A host list that has run and waits to be used again, and the bytes of
-/// upload memory it keeps.
+/// A host list that has run and waits to be used again.
 #[cfg(windows)]
-struct Idle(crate::host::HostList, u64);
+struct Idle {
+    host: crate::host::HostList,
+    scratch_bytes: u64,
+    returned_ms: u64,
+}
 
 // SAFETY: D3D12 objects are free-threaded, and an idle list is touched by
 // nobody until it is taken out again.
@@ -256,15 +259,41 @@ fn fresh_list() -> Option<crate::host::HostList> {
     let idle = {
         let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
         let taken = idle.0.pop();
-        if let Some(Idle(_, bytes)) = &taken {
-            idle.1 -= bytes;
+        if let Some(list) = &taken {
+            idle.1 -= list.scratch_bytes;
         }
         taken
     };
     match idle {
-        Some(Idle(list, _)) => Some(list),
+        Some(list) => Some(list.host),
         None => crate::host::host().and_then(|h| h.new_list().ok()),
     }
+}
+
+/// The pool owns these reset lists exclusively. Remove them under the lock
+/// and release their driver objects outside it.
+#[cfg(windows)]
+pub(crate) fn trim_idle(policy: victory_umem::reclaim::Policy) {
+    let (released, scratch_bytes, remaining) = {
+        let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+        let count = policy.idle_list_trim_count(&idle.0, crate::host::now_ms(), |list| list.returned_ms);
+        if count == 0 {
+            return;
+        }
+        let released: Vec<_> = idle.0.drain(..count).collect();
+        let scratch_bytes = released.iter().map(|list| list.scratch_bytes).sum::<u64>();
+        idle.1 -= scratch_bytes;
+        (released, scratch_bytes, idle.0.len())
+    };
+    let lists_released = released.len();
+    drop(released);
+    tracing::info!(
+        lists_released,
+        lists_remaining = remaining,
+        idle_list_target = policy.idle_lists,
+        scratch_released_bytes = scratch_bytes,
+        "low-memory idle host lists released"
+    );
 }
 
 /// The host sides of lists whose submission has run (submissions are
@@ -289,7 +318,11 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
         let bytes = host.scratch_kept();
         let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
         if idle.0.len() < IDLE_MOST.0 && idle.1 + bytes <= IDLE_MOST.1 {
-            idle.0.push(Idle(host, bytes));
+            idle.0.push(Idle {
+                host,
+                scratch_bytes: bytes,
+                returned_ms: crate::host::now_ms(),
+            });
             idle.1 += bytes;
         }
     }

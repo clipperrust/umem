@@ -158,20 +158,92 @@ log records live and peak bytes placed in title memory and in GPU upload heaps.
 Enable **Low-memory mode** in the launcher or set `VICTORY_LOW_MEMORY=1`.
 The policy selects a pressure band based on the tighter of free physical
 RAM and commit headroom. Hysteresis keeps the caches from switching budgets
-on every sample.
+on every sample. The first use of the policy samples Windows immediately,
+and later calls refresh it at most four times a second. This lets active
+upload admission respond to memory pressure even when there has been no
+gap in GPU work for a cache sweep.
 
-| Pressure | Title windows | Texture staging | Idle snapshots | Speculative texture work per frame |
-| --- | ---: | ---: | ---: | ---: |
-| Normal | 1,024 MiB | 384 MiB | 128 MiB | 64 MiB |
-| Low | 512 MiB | 192 MiB | 32 MiB | 32 MiB |
-| Critical | 256 MiB | 64 MiB | 0 MiB | 16 MiB |
+| Pressure | Title windows and exact view copies | Texture staging | Idle snapshots | Idle upload scratch | Idle submission uploads | Speculative textures per frame | Allocator reset limit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Normal | 1,024 MiB | 384 MiB | 128 MiB | 128 MiB | 256 MiB | 64 MiB | 128 |
+| Low | 512 MiB | 192 MiB | 32 MiB | 64 MiB | 128 MiB | 32 MiB | 48 |
+| Critical | 256 MiB | 64 MiB | 0 MiB | 0 MiB | 64 MiB | 16 MiB | 16 |
 
-Window and staging budgets are targets. Buffers that were recently used or
+Title copy and staging budgets are targets. Buffers that were recently used or
 are still held by a list or descriptor can keep a cache over budget. The
 sweep reclaims eligible entries oldest first and logs the bytes it selected
-and retained. Empty staging blocks still observe the pool's reuse delay
+and retained. The title copy budget includes loose windows and the separate
+committed buffers used for exact views. The log reports the estimated exact
+view allocation size and how much was selected for release. Empty staging
+blocks still observe the pool's reuse delay
 before release. Demand texture uploads keep their existing path. The game
 continues to control the lifetime of its live allocations.
+
+Bounded vertex, index, and indirect reads outside a title buffer can use a
+1 MiB window when the range fits one cell. They reuse an existing covering
+window when one is available. Reads that cross a small cell and descriptor
+lookups use the existing grids. A later larger read can overlap a small
+window, so the live RAM savings depend on the route. An explicit
+`VICTORY_WINDOW_KB` controls the grids for sized reads.
+
+If D3D12 reports `E_OUTOFMEMORY` while allocating a system-memory
+upload, shared, or read-back buffer, Low-memory mode tries to release
+idle upload chunks, returned submission uploads, idle snapshots, and
+fully empty staging blocks. Busy pools are skipped. The engine retries
+once if any pool releases memory and logs the outcome. Live resources
+retain their existing references and fence ordering.
+`cargo xtask compare-runs` summarizes logged recovery attempts by outcome.
+
+Idle upload chunks count against the current cap as soon as they return to
+the pool. Main command lists and state preludes recycle their allocators
+at their respective resets after GPU completion. The diagnostic memory
+line counts these replacements separately. An explicit positive
+`VICTORY_ALLOCATOR_TRIM` is also a limit.
+Set it to zero to disable allocator recycling while testing the other budgets.
+The completed host list pool also sheds older entries toward 256, 192, or
+128 lists as pressure rises. New returns have a reuse window of 5, 2.5, or
+2 seconds, respectively. Lists that have been idle for 30 seconds expire
+even below the target. The session log records released lists and their
+tracked scratch capacity. Driver allocator memory is reflected in process
+measurements.
+
+Private submission upload buffers use 8 MiB allocation buckets in Low-memory
+mode. The idle cap applies once the submission returns its buffer. It does
+not cap the bytes needed by active submissions.
+
+The submission thread checks active private upload bytes before preparing
+another asynchronous submission. It waits for completed work at 512, 256,
+or 128 MiB, according to pressure. One submission can cross the threshold
+and still finish. The session log records the active and peak bytes and how
+much time this wait added.
+
+Speculative texture staging also tracks live reservations across frames.
+The staging budget in the table limits newly staged speculative textures
+until their list or upload worker releases the buffer. One texture larger
+than the budget may proceed when the speculative pool is empty. Draws that
+need a texture now and required bakes retain their existing upload path.
+An explicit `VICTORY_TEXTURE_STAGE_MB` retains control of the bindless pass.
+
+DirectStorage uses its configured staging budget to admit temporary
+decode storage as well. The Low-memory estimate covers file inputs,
+intermediate decode buffers, cached BCPack bytes, and the fallback buffer
+for scattered output pages. The fallback is budgeted before the destination
+mapping is known, so consecutive-page reads may use less than reserved.
+One oversized request can run when no other request holds staging.
+
+CPU scratch for reading and detiling title textures uses one idle pool in
+Low-memory mode, with 32, 16, or 8 MiB retained according to pressure. This
+limit covers the idle pool across workers. Each caller owns its checked-out
+buffer while reading, and a large buffer that does not fit is released when
+the read finishes.
+
+Read-back buffers can also give back their peak allocation. Normal, low,
+and critical pressure begin considering a shrink above 192, 96, and 32 MiB,
+respectively. After the idle interval for that band, the next small read-back
+can replace an oversized buffer if it needs at most half the current space.
+With no reads due, the synchronous sweep or the next empty relay batch can
+release the allocation. The GPU copy fence and CPU merge complete before the
+allocation is reused or released.
 
 ## Offline placement replay
 

@@ -41,6 +41,8 @@ pub(crate) struct Staging {
     base: u64,
     /// Back in the pool with the last list that names it.
     _piece: Option<crate::pool::StagingPiece>,
+    /// The speculative budget follows the buffer through list and worker use.
+    _reservation: Option<victory_umem::budget::Reservation>,
     data: *mut u8,
     footprints: Vec<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>,
     rows: Vec<u32>,
@@ -430,9 +432,38 @@ thread_local! {
     static READ: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Calls `f` with `size` bytes of this thread's read buffer (their
-/// contents are whatever the last texture left).
+static READ_POOL: Mutex<victory_umem::reclaim::TextureReadPool> =
+    Mutex::new(victory_umem::reclaim::TextureReadPool::new());
+static READ_POOL_RELEASED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn trim_read_pool(limit: usize) {
+    let freed = READ_POOL.lock().unwrap_or_else(|e| e.into_inner()).trim(limit);
+    let released = freed.iter().map(|b| b.capacity() as u64).sum::<u64>()
+        + READ_POOL_RELEASED.swap(0, std::sync::atomic::Ordering::Relaxed);
+    drop(freed);
+    if released != 0 {
+        tracing::info!(released_bytes = released, idle_budget_bytes = limit, "low-memory CPU texture scratch released");
+    }
+}
+
+/// Calls `f` with `size` bytes of scratch. Callers fill the bytes before
+/// using them. Low-memory mode shares idle buffers across workers.
 fn with_read<R>(size: usize, f: impl FnOnce(&mut [u8]) -> R) -> R {
+    if let Some(policy) = crate::residency::low_memory_policy() {
+        let mut read = READ_POOL.lock().unwrap_or_else(|e| e.into_inner()).take(size);
+        if read.capacity() < size {
+            read = Vec::new();
+            read.reserve_exact(size);
+        }
+        read.resize(size, 0);
+        let result = f(&mut read);
+        let limit = crate::residency::low_memory_policy().unwrap_or(policy).texture_read_scratch;
+        let unused = READ_POOL.lock().unwrap_or_else(|e| e.into_inner()).put(read, limit);
+        if let Some(unused) = unused {
+            READ_POOL_RELEASED.fetch_add(unused.capacity() as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+        return result;
+    }
     READ.with(|read| {
         let mut read = read.borrow_mut();
         if read.len() < size {
@@ -469,6 +500,22 @@ fn with_title<R>(memory: *const u8, size: usize, f: impl FnOnce(&[u8]) -> R) -> 
 /// Staging buffers alive (also those only a list still holds) and their
 /// bytes.
 static STAGED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+static SPECULATIVE_STAGING: std::sync::LazyLock<Arc<victory_umem::budget::Budget>> =
+    std::sync::LazyLock::new(|| victory_umem::budget::Budget::new("speculative texture staging", 0));
+
+pub(crate) fn report_staging_budget(policy: victory_umem::reclaim::Policy) {
+    let held = SPECULATIVE_STAGING.used();
+    let peak = SPECULATIVE_STAGING.peak();
+    if peak != 0 || SPECULATIVE_STAGING.refused() != 0 {
+        tracing::info!(
+            active_mib = held >> 20,
+            peak_mib = peak >> 20,
+            budget_mib = policy.staging >> 20,
+            total_deferred = SPECULATIVE_STAGING.refused(),
+            "low-memory speculative texture staging"
+        );
+    }
+}
 
 /// The bytes of staging buffers alive ([`crate::residency`]).
 pub(crate) fn live_staging_bytes() -> u64 {
@@ -684,12 +731,18 @@ pub(crate) fn upload(list: &HostList, resource: This, _texture: &ID3D12Resource)
     upload_from(list, resource, 0);
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PickedTexture {
+    pub(crate) mapped: u64,
+    pub(crate) budgeted: bool,
+}
+
 thread_local! {
     /// The thread records uploads for a draw that bakes from them.
     pub(crate) static BAKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The thread records the upload of a texture picked by index, of which
     /// that many bytes were found mapped just now (`u64::MAX`: not asked).
-    pub(crate) static PICKING: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    pub(crate) static PICKING: std::cell::Cell<Option<PickedTexture>> = const { std::cell::Cell::new(None) };
 }
 
 /// Whether a staging buffer made for one upload of a texture picked by index
@@ -772,10 +825,12 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
     }
     // Once a list for each first level; not again for one that the list's
     // upload of larger ones held too.
-    if !list.first_use(1 << 63 | (resource as usize) << 4 | first as usize & 15) {
+    let mip_key = 1 << 63 | (resource as usize) << 4 | first as usize & 15;
+    if !list.first_use(mip_key) {
         return;
     }
-    if !list.first_use(resource as usize) && staged_from(resource) <= first {
+    let first_texture = list.first_use(resource as usize);
+    if !first_texture && staged_from(resource) <= first {
         return;
     }
     let Some(copy) = crate::resource::host_copy(resource) else {
@@ -783,6 +838,10 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
     };
     ahead::listed(&copy);
     let Some(staging) = staging(resource, &copy, first) else {
+        list.forget_use(mip_key);
+        if first_texture {
+            list.forget_use(resource as usize);
+        }
         return;
     };
     use std::sync::atomic::Ordering::Relaxed;
@@ -823,7 +882,7 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
         }
     }
     if no_wait() && fill_unlocked() {
-        let there = match picking {
+        let there = match picking.map(|pick| pick.mapped) {
             Some(there) if there != u64::MAX => there,
             _ => mapped_bytes(staging.memory, staging.read),
         };
@@ -1923,6 +1982,21 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
             Some(&mut total),
         );
     }
+    // New staging buffers are made under the table lock. An existing
+    // staging buffer was returned above without making another reservation.
+    let reservation = if PICKING.get().is_some_and(|pick| pick.budgeted)
+        && !BAKING.get()
+        && let Some(policy) = crate::residency::low_memory_policy()
+    {
+        SPECULATIVE_STAGING.set_limit(policy.speculative_staging_limit(total));
+        let Some(reservation) = SPECULATIVE_STAGING.try_reserve(total) else {
+            crate::residency::note_staging_deferred();
+            return None;
+        };
+        Some(reservation)
+    } else {
+        None
+    };
     let (piece, buffer, base, data) = match crate::pool::staging(host, total) {
         Some((piece, buffer, base, data)) => (Some(piece), buffer, base, data),
         None => {
@@ -1952,6 +2026,7 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
         buffer,
         base,
         _piece: piece,
+        _reservation: reservation,
         data,
         footprints,
         rows,

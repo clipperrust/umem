@@ -19,6 +19,9 @@
 //! sends only what changed makes many of, go as pairs of offset and value,
 //! stored by one dispatch per copy; the others as a copy each.
 
+use std::sync::atomic::AtomicU64;
+use victory_umem::budget::{Budget, Reservation};
+
 use super::*;
 use crate::shadow::Shadow;
 
@@ -106,7 +109,7 @@ fn pass(host: &Host) -> Option<&'static Pass> {
 }
 
 /// Memory a submission's sends come from, mapped.
-pub(super) struct Memory {
+struct Memory {
     buffer: ID3D12Resource,
     data: usize,
     size: u64,
@@ -114,6 +117,25 @@ pub(super) struct Memory {
 
 // SAFETY: a D3D12 object (free-threaded) and its mapping, with one owner.
 unsafe impl Send for Memory {}
+
+static IN_FLIGHT: std::sync::LazyLock<std::sync::Arc<Budget>> =
+    std::sync::LazyLock::new(|| Budget::new("private submission uploads", u64::MAX));
+static WAITED_US: AtomicU64 = AtomicU64::new(0);
+
+/// The private upload remains charged even when the landing worker has
+/// removed the submission from the queue. Returning the buffer ends the charge.
+pub(super) struct InFlight {
+    memory: Memory,
+    reservation: Option<Reservation>,
+}
+
+pub(super) fn active_bytes() -> u64 {
+    IN_FLIGHT.used()
+}
+
+pub(super) fn note_admission_wait(elapsed: std::time::Duration) {
+    WAITED_US.fetch_add(elapsed.as_micros() as u64, Ordering::Relaxed);
+}
 
 /// What submissions that have run gave back.
 static SPARE: Mutex<Vec<Memory>> = Mutex::new(Vec::new());
@@ -143,9 +165,13 @@ fn memory(host: &Host, size: u64) -> Option<Memory> {
             return Some(spare.swap_remove(i));
         }
     }
-    // By doubles, so that the next of about this size finds it: what
-    // submissions send differs from frame to frame.
-    let size = size.max(8 << 20).next_power_of_two();
+    // Leave room for reuse across similar submissions, with narrower
+    // buckets when system memory is constrained.
+    let size = if crate::residency::low_memory_policy().is_some() {
+        victory_umem::reclaim::submission_upload_capacity(size)?
+    } else {
+        size.max(8 << 20).checked_next_power_of_two()?
+    };
     let mapped = if on_card() { host.mapped_card_buffer(size, false) } else { None };
     let (buffer, data) = match mapped {
         Some(made) => made,
@@ -160,12 +186,76 @@ fn memory(host: &Host, size: u64) -> Option<Memory> {
 }
 
 /// The submission has run.
-pub(super) fn give_back(memory: Memory) {
-    let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
-    spare.push(memory);
+pub(super) fn give_back(active: InFlight) {
+    let InFlight { memory, reservation } = active;
+    let limit = crate::residency::low_memory_policy().map_or(kept(), |p| p.submission_uploads.min(kept()));
+    let freed = {
+        let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
+        spare.push(memory);
+        trim(&mut spare, limit)
+    };
+    record_released(freed);
+    drop(reservation);
+}
+
+/// Only returned buffers can be evicted. Drop resources outside the pool lock.
+fn trim(spare: &mut Vec<Memory>, limit: u64) -> Vec<Memory> {
+    let mut remaining: u64 = spare.iter().map(|m| m.size).sum();
+    if remaining <= limit {
+        return Vec::new();
+    }
     spare.sort_by_key(|m| std::cmp::Reverse(m.size));
-    while spare.iter().map(|m| m.size).sum::<u64>() > kept() {
-        spare.remove(0);
+    let mut count = 0;
+    for memory in spare.iter() {
+        remaining -= memory.size;
+        count += 1;
+        if remaining <= limit {
+            break;
+        }
+    }
+    spare.drain(..count).collect()
+}
+
+pub(super) fn trim_spare(limit: u64) -> u64 {
+    let freed = {
+        let Ok(mut spare) = SPARE.try_lock() else { return 0 };
+        if limit == 0 {
+            std::mem::take(&mut *spare)
+        } else {
+            trim(&mut spare, limit.min(kept()))
+        }
+    };
+    record_released(freed)
+}
+
+static RELEASED: AtomicU64 = AtomicU64::new(0);
+
+fn record_released(freed: Vec<Memory>) -> u64 {
+    let bytes = freed.iter().map(|m| m.size).sum();
+    if bytes != 0 && crate::residency::low_memory_policy().is_some() {
+        RELEASED.fetch_add(bytes, Ordering::Relaxed);
+    }
+    bytes
+}
+
+pub(super) fn report_reclaimed(limit: u64) {
+    let released_bytes = RELEASED.swap(0, Ordering::Relaxed);
+    if released_bytes != 0 {
+        tracing::info!(released_bytes, budget_bytes = limit.min(kept()), "low-memory idle submission uploads released");
+    }
+}
+
+pub(super) fn report_admission(limit: u64) {
+    let waited_us = WAITED_US.swap(0, Ordering::Relaxed);
+    let peak = IN_FLIGHT.peak();
+    if peak != 0 {
+        tracing::info!(
+            active_mib = active_bytes() >> 20,
+            peak_mib = peak >> 20,
+            threshold_mib = limit >> 20,
+            waited_us,
+            "low-memory submission upload admission"
+        );
     }
 }
 
@@ -182,7 +272,7 @@ struct Copy {
 
 /// Where a submission's bytes are taken to.
 pub(super) struct Own {
-    memory: Memory,
+    upload: InFlight,
     copies: Vec<Copy>,
     /// Bytes of memory used.
     used: u64,
@@ -252,7 +342,12 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
     STATS[2].fetch_add(copies.iter().map(|c| u64::from(c.pairs.1)).sum(), Ordering::Relaxed);
     crate::shadow::copy_all(moves);
     STATS[3].fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
-    Some(Own { memory, copies, used: at })
+    let reservation = if crate::residency::low_memory_policy().is_some() {
+        Some(IN_FLIGHT.try_reserve(memory.size).expect("submission upload accounting overflowed"))
+    } else {
+        None
+    };
+    Some(Own { upload: InFlight { memory, reservation }, copies, used: at })
 }
 
 impl Own {
@@ -271,7 +366,7 @@ impl Own {
         from: Option<&ID3D12Resource>,
     ) {
         // (With `crate::host::upq`: a copy of the memory in the card's.)
-        let source = from.unwrap_or(&self.memory.buffer);
+        let source = from.unwrap_or(&self.upload.memory.buffer);
         let read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         let dest = D3D12_RESOURCE_STATE_COPY_DEST;
@@ -329,11 +424,11 @@ impl Own {
 
     /// The memory and the bytes of it used.
     pub(super) fn source(&self) -> (&ID3D12Resource, u64) {
-        (&self.memory.buffer, self.used)
+        (&self.upload.memory.buffer, self.used)
     }
 
     /// The memory, to be kept until the submission has run.
-    pub(super) fn memory(self) -> Memory {
-        self.memory
+    pub(super) fn memory(self) -> InFlight {
+        self.upload
     }
 }
