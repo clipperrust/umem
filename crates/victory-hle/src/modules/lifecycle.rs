@@ -118,6 +118,9 @@ pub extern "system" fn CreateWindowExW(
         )
     };
     hook(hwnd);
+    if parent.is_null() && !hwnd.is_null() {
+        super::gameinput::playstation::native::register(hwnd);
+    }
     hwnd
 }
 
@@ -144,6 +147,9 @@ pub extern "system" fn CreateWindowExA(
         )
     };
     hook(hwnd);
+    if parent.is_null() && !hwnd.is_null() {
+        super::gameinput::playstation::native::register(hwnd);
+    }
     hwnd
 }
 
@@ -246,6 +252,13 @@ extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    match message {
+        wm::WM_INPUT => super::gameinput::playstation::native::input(lparam),
+        wm::WM_INPUT_DEVICE_CHANGE if wparam == wm::GIDC_REMOVAL as usize => {
+            super::gameinput::playstation::native::remove(lparam as usize);
+        }
+        _ => {}
+    }
     // A user close (close button, Alt+F4, window or taskbar menu); a
     // console title never sees one, nor a WM_CLOSE from it.
     if message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_CLOSE as usize {

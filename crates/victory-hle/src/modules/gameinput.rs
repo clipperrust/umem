@@ -1,5 +1,5 @@
 //! `gameinput.dll`: input devices from the host. Gamepads come from XInput
-//! (host slots 0-3); while none is connected, the keyboard drives one
+//! and native PlayStation HID input; while none is connected, the keyboard drives one
 //! stand-in gamepad (`FALLBACK_BUTTONS`). The keyboard is a device of its own
 //! too. A poll thread turns host state into readings (a new one per change)
 //! and runs device callbacks on connect and disconnect.
@@ -52,7 +52,11 @@ const LEFT_STICK: u32 = 0x1000;
 const RIGHT_STICK: u32 = 0x2000;
 
 /// Devices: host pad slots, the keyboard's stand-in pad, the keyboard.
-const PADS: usize = 4;
+const XINPUT_PADS: usize = 4;
+const PADS: usize = XINPUT_PADS + 4;
+
+#[cfg(any(windows, test))]
+pub(super) mod playstation;
 const FALLBACK: usize = PADS;
 const KEYBOARD: usize = PADS + 1;
 const DEVICES: usize = PADS + 2;
@@ -398,14 +402,21 @@ impl Device {
     fn new(index: usize) -> Device {
         let mut id = [0; 32];
         id[..7].copy_from_slice(b"victory");
-        id[31] = index as u8 + 1;
+        // Keep the existing keyboard and virtual pad IDs across engine updates.
+        let device_id = match index {
+            FALLBACK => XINPUT_PADS,
+            KEYBOARD => XINPUT_PADS + 1,
+            sony if sony >= XINPUT_PADS => sony + 2,
+            xbox => xbox,
+        };
+        id[31] = device_id as u8 + 1;
         let info = DeviceInfo {
             size: size_of::<DeviceInfo>() as u32,
             id,
             root_id: id,
             supported_input: kind(index),
             // Low and high frequency.
-            rumble_motors: if index <= FALLBACK { 0x3 } else { 0 },
+            rumble_motors: if index < XINPUT_PADS || index == FALLBACK { 0x3 } else { 0 },
             ..Default::default()
         };
         Device {
@@ -1406,6 +1417,9 @@ mod host {
 
     impl Source for Host {
         fn pad(&mut self, slot: usize) -> Option<PadState> {
+            if slot >= XINPUT_PADS {
+                return playstation::native::pad(slot - XINPUT_PADS);
+            }
             if self.empty_until[slot].is_some_and(|until| Instant::now() < until) {
                 return None;
             }
@@ -1458,6 +1472,9 @@ mod host {
         }
 
         fn rumble(&mut self, slot: usize, low: u16, high: u16) {
+            if slot >= XINPUT_PADS {
+                return;
+            }
             let speeds = XINPUT_VIBRATION {
                 wLeftMotorSpeed: low,
                 wRightMotorSpeed: high,

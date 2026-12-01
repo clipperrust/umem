@@ -118,6 +118,21 @@ A PC with 32 GB of RAM, Series S profile, the `pareto-residency` settings
 
 ## How to run it
 
+### PlayStation controllers on Windows
+
+Starting with 0.2.5, connect a Sony DualShock 4, DualSense, or DualSense Edge by USB or pair it in Windows Bluetooth settings. Press a button in the game. VIctory reads the controller directly and the game shows its Xbox prompts.
+
+| PlayStation control | Game input |
+| --- | --- |
+| Cross, Circle, Square, Triangle | A, B, X, Y respectively |
+| Options, Share (PS4) or Create (PS5) | Menu, View respectively |
+| L1 and R1 | LB and RB |
+| L2 and R2 | LT and RT, including partial presses |
+| Left and right sticks, L3 and R3 | Corresponding stick movement and stick clicks |
+| D-pad | Matching direction, including diagonals |
+
+The native PlayStation path handles standard gamepad input. Touch gestures, the PS button, vibration, and adaptive-trigger effects are outside this mapping.
+
 ### Tauri launcher for Windows testers
 
 1. Run **VIctory Setup** on Windows 10 or 11 x64. Keep the suggested
