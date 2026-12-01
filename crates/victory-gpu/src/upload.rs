@@ -24,6 +24,7 @@ struct Arena {
     at: usize,
     /// Per block whether it is handed out.
     taken: Vec<bool>,
+    shared: bool,
 }
 
 static ARENAS: Mutex<Vec<Arena>> = Mutex::new(Vec::new());
@@ -87,6 +88,34 @@ pub(crate) fn reserve(len: usize) -> Option<usize> {
     (at != 0).then_some(at)
 }
 
+fn register_arena(at: usize, bytes: usize, arenas: &[Arena]) -> bool {
+    if crate::umem::applying() {
+        let held: usize = arenas.iter().filter(|a| a.shared).map(|a| a.taken.len() * BLOCK).sum();
+        let admission = victory_umem::place::admit_upload_arena(bytes as u64, held as u64, crate::inplace::upload_room(), crate::host::late());
+        let reason = if let Err(reason) = admission {
+            reason
+        } else if let Some(host) = crate::host::made_host() {
+            match crate::inplace::place_upload_arena(&host.device, at, bytes as u64) {
+                Ok(placed) => {
+                    crate::shadow::register_shared_upload(at, bytes, placed);
+                    tracing::info!(bytes, shared_arena_bytes = held + bytes, "UMEM command-list upload arena shares its original pages");
+                    return true;
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "could not bind original upload arena pages");
+                    "driver declined the shared heap or buffer"
+                }
+            }
+        } else {
+            "host device not initialized"
+        };
+        tracing::info!(bytes, reason, "UMEM command-list upload arena using ordinary registration");
+    }
+    crate::shadow::register(at, at as u64, bytes as u64);
+    tracing::info!(at = format_args!("{at:#x}"), bytes, "memory for lists' uploads, where shaders reach it by address");
+    false
+}
+
 impl Upload {
     pub(crate) fn new(len: usize) -> Option<Upload> {
         if !low() {
@@ -99,10 +128,10 @@ impl Upload {
             Some(place) => place,
             None => {
                 let blocks = n.max(ARENA / BLOCK);
-                let at = reserve(blocks * BLOCK)?;
-                crate::shadow::register(at, at as u64, (blocks * BLOCK) as u64);
-                tracing::info!(at = format_args!("{at:#x}"), bytes = blocks * BLOCK, "memory for lists' uploads, where shaders reach it by address");
-                arenas.push(Arena { at, taken: vec![false; blocks] });
+                let bytes = blocks.checked_mul(BLOCK)?;
+                let at = reserve(bytes)?;
+                let shared = register_arena(at, bytes, &arenas);
+                arenas.push(Arena { at, taken: vec![false; blocks], shared });
                 (arenas.len() - 1, 0)
             }
         };
@@ -146,6 +175,29 @@ pub(crate) fn block(address: usize) -> Option<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_arena_reads_cpu_writes_through_the_registered_buffer() {
+        let _turn = crate::indirect::tests::warp_turn();
+        let Some(device) = crate::inplace::tests::warp() else { return };
+        let mut rig = crate::inplace::Rig::new(&device).unwrap();
+        let base = reserve(2 * BLOCK).unwrap();
+        let placed = crate::inplace::place_upload_arena(&device, base, (2 * BLOCK) as u64).unwrap();
+        crate::shadow::register_shared_upload(base, 2 * BLOCK, placed);
+        let address = base + BLOCK + 8;
+        let shadow = crate::shadow::find(address as u64, 4).unwrap();
+        assert!(shadow.in_place());
+        for value in [1u32, 0xdead_beef] {
+            // SAFETY: inside our arena; fetch waits for the preceding GPU read.
+            unsafe { (address as *mut u32).write(value) };
+            assert_eq!(rig.fetch(&shadow.buffer, shadow.offset(address as u64), 4).unwrap(), value.to_ne_bytes());
+        }
+        crate::shadow::unregister(base, base as u64);
+        assert!(crate::shadow::peek(address as u64, 4).is_none());
+        drop(shadow);
+        // SAFETY: all GPU reads completed and the test owns the whole allocation.
+        unsafe { windows_sys::Win32::System::Memory::VirtualFree(base as _, 0, windows_sys::Win32::System::Memory::MEM_RELEASE) };
+    }
 
     #[test]
     fn blocks_lie_below_40_bits_and_are_used_again_zeroed() {

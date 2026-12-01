@@ -533,14 +533,20 @@ struct Physical {
 impl Physical {
     /// What the page at `at` shows.
     fn slice_at(&self, at: usize) -> Option<Slice> {
-        self.views
-            .range(..=at)
-            .next_back()
-            .filter(|(base, (size, _))| at < *base + size)
-            .map(|(base, (_, s))| Slice {
-                index: s.index + (at - base) / PAGE,
-                section: s.section.clone(),
-            })
+        self.slice_run_at(at).map(|(slice, _)| slice)
+    }
+
+    /// The backing slice and how many page-spaced addresses still lie in this view.
+    fn slice_run_at(&self, at: usize) -> Option<(Slice, usize)> {
+        let (&base, (size, slice)) = self.views.range(..=at).next_back()?;
+        let offset = at - base;
+        if offset >= *size {
+            return None;
+        }
+        Some((
+            Slice { section: slice.section.clone(), index: slice.index + offset / PAGE },
+            (size - offset).div_ceil(PAGE),
+        ))
     }
 }
 
@@ -1269,33 +1275,37 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
         return 0;
     }
     lift_thread();
-    if side_by_side() > 1 && n > 1 {
-        // Read before any lock is taken, as in `XMemMapPhysicalPages`.
-        let wanted: Vec<(usize, usize)> = (0..n)
-            // SAFETY: the title passes `n` addresses and, unless null, `n` pages.
-            .map(|i| unsafe { (*addresses.add(i) as usize, if pages.is_null() { 0 } else { *pages.add(i) }) })
-            .collect();
-        if wanted.iter().all(|w| w.0 % PAGE == 0) {
-            return scatter(&wanted).into();
-        }
+    if n == 1 {
+        // SAFETY: both arrays contain one entry when supplied.
+        let entry = unsafe { (*addresses as usize, if pages.is_null() { 0 } else { *pages }) };
+        return scatter_serial(&[entry]).into();
     }
-    for i in 0..n {
+    // Snapshot title-owned arrays before any unmap can change what they show.
+    let wanted: Vec<(usize, usize)> = (0..n)
         // SAFETY: the title passes `n` addresses and, unless null, `n` pages.
-        let (address, page) = unsafe {
-            (
-                *addresses.add(i),
-                if pages.is_null() || *pages.add(i) == 0 {
-                    std::ptr::null()
-                } else {
-                    pages.add(i)
-                },
-            )
-        };
-        if XMemMapPhysicalPages(address, 1, page).is_null() {
-            return 0;
+        .map(|i| unsafe { (*addresses.add(i) as usize, if pages.is_null() { 0 } else { *pages.add(i) }) })
+        .collect();
+    if n > 1 && side_by_side() > 1 && wanted.iter().all(|w| w.0 % PAGE == 0) {
+        return scatter(&wanted).into();
+    }
+    scatter_serial(&wanted).into()
+}
+
+fn adjacent_clears(a: &(usize, usize), b: &(usize, usize)) -> bool {
+    a.1 == 0 && b.1 == 0 && a.0 != 0 && a.0.is_multiple_of(PAGE) && a.0.checked_add(PAGE) == Some(b.0)
+}
+
+fn scatter_serial(wanted: &[(usize, usize)]) -> bool {
+    for run in wanted.chunk_by(adjacent_clears) {
+        let (address, page) = run[0];
+        // Each nonzero page is a singleton. A run of clears needs only one
+        // unmap, so surviving parts of a large view are restored just once.
+        let pages = if page == 0 { std::ptr::null() } else { &page };
+        if XMemMapPhysicalPages(address as *mut c_void, run.len(), pages).is_null() {
+            return false;
         }
     }
-    1
+    true
 }
 
 /// Maps the physical pages shown at `[from, from + len)` at `to` as well,
@@ -1311,15 +1321,18 @@ pub fn map_alias(to: u64, from: u64, len: u64) -> bool {
     // As in `XMemMapPhysicalPages`: no read in place meets the gap.
     let _changing = victory_gpu::title_memory_remapping();
     unmap(&mut physical, to, len);
-    for k in (0..len).step_by(PAGE) {
-        if from == 0 {
-            break;
-        }
-        let at = from + k;
-        let Some(slice) = physical.slice_at(at) else {
+    if from == 0 {
+        return true;
+    }
+    let mut next = None;
+    for offset in (0..len).step_by(PAGE) {
+        let Some((slice, remaining)) = next.take().or_else(|| physical.slice_run_at(from + offset)) else {
             return false;
         };
-        if !map(&mut physical, to + k, PAGE, slice) {
+        if remaining > 1 && len - offset > PAGE {
+            next = Some((Slice { section: slice.section.clone(), index: slice.index + 1 }, remaining - 1));
+        }
+        if !map(&mut physical, to + offset, PAGE, slice) {
             return false;
         }
     }
@@ -1580,24 +1593,33 @@ fn change(physical: &mut Physical, mut ops: Vec<Op>) -> bool {
             op.own = true;
         }
     }
-    let done = pool::all(ops);
+    let mut results = pool::all(ops);
     let mut ok = true;
-    for (op, done) in done {
-        match op.slice {
-            Some(slice) if done => {
-                // As in `map`.
+    for run in results.chunk_by_mut(adjacent_mapped_pages) {
+        let (first, mapped) = &run[0];
+        if *mapped && first.slice.is_some() {
+            // Invalidate the old GPU state once, before publishing any new aliases.
+            victory_gpu::title_memory_remapped(first.at, run.len() * PAGE);
+        }
+        for (op, mapped) in run {
+            if !*mapped {
+                ok = false;
+            } else if let Some(slice) = op.slice.take() {
                 shown_mut().note(op.at, PAGE, &slice);
-                victory_gpu::title_memory_remapped(op.at, PAGE);
                 victory_gpu::title_memory_view(op.at, PAGE, slice.section.handle as usize, (slice.index * PAGE) as u64);
                 physical.views.insert(op.at, (PAGE, slice));
-            }
-            None if op.had && done => {
+            } else if op.had {
                 physical.holes.insert(op.at, PAGE);
             }
-            _ => ok &= done,
         }
     }
     ok
+}
+
+fn adjacent_mapped_pages((a, a_ok): &(Op, bool), (b, b_ok): &(Op, bool)) -> bool {
+    *a_ok && *b_ok && a.had == b.had && a.at.checked_add(PAGE) == Some(b.at)
+        && matches!((&a.slice, &b.slice), (Some(x), Some(y))
+            if Arc::ptr_eq(&x.section, &y.section) && x.index.checked_add(1) == Some(y.index))
 }
 
 /// The threads that do the system calls of [`change`].
@@ -2473,6 +2495,37 @@ mod tests {
         assert!((0..2 * N).all(|k| query(at(k)).host.State == MEM_RESERVE));
         assert!(physical().views.range(a..a + 2 * N * PAGE).next().is_none());
         assert_eq!(XMemFreePhysicalPages(N, pages.as_ptr()), 1);
+    }
+
+    #[test]
+    fn serial_scatter_clear_preserves_outer_pages_and_alias_copy_stops_at_holes() {
+        let pages = allocate(6);
+        let base = XMemVirtualAlloc(std::ptr::null_mut(), 12 * PAGE, MEM_RESERVE | PAGES_64K, 0, PAGE_READWRITE);
+        assert!(!base.is_null());
+        let at = |i: usize| base.wrapping_byte_add(i * PAGE);
+        assert_eq!(XMemMapPhysicalPages(base, 6, pages.as_ptr()), base);
+        for i in 0..6 {
+            // SAFETY: all six pages are mapped read-write.
+            unsafe { at(i).cast::<usize>().write(i + 10) };
+        }
+        assert!(scatter_serial(&[(at(2) as usize, 0), (at(3) as usize, 0)]));
+        assert!(!map_alias(at(6) as u64, base as u64, (6 * PAGE) as u64));
+        assert_eq!(query(at(8)).host.State, MEM_RESERVE);
+        for i in [2, 3] {
+            assert_eq!(query(at(i)).host.State, MEM_RESERVE);
+        }
+        for (i, expected) in [(0, 10), (1, 11), (4, 14), (5, 15), (6, 10), (7, 11)] {
+            // SAFETY: the survivors and the two successful aliases are mapped.
+            assert_eq!(unsafe { at(i).cast::<usize>().read() }, expected);
+        }
+        assert!(scatter_serial(&[(at(2) as usize, pages[2]), (at(3) as usize, pages[3])]));
+        assert!(map_alias(at(6) as u64, base as u64, (6 * PAGE) as u64));
+        for i in 0..6 {
+            // SAFETY: the complete destination now aliases the restored source.
+            assert_eq!(unsafe { at(i + 6).cast::<usize>().read() }, i + 10);
+        }
+        assert!(map_alias(base as u64, 0, (12 * PAGE) as u64));
+        assert_eq!(XMemFreePhysicalPages(6, pages.as_ptr()), 1);
     }
 
     /// Pages keep what they hold however often they are mapped, moved and

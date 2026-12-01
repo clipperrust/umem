@@ -118,6 +118,20 @@ pub(crate) struct Placed {
     pub(crate) bias: u64,
 }
 
+/// Open an entire engine-owned VirtualAlloc arena before giving out its first block.
+pub(crate) fn place_upload_arena(device: &ID3D12Device, base: usize, bytes: u64) -> windows::core::Result<Placed> {
+    let heap = open(device, From::Region(base))?;
+    let buffer = place(device, &heap, 0, bytes)?;
+    // SAFETY: a live buffer of the entire arena.
+    let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+    Ok(Placed { buffer, heap, gpu, bias: 0 })
+}
+
+pub(crate) fn upload_room() -> u64 {
+    // Arenas live for the process. Limit how much title memory they can pin.
+    most().saturating_sub(STATS[1].load(Ordering::Relaxed)).saturating_sub(STATS[3].load(Ordering::Relaxed))
+}
+
 /// Opens the 64 KiB pages that hold title memory `[start, start + len)`
 /// as a heap of their own and places one buffer over all of them. `Err`
 /// with nothing if the memory is not private memory committed whole
@@ -566,12 +580,17 @@ fn cover_in(views: &BTreeMap<usize, (usize, usize, u64)>, at: usize, len: usize)
     };
     let first = (section, offset + (at - base) as u64);
     let (mut reached, mut one) = (base + bytes, true);
-    while reached < end {
-        let Some(&(bytes, s, o)) = views.get(&reached) else {
+    if reached < end {
+        for (&next, &(bytes, s, o)) in views.range(reached..end) {
+            if next != reached {
+                return Cover::Holes;
+            }
+            one &= s == first.0 && o == first.1 + (next - at) as u64;
+            reached += bytes;
+        }
+        if reached < end {
             return Cover::Holes;
-        };
-        one &= s == first.0 && o == first.1 + (reached - at) as u64;
-        reached += bytes;
+        }
     }
     if one { Cover::Run(first.0, first.1) } else { Cover::Scattered }
 }
@@ -1404,6 +1423,8 @@ pub(crate) mod tests {
         assert_eq!(cover_in(&views, at + K64, 2 * K64), Cover::Run(9, 17 * K64 as u64));
         assert_eq!(cover_in(&views, at + K64, 5 * K64), Cover::Run(9, 17 * K64 as u64));
         assert_eq!(cover_in(&views, at, 7 * K64), Cover::Scattered);
+        assert_eq!(cover_in(&views, at, 8 * K64), Cover::Holes, "a trailing hole after scattered pages");
+        assert_eq!(cover_in(&views, at, 9 * K64), Cover::Holes, "an interior hole before a mapped page");
         assert_eq!(cover_in(&views, at + 6 * K64, 3 * K64), Cover::Holes);
         assert_eq!(cover_in(&views, at + 7 * K64, K64), Cover::None);
         assert_eq!(cover_in(&views, at - K64, 2 * K64), Cover::None);

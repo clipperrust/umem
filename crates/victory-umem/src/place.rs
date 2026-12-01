@@ -138,6 +138,19 @@ pub const READ_ONCE: u64 = 2;
 /// Default live limit for opened title memory on Windows.
 pub const DEFAULT_IN_PLACE_BYTES: u64 = 4096 << 20;
 
+/// Engine-owned command-list arenas stay mapped for the process. Bound the
+/// pinned bytes and share only when list uploads are recycled after execution.
+pub fn admit_upload_arena(bytes: u64, held: u64, in_place_room: u64, asynchronous: bool) -> Result<(), &'static str> {
+    const LIMIT: u64 = 64 << 20;
+    if asynchronous {
+        Err("submissions may still read recycled blocks")
+    } else if bytes == 0 || bytes > LIMIT.saturating_sub(held).min(in_place_room) {
+        Err("shared arena budget exhausted")
+    } else {
+        Ok(())
+    }
+}
+
 /// GPU upload buffers reserve whole 64 KiB allocation units.
 pub fn bar_charge(bytes: u64) -> u64 {
     bytes.checked_next_multiple_of(1 << 16).unwrap_or(u64::MAX)
@@ -279,6 +292,21 @@ pub fn cost(adapter: &Adapter, uses: &[Use], placements: &[Placement]) -> Cost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_upload_admission_respects_both_limits_and_submission_lifetime() {
+        const MIB: u64 = 1 << 20;
+        assert!(admit_upload_arena(4 * MIB, 60 * MIB, 4 * MIB, false).is_ok());
+        for (bytes, held, room, asynchronous) in [
+            (4 * MIB, 60 * MIB + 1, u64::MAX, false),
+            (4 * MIB, 0, 4 * MIB - 1, false),
+            (1, u64::MAX, u64::MAX, false),
+            (0, 0, u64::MAX, false),
+            (1, 0, u64::MAX, true),
+        ] {
+            assert!(admit_upload_arena(bytes, held, room, asynchronous).is_err());
+        }
+    }
 
     #[test]
     fn asynchronous_title_buffers_can_use_the_bar_but_do_not_open_in_place() {

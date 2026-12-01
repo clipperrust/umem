@@ -11,6 +11,24 @@ Every step below is behind a switch that is off by default, and none is made
 the default before a run on real hardware has measured it. This was written
 without a PC to run the title on.
 
+## Command-list uploads shared from allocation
+
+In `VICTORY_UMEM=place`, a new low-address command-list upload arena can be
+registered as one D3D12 buffer before the title receives its first block.
+CPU writes and GPU reads use the same system-memory pages. Existing arenas
+keep their addresses, and command lists retain their blocks through execution
+under synchronous submission. The engine limits these process-lifetime shared
+arenas to 64 MiB in total and checks remaining in-place capacity at admission.
+If the device is unavailable, the driver refuses the import, or submissions can
+outlive recycled blocks, the engine uses ordinary upload registration.
+
+For a Windows comparison, enter `VICTORY_LATE_WAIT=0` under **Extra engine
+switches** before starting the memory learning run. Keep the same save and
+route for the apply run. Search the apply session log for `shared_arena_bytes`
+to see the cumulative capacity successfully bound. A fallback entry includes
+its reason. Compare peak process memory and frame intervals across runs. Arena
+capacity describes the allocation and cannot by itself quantify RAM saved.
+
 ## Why
 
 What the runs measured (`docs/findings.md`, `README.md`):

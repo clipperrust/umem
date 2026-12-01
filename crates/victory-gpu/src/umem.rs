@@ -55,6 +55,11 @@ pub(crate) fn on() -> bool {
     mode() > 0
 }
 
+/// Apply placements, including allocation-time sharing of engine-owned uploads.
+pub(crate) fn applying() -> bool {
+    mode() == 2
+}
+
 /// Where the learned plans are kept (the runtime sets it; none: nothing
 /// is kept, and nothing is placed).
 static PLAN_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();

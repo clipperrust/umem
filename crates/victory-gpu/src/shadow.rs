@@ -5261,13 +5261,18 @@ fn buffers_read() -> std::sync::RwLockReadGuard<'static, BTreeMap<(u64, usize), 
 
 /// A title buffer exists at `start` (`len` bytes).
 pub(crate) fn register(resource: usize, start: u64, len: u64) {
-    buffers().insert(
-        (start, resource),
-        Entry {
-            end: start + len,
-            shadow: None,
-        },
-    );
+    register_with(resource, start, len, None);
+}
+
+pub(crate) fn register_shared_upload(start: usize, len: usize, placed: crate::inplace::Placed) {
+    let (at, bytes) = (start as u64, len as u64);
+    crate::inplace::counted(false, bytes);
+    let shadow = Arc::new(Shadow::placed(placed, at, bytes, false));
+    register_with(start, at, bytes, Some(shadow));
+}
+
+fn register_with(resource: usize, start: u64, len: u64, shadow: Option<Arc<Shadow>>) {
+    buffers().insert((start, resource), Entry { end: start + len, shadow });
 }
 
 /// The title released it; lists that still hold its copy keep it alive.
