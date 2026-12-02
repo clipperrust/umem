@@ -1,12 +1,13 @@
 # VIctory Windows tester guide
 
-For **VIctory Setup 0.2.5** on the RTX 4060 test PC. Start with the first two tests. A complete first report is enough to begin investigating slow frames and memory use.
+For the **Windows x64 GitHub build of commit `6f3a418`** on the RTX 4060 test PC. This build adds shared memory for some uploads and reduces work when the game changes memory mappings. The launcher’s version is **0.2.5**, so use the commit in the release notes to identify the build. Start with Tests 1 and 2. Then run Test 3 if the game reaches the open world reliably. [Commit](https://github.com/clipperrust/umem/commit/6f3a418590eb53f86b91272a41d0bd52003dd3dd)
 
 ## Install and choose the game folder
 
-1. Run `VIctory-Setup-0.2.5-Windows-x64.exe`. Keep the suggested install location, choose **Simple**, and leave **Open VIctory Launcher** checked. If Setup needs Microsoft WebView2, let it finish installing.
-2. Plug in the external SSD with your game files and leave it connected while testing.
-3. Click **Choose game folder**. Pick the folder that contains both `game_scarlett_master.exe` and `shaders.rpf`. Leave the game archives in that folder too.
+1. Sign in to GitHub and open **Releases**. Once the build finishes, open the Windows prerelease whose notes show commit `6f3a418`. Download **VIctory-Windows-x64-setup.exe** from **Assets**. GitHub uses the same filename for each build, so check the commit before downloading. [GitHub Releases](https://github.com/clipperrust/umem/releases) · [Build status](https://github.com/clipperrust/umem/actions/runs/46662163586)
+2. Close any running copy of VIctory Launcher and run the downloaded installer. Keep the suggested install location, choose **Simple (recommended)**, and leave **Open VIctory Launcher** checked. If Setup needs Microsoft WebView2, let it finish installing.
+3. Plug in the external SSD with your game files and leave it connected while testing.
+4. If the launcher asks for the game folder, click **Choose game folder**. Pick the folder that contains both `game_scarlett_master.exe` and `shaders.rpf`. Leave the game archives in that folder too.
 
 **Advanced** on the Simple home screen opens all settings. If you use the Advanced view, that button is called **Engine settings**. The steps below use the Simple view.
 
@@ -52,6 +53,26 @@ If preparation fails, click **Save report** and save `01-graphics-preparation.tx
 
 If it crashes or freezes, save the report you can get and write down where it happened and how long you had been playing. If the game stays frozen, use **Stop session** in the launcher.
 
+## Test 3. Check shared upload memory
+
+Run this test after the 16 GB baseline. Play the same route twice to compare learning mode with apply mode. Apply mode uses the learned memory plan and can share some upload memory between the game and GPU.
+
+1. Keep the Test 2 settings. In **Advanced → Performance and memory**, turn on **Wait for GPU submissions** if your build has that control. In the launcher from commit `6f3a418`, open **Advanced → Diagnostics** and paste `VICTORY_LATE_WAIT=0` into **Extra engine switches**. Click **Save options**. This lets the engine wait for the GPU before reusing shared upload memory. Use this setting for both runs.
+2. Open **Advanced** again, scroll to **Testing tools**, and click **Start memory learning run → Start learning**. Load the same save and follow the Test 2 route for 10 minutes. Quit through the game menu. Click **Save report** and save it as `06-umem-learn.txt`.
+3. Keep the launcher open, click **Start apply run** in the session panel, and confirm. Load the same save, follow the same route for 10 minutes, and quit normally. Click **Save report** and save it as `07-umem-apply.txt`.
+4. Send both reports. The apply report records `shared_arena_bytes` when the engine successfully shares upload memory. That value is the size of the arenas it shared. The timing and memory samples in both reports show how the runs compared.
+5. Turn **Wait for GPU submissions** off or clear the switch you entered under **Extra engine switches**. Save before running another comparison.
+
+### Test the new memory controls
+
+In builds that show the controls below, keep them off for the first recorded play test. Turn on one at a time for comparison runs from the same save. Save each report before starting the next run.
+
+| Advanced setting | How to test it |
+| --- | --- |
+| **Share a large graphics buffer** | Turn **Renderer patches** off and select **Learn and apply** and **Wait for GPU submissions** for both runs. Record the first run with sharing off and the second with sharing on. |
+| **Adaptive memory cache** | Keep **Use less memory** on for both runs. Record one run with adaptive caching off and one with it on. |
+| **Prepare shader memory early** | Keep the same graphics settings and route. Record one run with preparation off and one with it on. |
+
 ## Optional comparisons
 
 Run these after the baseline reaches the open world reliably. The first report is enough if time is limited.
@@ -62,17 +83,9 @@ Run these after the baseline reaches the open world reliably. The first report i
 | Renderer patch comparison | Restore the baseline settings. Turn **Renderer patches** on and save. Repeat **Test 1** with those settings, restart Windows, then record the same 10-minute play test. | `04-series-s-renderer-patches.txt` |
 | Detailed troubleshooting | If asked for extra diagnostics, click **Switch to Advanced → Record a detailed test** and repeat the route or reproduce the problem. This mode adds extra logging and memory settings, so use recorded play tests for performance comparisons. | `05-detailed-test.txt` |
 
-### Unified memory comparison
-
-Run this pair if asked to test the engine’s learned memory placement.
-
-1. Keep **Series S**, turn **Use less memory** and **Renderer patches** on, click **Save options**, and repeat **Test 1** if those settings haven’t been warmed up.
-2. Open **Advanced**, scroll to **Testing tools**, and click **Start memory learning run**. Play the same save and route for about 10 minutes, then quit normally. Save `06-umem-learn.txt`.
-3. Keep the launcher open and click **Start apply run** in the session panel. Repeat the same save and route without changing settings. Quit normally and save `07-umem-apply.txt`.
-
 ## What to send back
 
-- The saved `.txt` reports and the name or location of the save you used.
+- The saved `.txt` reports, the commit shown in the GitHub release notes, and the name or location of the save you used.
 - A sentence about the route and whether you completed all 10 minutes.
 - Any stutters, missing textures, flickering, freezes, or crashes. Include the location and time into the run if you remember.
 - The CPU model and amount of RAM if you know them. The logs include timing and memory counts, so there’s no need to write down FPS.

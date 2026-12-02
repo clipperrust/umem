@@ -91,7 +91,7 @@ pub(crate) fn reserve(len: usize) -> Option<usize> {
 fn register_arena(at: usize, bytes: usize, arenas: &[Arena]) -> bool {
     if crate::umem::applying() {
         let held: usize = arenas.iter().filter(|a| a.shared).map(|a| a.taken.len() * BLOCK).sum();
-        let admission = victory_umem::place::admit_upload_arena(bytes as u64, held as u64, crate::inplace::upload_room(), crate::host::late());
+        let admission = victory_umem::place::admit_upload_arena(bytes as u64, held as u64, crate::inplace::remaining_bytes(), crate::host::late());
         let reason = if let Err(reason) = admission {
             reason
         } else if let Some(host) = crate::host::made_host() {
@@ -111,7 +111,7 @@ fn register_arena(at: usize, bytes: usize, arenas: &[Arena]) -> bool {
         };
         tracing::info!(bytes, reason, "UMEM command-list upload arena using ordinary registration");
     }
-    crate::shadow::register(at, at as u64, bytes as u64);
+    crate::shadow::register_upload(at, bytes);
     tracing::info!(at = format_args!("{at:#x}"), bytes, "memory for lists' uploads, where shaders reach it by address");
     false
 }

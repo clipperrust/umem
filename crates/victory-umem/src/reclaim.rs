@@ -213,6 +213,37 @@ impl TextureReadPool {
     }
 }
 
+/// An access bit per second, with the newest second in the high bits.
+/// Repeated reads in one second set the same bit.
+pub fn note_activity(previous: u64, second: u64) -> u64 {
+    let last = previous >> 8;
+    if second < last {
+        let age = last - second;
+        return if age < 8 { previous | (1 << age) } else { previous };
+    }
+    let age = second - last;
+    let history = if age < 8 { ((previous & 255) << age) & 255 } else { 0 };
+    (second << 8) | history | 1
+}
+
+pub fn recent_activity(history: u64, second: u64) -> u32 {
+    let age = second.saturating_sub(history >> 8);
+    if age < 8 { ((history & 255) << age & 255).count_ones() } else { 0 }
+}
+
+/// Start trimming at 90% usage and aim for 85% until usage recovers.
+pub fn local_trim(budget: u64, used: u64, trimming: bool) -> u64 {
+    if budget == 0 {
+        return 0;
+    }
+    let fraction = |pct| (u128::from(budget) * pct / 100) as u64;
+    if trimming || used >= fraction(90u128) {
+        used.saturating_sub(fraction(85u128))
+    } else {
+        0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lifetime {
     Busy,
@@ -225,6 +256,8 @@ pub enum Lifetime {
 pub struct Entry {
     pub used: u64,
     pub bytes: u64,
+    pub local_bytes: u64,
+    pub activity: u32,
     pub lifetime: Lifetime,
 }
 
@@ -233,16 +266,15 @@ pub struct Selection {
     pub indices: Vec<usize>,
     pub reclaimed: u64,
     pub remaining: u64,
+    pub local_reclaimed: u64,
 }
 
-/// Removes expired entries, then the oldest eligible entries until the whole
-/// cache fits the target. Busy and recently used bytes count against it.
-pub fn select(entries: &[Entry], target: u64) -> Selection {
-    let total = entries
-        .iter()
-        .map(|entry| entry.bytes)
-        .fold(0, u64::saturating_add);
+/// Removes expired entries first, then colder entries that can help the
+/// relevant budget. Busy and probationary entries remain charged.
+pub fn select(entries: &[Entry], target: u64, local_to_trim: u64) -> Selection {
+    let total = entries.iter().map(|entry| entry.bytes).fold(0, u64::saturating_add);
     let mut remaining = total;
+    let mut local_reclaimed = 0u64;
     let mut indices = Vec::new();
     let mut idle = Vec::new();
     for (i, entry) in entries.iter().enumerate() {
@@ -250,31 +282,65 @@ pub fn select(entries: &[Entry], target: u64) -> Selection {
             Lifetime::Expired => {
                 indices.push(i);
                 remaining = remaining.saturating_sub(entry.bytes);
+                local_reclaimed = local_reclaimed.saturating_add(entry.local_bytes);
             }
-            Lifetime::Idle if entry.bytes != 0 => idle.push(i),
+            Lifetime::Idle => idle.push(i),
             _ => {}
         }
     }
-    if remaining > target {
-        idle.sort_unstable_by_key(|&i| (entries[i].used, i));
+    if remaining > target || local_reclaimed < local_to_trim {
+        idle.sort_unstable_by_key(|&i| (entries[i].activity, entries[i].used, i));
         for i in idle {
-            indices.push(i);
-            remaining = remaining.saturating_sub(entries[i].bytes);
-            if remaining <= target {
+            let entry = &entries[i];
+            if (remaining > target && entry.bytes != 0)
+                || (local_reclaimed < local_to_trim && entry.local_bytes != 0)
+            {
+                indices.push(i);
+                remaining = remaining.saturating_sub(entry.bytes);
+                local_reclaimed = local_reclaimed.saturating_add(entry.local_bytes);
+            }
+            if remaining <= target && local_reclaimed >= local_to_trim {
                 break;
             }
         }
     }
-    Selection {
-        indices,
-        reclaimed: total - remaining,
-        remaining,
-    }
+    Selection { indices, reclaimed: total - remaining, remaining, local_reclaimed }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_heat_counts_distinct_seconds_and_decays() {
+        let first = note_activity(0, 10);
+        assert_eq!(note_activity(first, 10), first);
+        let hot = note_activity(note_activity(first, 12), 13);
+        assert_eq!(recent_activity(hot, 13), 3);
+        assert_eq!(recent_activity(note_activity(hot, 11), 13), 4);
+        assert_eq!(recent_activity(hot, 18), 2);
+        assert_eq!(recent_activity(hot, 21), 0);
+    }
+
+    #[test]
+    fn local_pressure_has_hysteresis_and_skips_host_only_buffers() {
+        assert_eq!(local_trim(1000, 899, false), 0);
+        assert_eq!(local_trim(1000, 900, false), 50);
+        assert_eq!(local_trim(1000, 880, true), 30);
+        assert_eq!(local_trim(1000, 850, true), 0);
+        assert_eq!(local_trim(0, 1000, true), 0);
+        let entry = |bytes, local_bytes, activity, lifetime| Entry { used: 0, bytes, local_bytes, activity, lifetime };
+        let cache = [
+            entry(50, 0, 0, Lifetime::Idle),
+            entry(50, 50, 5, Lifetime::Idle),
+            entry(0, 50, 1, Lifetime::Idle),
+            entry(50, 50, 0, Lifetime::Busy),
+            entry(0, 50, 0, Lifetime::Recent),
+        ];
+        assert_eq!(select(&cache, 150, 50).indices, vec![2]);
+        assert_eq!(select(&cache, 100, 50).indices, vec![0, 2]);
+        assert_eq!(select(&cache, 0, 200).indices, vec![0, 2, 1]);
+    }
 
     #[test]
     fn idle_gpu_heaps_respond_to_either_budget() {
@@ -419,6 +485,8 @@ mod tests {
         let entry = |used, bytes, lifetime| Entry {
             used,
             bytes,
+            local_bytes: 0,
+            activity: 0,
             lifetime,
         };
         let cache = [
@@ -429,20 +497,22 @@ mod tests {
             entry(6, 200, Lifetime::Recent),
         ];
         assert_eq!(
-            select(&cache, 1100),
+            select(&cache, 1100, 0),
             Selection {
                 indices: vec![3, 2],
                 reclaimed: 100,
-                remaining: 1100
+                remaining: 1100,
+                local_reclaimed: 0,
             }
         );
-        assert_eq!(select(&cache, 2000).indices, vec![3]);
+        assert_eq!(select(&cache, 2000, 0).indices, vec![3]);
         assert_eq!(
-            select(&cache, 0),
+            select(&cache, 0, 0),
             Selection {
                 indices: vec![3, 2, 1],
                 reclaimed: 200,
-                remaining: 1000
+                remaining: 1000,
+                local_reclaimed: 0,
             }
         );
     }

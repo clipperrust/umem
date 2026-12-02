@@ -278,11 +278,22 @@ pub(crate) fn low_memory_policy() -> Option<victory_umem::reclaim::Policy> {
     Some(pressure.band.policy())
 }
 
-pub(crate) fn cache_lifetime(used: u64, held: bool, policy: victory_umem::reclaim::Policy) -> victory_umem::reclaim::Lifetime {
+/// Opt-in residency policy for the low-memory renderer caches.
+pub(crate) fn adaptive_cache() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    low_memory_enabled()
+        && *ON.get_or_init(|| std::env::var_os("VICTORY_UMEM_RESIDENCY").is_some_and(|v| v == "1"))
+}
+
+pub(crate) fn cache_second(moment: u64) -> u64 {
+    (moment & u64::from(u32::MAX)) / 10
+}
+
+pub(crate) fn cache_lifetime(used: u64, held: bool, policy: victory_umem::reclaim::Policy, keep_warm: bool) -> victory_umem::reclaim::Lifetime {
     use victory_umem::reclaim::Lifetime;
     if held {
         Lifetime::Busy
-    } else if crate::host::long_ago(used, 10_000, 4) {
+    } else if crate::host::long_ago(used, if keep_warm { 15_000 } else { 10_000 }, 4) {
         Lifetime::Expired
     } else if crate::host::long_ago(used, policy.idle_ms, 4) {
         Lifetime::Idle

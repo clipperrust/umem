@@ -153,6 +153,8 @@ fn reclamation_example() {
             .map(|used| Entry {
                 used,
                 bytes: 16 * MIB,
+                local_bytes: 0,
+                activity: 0,
                 lifetime: match used % 4 {
                     0 => Lifetime::Busy,
                     1 => Lifetime::Recent,
@@ -169,8 +171,8 @@ fn reclamation_example() {
     );
     for pressure in [Pressure::Normal, Pressure::Low, Pressure::Critical] {
         let policy = pressure.policy();
-        let windows = select(&windows, policy.windows);
-        let staging = select(&staging, policy.staging);
+        let windows = select(&windows, policy.windows, 0);
+        let staging = select(&staging, policy.staging, 0);
         println!(
             "  {pressure:?}: {:.0} MiB selected for release, {:.0} MiB retained",
             mib(windows.reclaimed + staging.reclaimed),

@@ -1,5 +1,6 @@
 //! Read the frame meter and unified-memory diagnostics from two local sessions.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -45,6 +46,9 @@ struct Run {
     snapshot_reserve_peak: Option<f64>,
     texture_staging_peak: Option<f64>,
     placement: Option<[u64; 4]>,
+    backing_peaks: BTreeMap<String, [u64; 3]>,
+    placement_refusals: BTreeMap<(String, String), u64>,
+    largest_shared_trial: Option<f64>,
 }
 
 #[derive(Clone, Copy)]
@@ -140,9 +144,13 @@ fn placement(line: &str) -> Option<[u64; 4]> {
 }
 
 fn field(line: &str, key: &str) -> Option<f64> {
+    field_value(line, key).and_then(nonnegative)
+}
+
+fn field_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     line.split_whitespace().find_map(|part| {
         let (name, value) = part.split_once('=')?;
-        (name == key).then(|| nonnegative(value)).flatten()
+        (name == key).then(|| value.trim_matches('"'))
     })
 }
 
@@ -286,6 +294,29 @@ fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
                 break;
             }
         }
+        if let Some((_, sample)) = line.split_once("UMEM buffer backing")
+            && let Some(class) = field_value(sample, "class")
+        {
+            let peaks = run.backing_peaks.entry(class.to_owned()).or_default();
+            for (peak, name) in peaks.iter_mut().zip(["peak_host_copy_bytes", "peak_gpu_copy_bytes", "peak_shared_bytes"]) {
+                if let Some(bytes) = field_value(sample, name).and_then(|value| value.parse::<u64>().ok()) {
+                    *peak = (*peak).max(bytes);
+                }
+            }
+        }
+        if let Some((_, sample)) = line.split_once("UMEM placement refusals")
+            && let (Some(class), Some(reason), Some(bytes)) = (
+                field_value(sample, "class"),
+                field_value(sample, "reason"),
+                field_value(sample, "requested_bytes").and_then(|value| value.parse::<u64>().ok()),
+            )
+        {
+            let total = run.placement_refusals.entry((class.to_owned(), reason.to_owned())).or_default();
+            *total = (*total).max(bytes);
+        }
+        if let Some((_, sample)) = line.split_once("UMEM large title buffer shared") {
+            record(&mut run.largest_shared_trial, field(sample, "bytes").map(|bytes| bytes / 1048576.0), f64::max);
+        }
         if let Some((_, sample)) = line.split_once("unified memory actual placement") {
             record(
                 &mut run.umem_in_place_peak,
@@ -340,7 +371,10 @@ fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
             || !run.private_mb.is_empty()
             || !run.dedicated_mb.is_empty()
             || run.shadow > 0
-            || run.placement.is_some(),
+            || run.placement.is_some()
+            || !run.backing_peaks.is_empty()
+            || !run.placement_refusals.is_empty()
+            || run.largest_shared_trial.is_some(),
         "no frame, memory or placement measurements found"
     );
     run.intervals_ms.sort_unstable_by(f64::total_cmp);
@@ -376,7 +410,7 @@ fn percentile(sorted: &[f64], percent: usize) -> Option<f64> {
 }
 
 impl Run {
-    fn metrics(&self) -> [(&'static str, Option<f64>); 29] {
+    fn metrics(&self) -> [(&'static str, Option<f64>); 30] {
         [
             (
                 "Present interval median (ms)",
@@ -432,6 +466,7 @@ impl Run {
             ),
             ("UMEM peak in-place bytes (MiB)", self.umem_in_place_peak),
             ("UMEM peak GPU upload bytes (MiB)", self.umem_upload_peak),
+            ("UMEM large shared trial (MiB)", self.largest_shared_trial),
             ("Peak tracked host copies (MiB)", self.copy_bytes_peak),
             (
                 "Peak windows within those copies (MiB)",
@@ -502,6 +537,13 @@ impl Run {
                 out,
                 "{label}: D3D12 system buffer retries after reclaiming idle storage: {recovered} recovered, {failed} failed."
             );
+        }
+        for (class, &[host, gpu, shared]) in &self.backing_peaks {
+            let mib = |bytes| bytes as f64 / 1048576.0;
+            let _ = writeln!(out, "{label} UMEM {class} peaks (MiB): host copy {:.2}, GPU copy {:.2}, shared {:.2}", mib(host), mib(gpu), mib(shared));
+        }
+        for ((class, reason), bytes) in &self.placement_refusals {
+            let _ = writeln!(out, "{label} UMEM {class} placement refused for {reason}: {bytes} bytes requested");
         }
         if let Some([placed, asked, bar, asked_bar]) = self.placement {
             let _ = writeln!(
@@ -600,6 +642,21 @@ mod tests {
         assert_eq!(run.physical_low, Some(1800.0));
         assert_eq!(run.commit_low, Some(2000.0));
         assert_eq!(run.umem_in_place_peak, Some(512.0));
+    }
+
+    #[test]
+    fn keeps_backing_peaks_and_does_not_add_cumulative_refusals() {
+        let log = concat!(
+            "INFO UMEM buffer backing class=\"title_buffer\" peak_host_copy_bytes=30 peak_gpu_copy_bytes=20 peak_shared_bytes=0\n",
+            "INFO UMEM buffer backing class=title_buffer peak_host_copy_bytes=30 peak_gpu_copy_bytes=20 peak_shared_bytes=40\n",
+            "INFO UMEM placement refusals class=title_buffer reason=async_submission requested_bytes=100\n",
+            "INFO UMEM placement refusals class=title_buffer reason=async_submission requested_bytes=150\n",
+            "INFO UMEM large title buffer shared bytes=134217728 start=0x34000000\n",
+        );
+        let run = summarize(log.as_bytes(), 0).unwrap();
+        assert_eq!(run.backing_peaks["title_buffer"], [30, 20, 40]);
+        assert_eq!(run.placement_refusals[&("title_buffer".into(), "async_submission".into())], 150);
+        assert_eq!(run.largest_shared_trial, Some(128.0));
     }
 
     #[test]

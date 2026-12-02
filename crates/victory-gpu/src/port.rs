@@ -83,6 +83,7 @@ struct Region {
     start: u64,
     end: u64,
     heap: ID3D12Heap,
+    view: usize,
 }
 
 // SAFETY: D3D12 heaps are free-threaded.
@@ -151,7 +152,7 @@ pub(crate) fn place_in(device: &ID3D12Device, start: u64, len: u64, low: bool) -
     let i = match regions.iter().position(|r| r.start <= at && end <= r.end) {
         Some(i) => i,
         None => {
-            let region = open_region(device, at, end, low)?;
+            let region = open_region(device, at, end, low, false)?;
             regions.push(region);
             let n = regions.len() - 1;
             let r = &regions[n];
@@ -168,11 +169,89 @@ pub(crate) fn place_in(device: &ID3D12Device, start: u64, len: u64, low: bool) -
     Ok(Placed { buffer, heap: region.heap.clone(), gpu, bias: start - at })
 }
 
+/// Try one aligned, large title buffer in the 32-bit graphics page pool.
+pub(crate) fn try_large_buffer(start: u64, len: u64) -> Option<(Placed, usize)> {
+    use crate::umem::{BufferClass, Refusal};
+    if !crate::umem::try_large_buffer() || !victory_umem::place::large_buffer_candidate(start, len) {
+        return None;
+    }
+    let placed = (|| {
+        if crate::host::late() {
+            return Err(Refusal::Async);
+        }
+        // The remapper takes title-memory and buffer-table locks in that order.
+        // This lookup owns the buffer table, so only try the mapping lock.
+        let _reading = crate::watch::title_memory_reading_now().ok_or(Refusal::MappingBusy)?;
+        // A successful independent view is retained for the process, so cap
+        // the trial at one, even if the game later replaces the mapping.
+        static BOUND: Mutex<bool> = Mutex::new(false);
+        let mut bound = BOUND.lock().unwrap_or_else(|e| e.into_inner());
+        if *bound || len > crate::inplace::remaining_bytes() {
+            return Err(Refusal::Budget);
+        }
+        let host = crate::host::made_host().ok_or(Refusal::Host)?;
+        let region = open_region(&host.device, start, start + len, true, true).map_err(|(code, why)| {
+            tracing::debug!(%why, "opening large shared title buffer");
+            refusal(code)
+        })?;
+        let buffer = match place_large_resource(&host.device, &region.heap, len) {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                let Region { heap, view, .. } = region;
+                drop(heap);
+                // SAFETY: the temporary view has no placed resource and its heap is gone.
+                unsafe { mem::UnmapViewOfFile(mem::MEMORY_MAPPED_VIEW_ADDRESS { Value: view as *mut _ }) };
+                tracing::debug!(%error, "creating large shared title buffer");
+                return Err(Refusal::Host);
+            }
+        };
+        // SAFETY: a live buffer of the entire region.
+        let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+        *bound = true;
+        crate::inplace::counted(false, len);
+        tracing::info!(bytes = len, start = format_args!("{start:#x}"), "UMEM large title buffer shared");
+        Ok((Placed { buffer, heap: region.heap, gpu, bias: 0 }, region.view))
+    })();
+    match placed {
+        Ok(shared) => Some(shared),
+        Err(reason) => {
+            crate::umem::refused(BufferClass::Buffer, reason, len);
+            tracing::info!(?reason, bytes = len, "UMEM large title buffer using normal placement");
+            None
+        }
+    }
+}
+
+fn place_large_resource(device: &ID3D12Device, heap: &ID3D12Heap, len: u64) -> windows::core::Result<ID3D12Resource> {
+    let buffer = crate::inplace::place(device, heap, 0, len)?;
+    const BACKING: windows::core::GUID = windows::core::GUID::from_u128(0x7f69_540f_05ba_4ab9_b705_f613_987c_a53c);
+    // SAFETY: both objects are live. Slots can retain the resource after the
+    // shadow goes away, so the resource also takes a reference to its heap.
+    unsafe { buffer.SetPrivateDataInterface(&BACKING, heap)? };
+    Ok(buffer)
+}
+
+pub(crate) fn refusal(code: usize) -> crate::umem::Refusal {
+    use crate::umem::Refusal;
+    match code {
+        3 => Refusal::Scattered,
+        4 => Refusal::Uncommitted,
+        _ => Refusal::Host,
+    }
+}
+
 /// Opens the stretch around `[at, end)` (64 KiB aligned) as a heap through
 /// a view of ours of the same pages.
-fn open_region(device: &ID3D12Device, at: u64, end: u64, low: bool) -> Result<Region, (usize, String)> {
-    let Some((first, bytes, section, offset)) = stretch(at as usize, (end - at) as usize) else {
-        return Err((3, format!("not one stretch of a section: {:?}", cover(at as usize, (end - at) as usize))));
+fn open_region(device: &ID3D12Device, at: u64, end: u64, low: bool, exact: bool) -> Result<Region, (usize, String)> {
+    let coverage = || cover(at as usize, (end - at) as usize);
+    let (first, bytes, section, offset) = if exact {
+        match coverage() {
+            crate::inplace::Cover::Run(section, offset) => (at as usize, (end - at) as usize, section, offset),
+            found => return Err((3, format!("not one run of a section: {found:?}"))),
+        }
+    } else {
+        stretch(at as usize, (end - at) as usize)
+            .ok_or_else(|| (3, format!("not one stretch of a section: {:?}", coverage())))?
     };
     // The whole stretch, kept to what may be ported: the next buffer in it
     // finds the region made.
@@ -217,7 +296,7 @@ fn open_region(device: &ID3D12Device, at: u64, end: u64, low: bool) -> Result<Re
             );
             // shortcut: the view stays mapped for good (the heap holds its
             // pages while anything names it).
-            Ok(Region { start: first, end: first + bytes, heap })
+            Ok(Region { start: first, end: first + bytes, heap, view })
         }
         Err(e) => {
             unmap();
@@ -387,13 +466,24 @@ mod tests {
             let second = place_in(&device, base + 6 * K as u64, 100, true).unwrap_or_else(|e| panic!("not placed: {e:?}"));
             assert_eq!(REGIONS.lock().unwrap().len(), regions, "one region for the stretch");
             assert_eq!(second.bias, 0);
-            // The title's views may change under the heap.
+            // The trial opens only the requested run and keeps the old backing
+            // independently of later changes to the game's virtual mappings.
             drop((placed, second));
             forget(base as usize, 8 * K);
+            let from = base + 2 * K as u64;
+            let exact = open_region(&device, from, from + 2 * K as u64, true, true).unwrap();
+            assert_eq!((exact.start, exact.end), (from, from + 2 * K as u64));
+            let exact_buffer = place_large_resource(&device, &exact.heap, 2 * K as u64).unwrap();
+            let expected = std::slice::from_raw_parts(from as *const u8, 2 * K).to_vec();
+            let Region { heap, view: exact_view, .. } = exact;
+            drop(heap);
             for view in views {
                 assert!(mem::UnmapViewOfFile2(process, view, mem::MEM_PRESERVE_PLACEHOLDER) != 0, "the title's own view can be unmapped");
             }
             crate::inplace::views_gone(base as usize, 8 * K);
+            assert_eq!(rig.fetch(&exact_buffer, 0, 2 * K).unwrap(), expected);
+            drop(exact_buffer);
+            assert_ne!(mem::UnmapViewOfFile(mem::MEMORY_MAPPED_VIEW_ADDRESS { Value: exact_view as *mut _ }), 0);
             mem::VirtualFree(hole.cast(), 0, mem::MEM_RELEASE);
             mem::VirtualFree(hole.add(3 * K).cast(), 0, mem::MEM_RELEASE);
             windows_sys::Win32::Foundation::CloseHandle(section);

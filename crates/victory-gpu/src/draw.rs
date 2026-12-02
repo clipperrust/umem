@@ -1448,11 +1448,15 @@ impl State {
     /// The title address the view at dword `dword` of the table in root
     /// slot `slot` starts at, 0 without one.
     fn view_address(&self, compute: bool, slot: u8, dword: u32) -> u64 {
+        self.title_table_view(compute, slot, dword)
+            .and_then(|view| crate::descriptor::host::view_address(&view))
+            .unwrap_or(0)
+    }
+
+    fn title_table_view(&self, compute: bool, slot: u8, dword: u32) -> Option<View> {
         match self.roots_ref(compute).get(usize::from(slot)) {
-            Some(&Root::Table(table)) => crate::descriptor::view(table + u64::from(dword) * 4)
-                .and_then(|view| crate::descriptor::host::view_address(&view))
-                .unwrap_or(0),
-            _ => 0,
+            Some(&Root::Table(table)) => crate::descriptor::view(table + u64::from(dword) * 4),
+            _ => None,
         }
     }
 
@@ -1492,12 +1496,31 @@ impl State {
                 _ => {}
             }
         }
+        let mut read_ranges = Vec::new();
+        let prepare_ranges = use_ == crate::memory::Use::Reads && crate::memory::prepare_known_ranges();
         for u in &t.host.user_data {
-            if u.root == RootType::Other(victory_shader::emit::USER_VIEW_ADDRESS) {
-                addresses.push(self.view_address(compute, u.slot, u.dword));
+            if u.root != RootType::Other(victory_shader::emit::USER_VIEW_ADDRESS) {
+                continue;
             }
+            let view = self.title_table_view(compute, u.slot, u.dword);
+            let range = if prepare_ranges {
+                view.as_ref().and_then(crate::descriptor::host::read_buffer_range)
+            } else {
+                None
+            };
+            let address = range.map(|range| range.0)
+                .or_else(|| view.as_ref().and_then(crate::descriptor::host::view_address))
+                .unwrap_or(0);
+            addresses.push(address);
+            read_ranges.extend(range);
         }
-        crate::memory::ready(list, heap, &addresses, &written, &constants, use_, t.threads)
+        let inputs = crate::memory::AddressInputs {
+            addresses: &addresses,
+            written: &written,
+            constants: &constants,
+            read_ranges: &read_ranges,
+        };
+        crate::memory::ready(list, heap, inputs, use_, t.threads)
     }
 
     /// The bound heap holding `handle`.

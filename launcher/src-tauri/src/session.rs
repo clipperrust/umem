@@ -463,16 +463,28 @@ impl Launcher {
         } = session;
         let started = Instant::now();
         let report = folder.join("session.txt");
-        let _ = fs::write(
-            &report,
-            format!(
-                "VIctory Launcher {}\nAction: {}\nConsole profile: {}\nSafe mode: {}\n",
-                env!("CARGO_PKG_VERSION"),
-                action.name(),
-                options.console,
-                safe_mode,
-            ),
+        let mut header = format!(
+            "VIctory Launcher {}\nAction: {}\nConsole profile: {}\nSafe mode: {}\n",
+            env!("CARGO_PKG_VERSION"),
+            action.name(),
+            options.console,
+            safe_mode,
         );
+        for key in [
+            "VICTORY_UMEM",
+            "VICTORY_LOW_MEMORY",
+            "VICTORY_LATE_WAIT",
+            "VICTORY_PORT_CONSTANTS",
+            "VICTORY_UMEM_LARGE_BUFFERS",
+            "VICTORY_UMEM_RESIDENCY",
+            "VICTORY_UMEM_PREFETCH",
+        ] {
+            if let Some(value) = environment.get(key) {
+                use std::fmt::Write as _;
+                let _ = writeln!(header, "{key}={value}");
+            }
+        }
+        let _ = fs::write(&report, header);
         let (outcome, detail) =
             match self.run_steps(&engine, &game, &folder, &environment, steps, &stop) {
                 Ok(outcome) => (outcome, None),
@@ -889,6 +901,51 @@ mod tests {
         assert_eq!(candidate["VICTORY_LOW_MEMORY"], "1");
         let safe = options.environment(Action::MemoryTest, true, base).unwrap();
         assert_eq!(safe["VICTORY_LOW_MEMORY"], "0");
+    }
+
+    #[test]
+    fn umem_controls_persist_and_work_in_recorded_runs() {
+        let directory = tempfile::tempdir().unwrap();
+        let base = directory.path();
+        let old: Options = serde_json::from_str(r#"{"lowMemory":true}"#).unwrap();
+        let defaults = old.environment(Action::MemoryTest, false, base).unwrap();
+        let switches = [
+            "VICTORY_UMEM_LARGE_BUFFERS",
+            "VICTORY_UMEM_RESIDENCY",
+            "VICTORY_UMEM_PREFETCH",
+        ];
+        assert!(switches.iter().all(|key| !defaults.contains_key(*key)));
+        assert!(!defaults.contains_key("VICTORY_LATE_WAIT"));
+        let options = Options {
+            memory_plan: "place".into(),
+            wait_for_gpu: true,
+            umem_large_buffers: true,
+            umem_residency: true,
+            umem_prefetch: true,
+            ..old
+        };
+        Launcher::new(base.into()).save_options(options).unwrap();
+        let options = Launcher::new(base.into()).options();
+        let test = options.environment(Action::MemoryTest, false, base).unwrap();
+        for key in switches {
+            assert_eq!(test[key], "1");
+        }
+        assert_eq!(test["VICTORY_LOW_MEMORY"], "1");
+        assert_eq!(test["VICTORY_UMEM"], "place");
+        assert_eq!(test["VICTORY_LATE_WAIT"], "0");
+        let safe = options.environment(Action::Play, true, base).unwrap();
+        assert!(switches.iter().all(|key| !safe.contains_key(*key)));
+        assert!(!safe.contains_key("VICTORY_LATE_WAIT"));
+
+        let legacy = Options {
+            more: "VICTORY_UMEM_PREFETCH=1\nVICTORY_LATE_WAIT=0".into(),
+            ..Options::default()
+        };
+        let play = legacy.environment(Action::Play, false, base).unwrap();
+        assert_eq!(play["VICTORY_UMEM_PREFETCH"], "1");
+        assert_eq!(play["VICTORY_LATE_WAIT"], "0");
+        let safe = legacy.environment(Action::Play, true, base).unwrap();
+        assert!(!safe.contains_key("VICTORY_UMEM_PREFETCH"));
     }
 
     #[test]

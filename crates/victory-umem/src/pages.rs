@@ -118,9 +118,30 @@ fn mask(from: u64, to: u64) -> u64 {
     high & !((1 << from) - 1)
 }
 
+/// Additional pages of a view after the page containing its first byte.
+/// `page_limit` is exclusive. Reject a range with an overflowing end.
+pub fn following_pages(address: u64, bytes: u64, page_bytes: u64, page_limit: u64, max_pages: u64) -> std::ops::Range<u64> {
+    let Some(end) = address.checked_add(bytes).filter(|_| bytes != 0 && page_bytes != 0) else { return 0..0 };
+    let first = (address / page_bytes + 1).min(page_limit);
+    let end = end.div_ceil(page_bytes).min(page_limit).min(first.saturating_add(max_pages));
+    first..end
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn following_pages_stay_inside_the_view_and_budget() {
+        const PAGE: u64 = 65536;
+        let pages = |address, bytes, limit| following_pages(address, bytes, PAGE, 20, limit).collect::<Vec<_>>();
+        assert_eq!(pages(PAGE - 1, 2, 5), [1]);
+        assert_eq!(pages(PAGE, PAGE, 5), []);
+        assert_eq!(pages(PAGE, 3 * PAGE, 1), [2]);
+        assert_eq!(pages(18 * PAGE, 8 * PAGE, 10), [19]);
+        assert!(pages(u64::MAX, 2, 10).is_empty());
+        assert!(pages(0, 0, 10).is_empty());
+    }
 
     #[test]
     fn marks_every_page_a_write_touches_and_nothing_past_the_end() {

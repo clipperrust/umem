@@ -251,6 +251,21 @@ async function openSettings() {
 }
 
 settingsForm.addEventListener("input", markSettingsDirty);
+const { memoryPlan, waitForGpu, lowMemory, umemLargeBuffers, umemResidency } = settingsForm.elements;
+umemLargeBuffers.addEventListener("change", () => {
+  if (umemLargeBuffers.checked) {
+    memoryPlan.value = "place";
+    waitForGpu.checked = true;
+  }
+});
+for (const field of [memoryPlan, waitForGpu]) {
+  field.addEventListener("change", () => {
+    if (memoryPlan.value !== "place" || !waitForGpu.checked) umemLargeBuffers.checked = false;
+  });
+}
+umemResidency.addEventListener("change", () => {
+  if (umemResidency.checked) lowMemory.checked = true;
+});
 settingsForm.elements.fsr.addEventListener("change", () => {
   if (settingsForm.elements.fsr.value) {
     settingsForm.elements.console.value = "series-x";

@@ -151,6 +151,16 @@ pub fn admit_upload_arena(bytes: u64, held: u64, in_place_room: u64, asynchronou
     }
 }
 
+/// The large graphics heap trial is limited to aligned 32-bit buffer views.
+pub fn large_buffer_candidate(start: u64, bytes: u64) -> bool {
+    const MIB: u64 = 1 << 20;
+    start != 0
+        && start.is_multiple_of(64 << 10)
+        && bytes.is_multiple_of(64 << 10)
+        && (128 * MIB..=256 * MIB).contains(&bytes)
+        && start.checked_add(bytes).is_some_and(|end| end <= 1 << 32)
+}
+
 /// GPU upload buffers reserve whole 64 KiB allocation units.
 pub fn bar_charge(bytes: u64) -> u64 {
     bytes.checked_next_multiple_of(1 << 16).unwrap_or(u64::MAX)
@@ -292,6 +302,19 @@ pub fn cost(adapter: &Adapter, uses: &[Use], placements: &[Placement]) -> Cost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_large_buffer_trial_covers_only_aligned_ranges_in_the_graphics_heap() {
+        const MIB: u64 = 1 << 20;
+        assert!(large_buffer_candidate(0x34e1_0000, 174 * MIB));
+        assert!(large_buffer_candidate((1 << 32) - 256 * MIB, 256 * MIB));
+        assert!(!large_buffer_candidate((1 << 32) - 128 * MIB + (64 << 10), 128 * MIB));
+        assert!(!large_buffer_candidate(0x34e1_0001, 174 * MIB));
+        assert!(!large_buffer_candidate(0x34e1_0000, 174 * MIB - 1));
+        assert!(!large_buffer_candidate(0x34e1_0000, 64 * MIB));
+        assert!(!large_buffer_candidate(0x34e1_0000, 257 * MIB));
+        assert!(!large_buffer_candidate(u64::MAX - 65535, 174 * MIB));
+    }
 
     #[test]
     fn shared_upload_admission_respects_both_limits_and_submission_lifetime() {

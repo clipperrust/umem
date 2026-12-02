@@ -578,10 +578,12 @@ pub(crate) fn let_go_idle(policy: Option<victory_umem::reclaim::Policy>) {
             (key, Entry {
                 bytes: staging.bytes,
                 used,
-                lifetime: crate::residency::cache_lifetime(used, held, policy),
+                local_bytes: 0,
+                activity: 0,
+                lifetime: crate::residency::cache_lifetime(used, held, policy, false),
             })
         }).unzip();
-        let selection = select(&entries, policy.staging);
+        let selection = select(&entries, policy.staging, 0);
         let count = selection.indices.len() as u64;
         for index in selection.indices {
             map.remove(&keys[index]);

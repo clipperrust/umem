@@ -109,6 +109,23 @@ const FAULTS_ALL: usize = 2048;
 /// Frames over which every page is looked at once.
 const SWEEP: usize = 128;
 
+/// Bounds on extra descriptor-page work. Allocated arenas are reused.
+const PREPARE_PER_VIEW: u64 = 16;
+const PREPARE_PER_FRAME: u64 = 64;
+const PREPARED_ARENA_PAGES: usize = 512;
+
+pub(crate) fn prepare_known_ranges() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_UMEM_PREFETCH").is_some_and(|v| v == "1"))
+}
+
+pub(crate) struct AddressInputs<'a> {
+    pub(crate) addresses: &'a [u64],
+    pub(crate) written: &'a [u64],
+    pub(crate) constants: &'a [u32],
+    pub(crate) read_ranges: &'a [(u64, u64)],
+}
+
 /// What a draw or dispatch does with title memory by address.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Use {
@@ -178,6 +195,8 @@ struct Memory {
     frame: u64,
     /// Pages asked for this frame that are not the title's memory.
     refused: std::collections::HashSet<u64>,
+    prepare_left: u64,
+    prepared_arena_pages: usize,
     stats: Stats,
     #[cfg(feature = "diagnostics")]
     dump: dump::Dump,
@@ -203,6 +222,8 @@ struct Stats {
     /// view, a structure named in upload memory.
     came: [u64; 4],
     micros: u64,
+    prepare_checks: u64,
+    prepared: u64,
 }
 
 // SAFETY: the mappings are of memory the struct owns; all access is under
@@ -253,6 +274,8 @@ impl Memory {
             heaps: HashMap::new(),
             frame: u64::MAX,
             refused: Default::default(),
+            prepare_left: PREPARE_PER_FRAME,
+            prepared_arena_pages: 0,
             stats: Stats::default(),
             #[cfg(feature = "diagnostics")]
             dump: Default::default(),
@@ -280,7 +303,7 @@ impl Memory {
     /// Whether `page` can be given a place: in the directory, not turned down
     /// this frame, and the title's GPU memory. (A shader's pointer, or a
     /// constant taken for an address, may be anything.)
-    fn possible(&mut self, page: u64) -> bool {
+    fn possible(&mut self, page: u64, remember_failure: bool) -> bool {
         // Not the last entry: addresses past the directory read it, and it
         // stays empty.
         if page < 0x1_0000 || page >= u64::from(MEMORY_PAGES) - 1 || self.refused.contains(&page) {
@@ -289,7 +312,7 @@ impl Memory {
         let at = (page * PAGE) as usize;
         let ours = crate::texture::committed(at as *const u8, PAGE as usize)
             && crate::watch::writes(at, at + PAGE as usize, true).is_some();
-        if !ours {
+        if !ours && remember_failure {
             self.refused.insert(page);
             self.stats.unknown += 1;
         }
@@ -321,17 +344,20 @@ impl Memory {
     /// Gives `page` a place, if it has none and the memory is the title's;
     /// whether it has one then.
     fn map(&mut self, page: u64) -> bool {
+        self.map_page(page, true)
+    }
+
+    fn map_page(&mut self, page: u64, grow: bool) -> bool {
         if self.copy_of(page).is_some() {
             return true;
         }
-        if !self.possible(page) {
+        if !self.possible(page, grow) {
             return false;
         }
         let start = page * PAGE;
         if crate::shadow::in_buffer(start, PAGE).is_some() {
-            let Some(shadow) = crate::shadow::find(start, PAGE) else {
-                return false;
-            };
+            let shadow = if grow { crate::shadow::find(start, PAGE) } else { crate::shadow::peek(start, PAGE) };
+            let Some(shadow) = shadow else { return false };
             let fresh = !self.numbers.contains_key(&(Arc::as_ptr(&shadow) as usize));
             let Some(n) = self.number(shadow.clone()) else {
                 return false;
@@ -360,6 +386,9 @@ impl Memory {
         // Small title buffers in it: what the builder stores in them comes
         // back, so title memory itself.
         if self.windows < WINDOWS && crate::shadow::small_buffer_in(start, PAGE, BACK) {
+            if !grow {
+                return false;
+            }
             if let Some(shadow) = crate::shadow::by_address(start, PAGE)
                 && let Some(n) = self.number(shadow)
             {
@@ -374,11 +403,14 @@ impl Memory {
             ONCE.call_once(|| tracing::warn!(MOST, "title memory by address: no more pages are taken; others read zeros"));
             return false;
         }
+        if !grow && (self.free.len() <= SPARE / 2 || self.prepared_arena_pages >= PREPARED_ARENA_PAGES) {
+            return false;
+        }
         if let Some((copy, at)) = self.free.pop() {
             self.hold(page, at, copy);
             return true;
         }
-        if !self.another() {
+        if !grow || !self.another() {
             return false;
         }
         let Some((copy, at)) = self.free.pop() else {
@@ -497,6 +529,36 @@ impl Memory {
             end += 1;
         }
         self.bring(first, end);
+    }
+
+    /// Warm extra pages of explicit read-only views before their slots are
+    /// published. Ordinary dispatch and fault mapping may still grow storage.
+    fn prepare_ranges(&mut self, list: &HostList, ranges: &[(u64, u64)]) {
+        for &(address, bytes) in ranges {
+            if self.prepare_left == 0 {
+                break;
+            }
+            let pages = victory_umem::pages::following_pages(
+                address, bytes, PAGE, u64::from(MEMORY_PAGES) - 1,
+                PREPARE_PER_VIEW.min(self.prepare_left),
+            );
+            if pages.is_empty() || !list.first_use(usize::MAX - (7 << 33) - pages.start as usize) {
+                continue;
+            }
+            self.prepare_left -= pages.end - pages.start;
+            self.stats.prepare_checks += pages.end - pages.start;
+            for page in pages {
+                if self.copy_of(page).is_some() {
+                    continue;
+                }
+                let before = self.pages.len();
+                if self.map_page(page, false) {
+                    self.prepared_arena_pages += self.pages.len() - before;
+                    self.stats.prepared += 1;
+                    self.bring(page, page + 1);
+                }
+            }
+        }
     }
 
     /// Takes the pages `[first, end)` that are in arenas from title memory
@@ -761,6 +823,13 @@ impl Memory {
         }
         let frames = self.frame.wrapping_sub(frame).max(1) as f64;
         let s = std::mem::take(&mut self.stats);
+        if s.prepare_checks != 0 {
+            tracing::info!(
+                checked_pages = s.prepare_checks, prepared_pages = s.prepared, fault_notes = s.faults,
+                prepared_arena_bytes = self.prepared_arena_pages as u64 * PAGE,
+                "UMEM shader address preparation"
+            );
+        }
         tracing::info!(
             "title memory by address: {} pages ({} MB) in {} arenas, {} copies in all; per frame {:.0} dispatches that read, {:.0} that build, \
              {:.1} pages that had no copy, {:.1} pages turned down, {:.1} results brought back; {:.0} pages looked at, {:.1} KB changed, \
@@ -897,12 +966,11 @@ fn merge(title: &[u8; PIECE], ours: &mut [u8], never: bool) -> usize {
 pub(crate) fn ready(
     list: &HostList,
     heap: &HostHeap,
-    addresses: &[u64],
-    written: &[u64],
-    constants: &[u32],
+    inputs: AddressInputs<'_>,
     use_: Use,
     threads: Option<[u32; 3]>,
 ) -> Option<Ready> {
+    let AddressInputs { addresses, written, constants, read_ranges } = inputs;
     let mut guard = MEMORY.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
         *guard = Memory::new();
@@ -912,6 +980,7 @@ pub(crate) fn ready(
     if m.frame != frame {
         m.frame = frame;
         m.refused.clear();
+        m.prepare_left = PREPARE_PER_FRAME;
         m.take_faults();
         m.look_again();
         m.report();
@@ -962,7 +1031,7 @@ pub(crate) fn ready(
         if builds
             && list.first_use(usize::MAX - (3 << 33) - (at >> 8) as usize)
             && crate::shadow::in_buffer(at, 1).is_none()
-            && m.possible(at / PAGE)
+            && m.possible(at / PAGE, true)
         {
             // What it needs, as far as it is known now; the rest when the
             // list is submitted ([`Memory::land`]).
@@ -1025,6 +1094,7 @@ pub(crate) fn ready(
     for (sum, n) in m.stats.came.iter_mut().zip(came) {
         *sum += n;
     }
+    m.prepare_ranges(list, read_ranges);
     let key = std::ptr::from_ref(heap) as usize;
     let (base, made) = match m.heaps.get(&key) {
         Some(&run) => run,

@@ -127,8 +127,7 @@ pub(crate) fn place_upload_arena(device: &ID3D12Device, base: usize, bytes: u64)
     Ok(Placed { buffer, heap, gpu, bias: 0 })
 }
 
-pub(crate) fn upload_room() -> u64 {
-    // Arenas live for the process. Limit how much title memory they can pin.
+pub(crate) fn remaining_bytes() -> u64 {
     most().saturating_sub(STATS[1].load(Ordering::Relaxed)).saturating_sub(STATS[3].load(Ordering::Relaxed))
 }
 
@@ -191,38 +190,42 @@ pub(crate) fn place_for(start: u64, len: u64, window: bool) -> Option<Placed> {
 /// [`level`] says: view memory through a view of ours over the same pages
 /// (`crate::port::place_in`, anywhere in the address space, so the title's
 /// own views stay free to change), private memory committed whole opened
-/// where it lies. Within [`most`]. `None`: a copy, as before.
+/// where it lies. Within [`most`]. Reports a refusal when it cannot share.
 ///
 /// A title buffer only while submissions are waited for (not with
 /// `crate::host::late`), as for [`level`] 2: the plan keeps regions shaders
 /// write out of place on a discrete card, but it knows them only from what
 /// earlier runs saw. Windows (which shaders do not write) either way.
-pub(crate) fn place_planned(start: u64, len: u64, window: bool) -> Option<Placed> {
+pub(crate) fn place_planned(start: u64, len: u64, window: bool) -> Result<Placed, crate::umem::Refusal> {
+    use crate::umem::Refusal;
     if !victory_umem::place::can_open_in_place(crate::host::late(), window) {
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| tracing::info!("title buffers the plan puts in place are copied: submissions are not waited for (VICTORY_LATE_WAIT or the relay); windows are placed"));
-        return None;
+        return Err(Refusal::Async);
     }
-    if STATS[1].load(Ordering::Relaxed) + STATS[3].load(Ordering::Relaxed) + len > most() {
+    if len > remaining_bytes() {
         STATS[6].fetch_add(1, Ordering::Relaxed);
-        return None;
+        return Err(Refusal::Budget);
     }
-    let host = crate::host::host()?;
-    let placed = if cover(start as usize, len as usize) != Cover::None {
-        crate::port::place_in(&host.device, start, len, false).map_err(|(_, why)| why)
-    } else {
-        place_part(&host.device, start, len).map_err(|e| e.map_or_else(|| "not private memory committed whole".to_owned(), |e| e.to_string()))
+    let host = crate::host::host().ok_or(Refusal::Host)?;
+    let placed = match cover(start as usize, len as usize) {
+        Cover::Run(..) => crate::port::place_in(&host.device, start, len, false).map_err(|(code, why)| (crate::port::refusal(code), why)),
+        Cover::None => place_part(&host.device, start, len).map_err(|error| match error {
+            Some(error) => (Refusal::Host, error.to_string()),
+            None => (Refusal::Uncommitted, "not private memory committed whole".to_owned()),
+        }),
+        Cover::Holes | Cover::Scattered => Err((Refusal::Scattered, "title views do not cover one run".to_owned())),
     };
     match placed {
         Ok(placed) => {
             counted(window, len);
-            Some(placed)
+            Ok(placed)
         }
-        Err(why) => {
+        Err((reason, why)) => {
             if STATS[5].fetch_add(1, Ordering::Relaxed) < 16 {
-                tracing::info!(start = format_args!("{start:#x}"), len, window, why, "planned in place, but not opened: a copy instead");
+                tracing::info!(start = format_args!("{start:#x}"), len, why, "planned in place, but not opened: a copy instead");
             }
-            None
+            Err(reason)
         }
     }
 }

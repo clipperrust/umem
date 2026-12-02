@@ -17,6 +17,10 @@ pub struct Options {
     pub affinity: String,
     pub memory_plan: String,
     pub low_memory: bool,
+    pub wait_for_gpu: bool,
+    pub umem_large_buffers: bool,
+    pub umem_residency: bool,
+    pub umem_prefetch: bool,
     pub gpu_read_only: String,
     pub fsr: String,
     pub upscaler: String,
@@ -50,6 +54,10 @@ impl Default for Options {
             affinity: String::new(),
             memory_plan: String::new(),
             low_memory: false,
+            wait_for_gpu: false,
+            umem_large_buffers: false,
+            umem_residency: false,
+            umem_prefetch: false,
             gpu_read_only: "off".into(),
             fsr: String::new(),
             upscaler: String::new(),
@@ -236,6 +244,10 @@ impl Options {
             (self.fast_frames, "VICTORY_FRAME_INTERVAL_MS", "16.667"),
             (self.keyboard_mouse, "VICTORY_KBM_GTA", "1"),
             (self.invert_mouse, "VICTORY_MOUSE_INVERT_Y", "1"),
+            (self.wait_for_gpu && !safe_mode, "VICTORY_LATE_WAIT", "0"),
+            (self.umem_large_buffers, "VICTORY_UMEM_LARGE_BUFFERS", "1"),
+            (self.umem_residency, "VICTORY_UMEM_RESIDENCY", "1"),
+            (self.umem_prefetch, "VICTORY_UMEM_PREFETCH", "1"),
         ] {
             if enabled {
                 environment.insert(switch.into(), value.into());
@@ -299,12 +311,15 @@ impl Options {
             }
         }
         if safe_mode {
-            environment.remove("VICTORY_FRAMEGEN");
             for key in [
+                "VICTORY_FRAMEGEN",
                 "VICTORY_THIN",
                 "VICTORY_JOIN_PARTS",
                 "VICTORY_UPLOAD_AHEAD",
                 "VICTORY_CALLERS",
+                "VICTORY_UMEM_LARGE_BUFFERS",
+                "VICTORY_UMEM_RESIDENCY",
+                "VICTORY_UMEM_PREFETCH",
             ] {
                 environment.remove(key);
             }

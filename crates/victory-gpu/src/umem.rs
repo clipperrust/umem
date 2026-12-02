@@ -149,6 +149,131 @@ impl Drop for Applied {
     }
 }
 
+/// Buffer roles counted separately in the session report.
+#[derive(Clone, Copy)]
+pub(crate) enum BufferClass {
+    Buffer,
+    Window,
+    ExactView,
+    AddressBuffer,
+    UploadArena,
+}
+
+impl BufferClass {
+    const ALL: [Self; 5] = [Self::Buffer, Self::Window, Self::ExactView, Self::AddressBuffer, Self::UploadArena];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Buffer => "title_buffer",
+            Self::Window => "title_window",
+            Self::ExactView => "exact_view",
+            Self::AddressBuffer => "address_buffer",
+            Self::UploadArena => "command_upload",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Refusal {
+    Async,
+    Budget,
+    MappingBusy,
+    Scattered,
+    Uncommitted,
+    Host,
+    GpuUploadUnavailable,
+}
+
+impl Refusal {
+    const ALL: [Self; 7] = [
+        Self::Async, Self::Budget, Self::MappingBusy, Self::Scattered,
+        Self::Uncommitted, Self::Host, Self::GpuUploadUnavailable,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Async => "async_submission",
+            Self::Budget => "in_place_budget",
+            Self::MappingBusy => "mapping_busy",
+            Self::Scattered => "noncontiguous_backing",
+            Self::Uncommitted => "uncommitted_backing",
+            Self::Host => "host_refused",
+            Self::GpuUploadUnavailable => "gpu_upload_unavailable",
+        }
+    }
+}
+
+struct BackingTotals {
+    live: [AtomicU64; 3],
+    peak: [AtomicU64; 3],
+    refused_bytes: [AtomicU64; Refusal::ALL.len()],
+}
+
+static BACKING: [BackingTotals; BufferClass::ALL.len()] = [const {
+    BackingTotals {
+        live: [const { AtomicU64::new(0) }; 3],
+        peak: [const { AtomicU64::new(0) }; 3],
+        refused_bytes: [const { AtomicU64::new(0) }; Refusal::ALL.len()],
+    }
+}; BufferClass::ALL.len()];
+
+/// Requested backing sizes, counted for the lifetime of the shadow. A GPU
+/// buffer's size here does not say whether Windows currently keeps it in VRAM.
+pub(crate) struct Backing {
+    class: BufferClass,
+    bytes: [u64; 3],
+}
+
+impl Backing {
+    pub(crate) fn new(class: BufferClass, host_copy: u64, gpu_copy: u64, shared: u64) -> Option<Self> {
+        if !on() {
+            return None;
+        }
+        let bytes = [host_copy, gpu_copy, shared];
+        let totals = &BACKING[class as usize];
+        for (i, bytes) in bytes.into_iter().enumerate().filter(|&(_, bytes)| bytes != 0) {
+            let live = totals.live[i].fetch_add(bytes, Relaxed) + bytes;
+            totals.peak[i].fetch_max(live, Relaxed);
+        }
+        Some(Self { class, bytes })
+    }
+}
+
+impl Drop for Backing {
+    fn drop(&mut self) {
+        let totals = &BACKING[self.class as usize];
+        for (i, bytes) in self.bytes.into_iter().enumerate().filter(|&(_, bytes)| bytes != 0) {
+            totals.live[i].fetch_sub(bytes, Relaxed);
+        }
+    }
+}
+
+pub(crate) fn refused(class: BufferClass, reason: Refusal, bytes: u64) {
+    BACKING[class as usize].refused_bytes[reason as usize].fetch_add(bytes, Relaxed);
+}
+
+fn report_backing() {
+    for (class, totals) in BufferClass::ALL.into_iter().zip(&BACKING) {
+        let [host_copy_bytes, gpu_copy_bytes, shared_bytes] = totals.live.each_ref().map(|n| n.load(Relaxed));
+        let [peak_host_copy_bytes, peak_gpu_copy_bytes, peak_shared_bytes] = totals.peak.each_ref().map(|n| n.load(Relaxed));
+        if peak_host_copy_bytes | peak_gpu_copy_bytes | peak_shared_bytes != 0 {
+            tracing::info!(class = class.name(), host_copy_bytes, gpu_copy_bytes, shared_bytes,
+                peak_host_copy_bytes, peak_gpu_copy_bytes, peak_shared_bytes, "UMEM buffer backing");
+        }
+        for (reason, bytes) in Refusal::ALL.into_iter().zip(&totals.refused_bytes) {
+            let requested_bytes = bytes.load(Relaxed);
+            if requested_bytes != 0 {
+                tracing::info!(class = class.name(), reason = reason.name(), requested_bytes, "UMEM placement refusals");
+            }
+        }
+    }
+}
+
+pub(crate) fn try_large_buffer() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    applying() && *ON.get_or_init(|| std::env::var_os("VICTORY_UMEM_LARGE_BUFFERS").is_some_and(|v| v == "1"))
+}
+
 /// The BAR's bytes the plan may give regions.
 pub(crate) fn bar_bytes() -> u64 {
     adapter().bar_bytes
@@ -167,6 +292,10 @@ pub(crate) fn set_adapter(adapter: Adapter) {
 
 fn adapter() -> Adapter {
     ADAPTER.get().copied().unwrap_or_else(Adapter::discrete)
+}
+
+pub(crate) fn discrete_adapter() -> bool {
+    !adapter().is_unified()
 }
 
 /// A copy of `len` bytes of title memory at `start` was made (`id`: the
@@ -215,8 +344,12 @@ pub(crate) fn tick() {
     });
     let c = COPIES.compare_each(&adapter, |r, used, p| learner.note(r.base(), r.bytes(), used, p));
     static TICKS: AtomicU64 = AtomicU64::new(0);
-    if TICKS.fetch_add(1, Relaxed) % 60 == 59 {
+    let tick = TICKS.fetch_add(1, Relaxed);
+    if tick % 60 == 59 {
         save(learner, &adapter);
+    }
+    if tick.is_multiple_of(u64::from(LINE_EVERY)) {
+        report_backing();
     }
     let now = crate::host::coarse_ms();
     let frame = crate::frame::current();

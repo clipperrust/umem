@@ -22,12 +22,69 @@ arenas to 64 MiB in total and checks remaining in-place capacity at admission.
 If the device is unavailable, the driver refuses the import, or submissions can
 outlive recycled blocks, the engine uses ordinary upload registration.
 
-For a Windows comparison, enter `VICTORY_LATE_WAIT=0` under **Extra engine
-switches** before starting the memory learning run. Keep the same save and
+For a Windows comparison, select **Wait for GPU submissions** in Advanced
+before starting the memory learning run. Older launchers can use
+`VICTORY_LATE_WAIT=0` under **Extra engine switches**. Keep the same save and
 route for the apply run. Search the apply session log for `shared_arena_bytes`
 to see the cumulative capacity successfully bound. A fallback entry includes
 its reason. Compare peak process memory and frame intervals across runs. Arena
 capacity describes the allocation and cannot by itself quantify RAM saved.
+
+## Large graphics buffer trial
+
+`VICTORY_UMEM_LARGE_BUFFERS=1` enables an independent trial in
+`VICTORY_UMEM=place` with synchronous submission. The trial can share one
+128–256 MiB title buffer below 4 GiB when its range is 64 KiB aligned and
+backed by committed, consecutive pages of one section. This targets the
+large buffer documented in the game's 32-bit graphics heap. The engine opens
+exactly the buffer's range through an independent view. On remap the buffer
+is removed from future lookups, and GPU references keep the old heap alive.
+The independent view stays mapped for the process, so the trial allows only
+one successful binding. Driver refusal or an ineligible mapping leaves the
+normal placement path available.
+
+On the Windows test PC, keep **Series S**, **Use less memory** on, and
+**Renderer patches** off. Select **Unified memory → Learn and apply**.
+Keep **Wait for GPU submissions** on for both runs. Use **Record a play test**
+twice from the same save on the same route. Leave **Share a large graphics
+buffer** off for the first run and turn it on for the second. The separate memory
+learning and apply tools also enable renderer patches, which can place
+this buffer through their existing path.
+
+Save both reports and compare them with `cargo xtask compare-runs`. The
+`UMEM large title buffer shared` line records a successful trial.
+`UMEM buffer backing` reports live and peak backing sizes for title buffers,
+windows, exact views, raw-address buffers, and command uploads.
+`UMEM placement refusals` reports cumulative requested bytes by reason.
+The backing counters track buffer sizes and can include overlapping title
+ranges. Compare process peak commit and p95 present interval to measure the
+effect on the full run.
+
+## Adaptive cache retention and shader address preparation
+
+- **Adaptive memory cache** (`VICTORY_UMEM_RESIDENCY=1`) works with **Use less memory**. The renderer
+  records which title windows and exact views were used in distinct seconds.
+  It prefers colder eligible copies when trimming the host cache. On a
+  discrete GPU it begins trimming unused GPU-backed windows at 90% of the
+  Windows local memory budget and aims for 85%. Live references and the
+  existing minimum idle time still protect buffers. The log records selected
+  GPU buffer bytes under `UMEM local video memory cache trim`.
+- **Prepare shader memory early** (`VICTORY_UMEM_PREFETCH=1`) prepares additional 64 KiB pages before
+  publishing the shader address directory for read-only shaders. It uses
+  explicitly sized buffer descriptors and checks their bounds. It checks at
+  most 16 additional pages per view and 64 per frame. It can reuse existing
+  buffers or spare arena pages, with a 32 MiB cumulative cap on additional
+  arena page assignments. The ordinary mapping path handles remaining
+  requests. The `UMEM shader address preparation` log records checks,
+  newly prepared pages, and fault notes.
+
+To compare, use the same save and route with **Use less memory** on and the
+same graphics settings. Record a run with both switches off. Enable one switch
+at a time for two more recorded runs. Compare p95 present interval, peak
+process commit, and peak local VRAM. For the shader preparation run, confirm
+that the log reports prepared pages. Compare the fault counts on the
+`title memory by address` lines from both runs over the same route. Scenes
+without translated shaders that read memory by address may have no entries.
 
 ## Why
 

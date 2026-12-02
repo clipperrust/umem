@@ -3831,9 +3831,25 @@ pub(crate) fn buffer_range(view: &View) -> Option<(u64, u64)> {
     // SAFETY: a buffer view's union member.
     let buffer = unsafe { desc.Anonymous.Buffer };
     Some((
-        base + buffer.FirstElement * element,
+        base.checked_add(buffer.FirstElement.checked_mul(element)?)?,
         u64::from(buffer.NumElements) * element,
     ))
+}
+
+/// A sized, read-only buffer view whose declared range fits its backing.
+pub(crate) fn read_buffer_range(view: &View) -> Option<(u64, u64)> {
+    let dimension = match view {
+        View::Shader(_, Some(desc)) => desc[1],
+        View::Placed(false, _, desc) => desc[1],
+        _ => return None,
+    };
+    if dimension != D3D12_SRV_DIMENSION_BUFFER.0 as u32 {
+        return None;
+    }
+    let (allocated, capacity) = buffer_extent(view)?;
+    let (start, bytes) = buffer_range(view)?;
+    let offset = start.checked_sub(allocated)?;
+    (bytes != 0 && offset <= capacity && bytes <= capacity - offset).then_some((start, bytes))
 }
 
 /// The address a shader finds in a descriptor of title memory: where a
@@ -5493,6 +5509,26 @@ mod tests {
         let last = at + 2 * (SLOT_STRIDES_COUNT as usize - 1);
         assert_eq!(table[last..], [0x1234_5600, 0x42]);
         assert_eq!(table[..at].iter().filter(|&&w| w != 0xdead_beef).count(), 0, "the strides untouched");
+    }
+
+    #[test]
+    fn address_preparation_uses_only_sized_read_views_inside_their_backing() {
+        let mut resource = [0; 14];
+        resource[0] = 1; // buffer
+        resource[4] = 96;
+        let mut desc = [0; 16];
+        desc[1] = D3D12_SRV_DIMENSION_BUFFER.0 as u32;
+        desc[4] = 2; // first element
+        desc[6] = 4;
+        desc[7] = 16; // structured element size
+        desc[11] = 1;
+        assert_eq!(read_buffer_range(&View::Placed(false, resource, desc)), Some(((1 << 32) + 32, 64)));
+        assert_eq!(read_buffer_range(&View::Placed(true, resource, desc)), None);
+        desc[6] = 5;
+        assert_eq!(read_buffer_range(&View::Placed(false, resource, desc)), None);
+        desc[4] = u32::MAX;
+        desc[5] = u32::MAX;
+        assert_eq!(read_buffer_range(&View::Placed(false, resource, desc)), None);
     }
 
     /// Typed buffer views of integer formats are marked in the table of

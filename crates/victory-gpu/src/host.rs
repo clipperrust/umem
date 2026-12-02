@@ -575,10 +575,11 @@ fn sweep() {
     } else {
         low_memory.map_or(0, |policy| trim_spare_chunks(policy.upload_scratch))
     };
-    crate::pool::room(host().and_then(|h| h.video_memory()), low_memory, shed);
+    let video_memory = host().and_then(|h| h.video_memory());
+    crate::pool::room(video_memory, low_memory, shed);
     crate::umem::tick();
     crate::pipeline::trim_library();
-    crate::shadow::let_go_idle(low_memory);
+    crate::shadow::let_go_idle(low_memory, video_memory);
     crate::texture::let_go_idle(low_memory);
     if let Some(policy) = low_memory {
         crate::list::trim_idle(policy);
