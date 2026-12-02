@@ -123,10 +123,19 @@ equality. Per-loop hashes show whether each variant's output is repeatable.
 
 ### Compute barrier comparison
 
-Set `VICTORY_PRECISE_BARRIERS=1` before launching a Windows diagnostics
-build and record the scene. The session log reports how many groups per
-frame used the compute-only UAV wait and how many used the legacy wait.
-Use the capture on a Windows adapter that supports D3D12 enhanced barriers.
+In the Windows launcher, open **Advanced** (or **Engine settings**) →
+**Performance and memory**, turn on **Reduce GPU waits (experimental)**,
+and save. For a command-line launch, set `VICTORY_PRECISE_BARRIERS=1`.
+If you previously entered this variable in **Extra engine switches**, remove
+that line before using the checkbox.
+Record the scene using the [recording settings](#recording). The session
+log reports how many groups per frame used each wait.
+
+After quitting the game, open **Testing tools → Compare GPU waits** and
+choose the saved capture folder containing `frame.bin`. Use **Save report**
+to export the timing and pixel comparison. The replay writes its two PNGs
+to the capture folder. Use a Windows adapter with D3D12 enhanced barrier
+support for the comparison.
 
 ```text
 victory replay <capture> --timing detailed --loops 9 --compare --legacy-compute-barriers

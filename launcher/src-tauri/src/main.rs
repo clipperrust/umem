@@ -174,6 +174,29 @@ async fn transfer_pipeline_list(
 }
 
 #[tauri::command]
+async fn compare_gpu_waits(window: WebviewWindow, launcher: LauncherState<'_>) -> Result<(), String> {
+    let selected = tauri::async_runtime::spawn_blocking(move || {
+        window
+            .app_handle()
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("Choose the saved frame capture folder")
+            .blocking_pick_folder()
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    if let Some(folder) = selected {
+        let folder = folder.into_path().map_err(|error| error.to_string())?;
+        launcher
+            .inner()
+            .start(Action::BarrierReplay, false, Some(folder))
+            .map_err(message)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn stop_action(launcher: LauncherState<'_>) {
     launcher.stop();
 }
@@ -234,6 +257,7 @@ fn main() {
             save_problem_report,
             choose_upscaler_folder,
             transfer_pipeline_list,
+            compare_gpu_waits,
             start_action,
             stop_action,
             recent_log,

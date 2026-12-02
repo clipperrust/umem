@@ -13,6 +13,7 @@ const actionNames = {
   play: "Game session", test: "Detailed test", memoryTest: "Play test", prepare: "Preparing graphics",
   memoryLearn: "Memory comparison · Learning", memoryApply: "Memory comparison · Applying",
   pipelineImport: "Pipeline import", pipelineExport: "Pipeline export",
+  barrierReplay: "GPU wait comparison",
 };
 
 let snapshot;
@@ -39,7 +40,8 @@ function render() {
   const active = Boolean(snapshot?.run && !snapshot.run.outcome);
   const stopping = active && snapshot.run.stage === "Stopping…";
   const available = Boolean(snapshot?.windows);
-  const canRun = available && snapshot.engineReady && gameReady && !active && !pending;
+  const engineAvailable = available && snapshot.engineReady && !active && !pending;
+  const canRun = engineAvailable && gameReady;
   const canChoose = Boolean(snapshot) && !active && !pending;
   const advancedView = (viewOverride ?? snapshot?.launcherMode) === "advanced";
 
@@ -67,6 +69,8 @@ function render() {
       ? "Load your save, play for about ten minutes, and quit from the game menu. Then save your report here."
       : snapshot.run.action.startsWith("pipeline")
       ? "VIctory is processing the pipeline list."
+      : snapshot.run.action === "barrierReplay"
+      ? "VIctory is comparing both wait settings on the saved frame."
       : "The game opens in its own window. Startup can take a few minutes.";
     button = stopping ? "Stopping…" : "Stop session";
     symbol = "■";
@@ -133,6 +137,7 @@ function render() {
   for (const id of ["memory-learn", "memory-apply", "pipeline-import", "pipeline-export"]) {
     byId(id).disabled = !canRun || settingsDirty;
   }
+  byId("compare-gpu-waits").disabled = !engineAvailable || settingsDirty;
   byId("memory-apply-setting").hidden = !snapshot?.comparisonReady;
 
   const session = byId("session");
@@ -393,6 +398,12 @@ for (const [id, shouldImport] of [["pipeline-import", true], ["pipeline-export",
     perform("transfer_pipeline_list", { import: shouldImport });
   });
 }
+byId("compare-gpu-waits").addEventListener("click", () => {
+  settings.close();
+  details.open = false;
+  feedback("");
+  perform("compare_gpu_waits");
+});
 byId("prepare").addEventListener("click", () => {
   help.close();
   run("prepare");

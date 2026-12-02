@@ -38,6 +38,7 @@ pub enum Action {
     MemoryApply,
     PipelineImport,
     PipelineExport,
+    BarrierReplay,
 }
 
 type Steps = Vec<(&'static str, Vec<OsString>)>;
@@ -53,6 +54,7 @@ impl Action {
             Self::MemoryApply => "memory-apply",
             Self::PipelineImport => "pipeline-import",
             Self::PipelineExport => "pipeline-export",
+            Self::BarrierReplay => "barrier-replay",
         }
     }
 
@@ -77,13 +79,14 @@ impl Action {
 
     fn steps(
         self,
-        game: &Path,
+        game: Option<&Path>,
         options: &Options,
         file: Option<PathBuf>,
         environment: &Environment,
     ) -> Result<Steps> {
         match self {
             Self::Play | Self::Test | Self::MemoryTest | Self::MemoryLearn | Self::MemoryApply => {
+                let game = game.context("Choose your game folder first.")?;
                 options.check_upscaling()?;
                 Ok(vec![(
                     "Game process running",
@@ -97,6 +100,7 @@ impl Action {
                 )])
             }
             Self::Prepare => {
+                let game = game.context("Choose your game folder first.")?;
                 let mut steps = Vec::new();
                 if environment
                     .get("VICTORY_BCPACK_CACHE")
@@ -127,6 +131,7 @@ impl Action {
             Self::PipelineImport | Self::PipelineExport => {
                 let file = file.context("Choose a pipeline list file.")?;
                 let args = if matches!(self, Self::PipelineImport) {
+                    let game = game.context("Choose your game folder first.")?;
                     vec![
                         "pipelines".into(),
                         "import".into(),
@@ -138,6 +143,27 @@ impl Action {
                     vec!["pipelines".into(), "export".into(), file.into()]
                 };
                 Ok(vec![("Processing the pipeline list", args)])
+            }
+            Self::BarrierReplay => {
+                let capture = file.context("Choose a frame capture folder.")?;
+                ensure!(
+                    capture.join("frame.bin").is_file(),
+                    "Choose the capture folder that contains frame.bin."
+                );
+                victory_core::ensure_outside_repo(&capture)?;
+                Ok(vec![(
+                    "Comparing GPU waits",
+                    vec![
+                        "replay".into(),
+                        capture.into(),
+                        "--timing".into(),
+                        "detailed".into(),
+                        "--loops".into(),
+                        "9".into(),
+                        "--compare".into(),
+                        "--legacy-compute-barriers".into(),
+                    ],
+                )])
             }
         }
     }
@@ -154,6 +180,9 @@ impl Action {
                 "Pipeline list imported. Use Prepare shaders with this PC’s GPU."
             }
             Self::PipelineExport => "Pipeline list exported",
+            Self::BarrierReplay => {
+                "GPU wait comparison finished. Save the report to share the timings and picture comparison."
+            }
         }
     }
 }
@@ -345,17 +374,19 @@ impl Launcher {
             !is_running(&state),
             "Wait for the current session to finish."
         );
-        let game = state
-            .game
-            .clone()
-            .context("Choose your game folder first.")?;
-        validate_game(&game)?;
-        if matches!(action, Action::Prepare) {
-            ensure!(
-                game.join(SHADERS).is_file(),
-                "Shader preparation needs shaders.rpf in your game folder."
-            );
-        }
+        let game = if matches!(action, Action::BarrierReplay) {
+            None
+        } else {
+            let game = state.game.clone().context("Choose your game folder first.")?;
+            validate_game(&game)?;
+            if matches!(action, Action::Prepare) {
+                ensure!(
+                    game.join(SHADERS).is_file(),
+                    "Shader preparation needs shaders.rpf in your game folder."
+                );
+            }
+            Some(game)
+        };
         let engine = engine(&self.base).context(
             "The VIctory engine is missing. Reinstall VIctory Launcher using the setup file.",
         )?;
@@ -368,7 +399,7 @@ impl Launcher {
             (state.options.clone(), safe_mode)
         };
         let environment = options.environment(action, safe_mode, &self.base)?;
-        let steps = action.steps(&game, &options, file, &environment)?;
+        let steps = action.steps(game.as_deref(), &options, file, &environment)?;
         let runs = self.base.join("runs");
         victory_core::ensure_outside_repo(&runs)?;
         fs::create_dir_all(&runs).context("Could not create your logs folder")?;
@@ -478,6 +509,7 @@ impl Launcher {
             "VICTORY_UMEM_LARGE_BUFFERS",
             "VICTORY_UMEM_RESIDENCY",
             "VICTORY_UMEM_PREFETCH",
+            "VICTORY_PRECISE_BARRIERS",
         ] {
             if let Some(value) = environment.get(key) {
                 use std::fmt::Write as _;
@@ -486,7 +518,7 @@ impl Launcher {
         }
         let _ = fs::write(&report, header);
         let (outcome, detail) =
-            match self.run_steps(&engine, &game, &folder, &environment, steps, &stop) {
+            match self.run_steps(&engine, game.as_deref(), &folder, &environment, steps, &stop) {
                 Ok(outcome) => (outcome, None),
                 Err(error) => (Outcome::Failed, Some(format!("{error:#}"))),
             };
@@ -518,7 +550,7 @@ impl Launcher {
     fn run_steps(
         &self,
         engine: &Engine,
-        game: &Path,
+        game: Option<&Path>,
         folder: &Path,
         environment: &Environment,
         steps: Steps,
@@ -537,10 +569,12 @@ impl Launcher {
                 .args(&arguments)
                 .current_dir(&engine.working_directory)
                 .envs(environment)
-                .env("VICTORY_GAME_DIR", game)
                 .stdin(Stdio::null())
                 .stdout(Stdio::from(output.try_clone()?))
                 .stderr(Stdio::from(log.try_clone()?));
+            if let Some(game) = game {
+                command.env("VICTORY_GAME_DIR", game);
+            }
             for (name, _) in std::env::vars_os() {
                 if let Some(name) = name.to_str() {
                     let name = name.to_ascii_uppercase();
@@ -686,7 +720,7 @@ fn engine(base: &Path) -> Option<Engine> {
 struct Session {
     action: Action,
     engine: Engine,
-    game: PathBuf,
+    game: Option<PathBuf>,
     folder: PathBuf,
     options: Options,
     environment: Environment,
@@ -815,13 +849,13 @@ mod tests {
         let options = Options::default();
         let environment = options.environment(Action::Play, false, game).unwrap();
         let steps = Action::Play
-            .steps(game, &options, None, &environment)
+            .steps(Some(game), &options, None, &environment)
             .unwrap();
         assert_eq!(steps[0].1[1], game.join(GAME_EXE).into_os_string());
         assert_eq!(steps[0].1[3], "series-s");
         assert_eq!(
             Action::Prepare
-                .steps(game, &options, None, &environment)
+                .steps(Some(game), &options, None, &environment)
                 .unwrap()[1]
                 .1,
             ["warm", "--used"]
@@ -901,6 +935,58 @@ mod tests {
         assert_eq!(candidate["VICTORY_LOW_MEMORY"], "1");
         let safe = options.environment(Action::MemoryTest, true, base).unwrap();
         assert_eq!(safe["VICTORY_LOW_MEMORY"], "0");
+    }
+
+    #[test]
+    fn precise_barriers_persist_and_safe_mode_disables_them() {
+        let directory = tempfile::tempdir().unwrap();
+        let base = directory.path();
+        let key = "VICTORY_PRECISE_BARRIERS";
+        let old: Options = serde_json::from_str(r#"{"renderer":true}"#).unwrap();
+        let baseline = old.environment(Action::Play, false, base).unwrap();
+        assert!(!baseline.contains_key(key));
+
+        let enabled: Options = serde_json::from_str(r#"{"preciseBarriers":true}"#).unwrap();
+        Launcher::new(base.into()).save_options(enabled).unwrap();
+        let mut saved = Launcher::new(base.into()).options();
+        assert_eq!(serde_json::to_value(&saved).unwrap()["preciseBarriers"], true);
+        for action in [Action::Play, Action::Test, Action::MemoryTest] {
+            assert_eq!(saved.environment(action, false, base).unwrap()[key], "1");
+            let safe = saved.environment(action, true, base).unwrap();
+            assert!(!safe.contains_key(key));
+        }
+
+        saved.more = format!("{key}=1\nVICTORY_AB=10, {key}");
+        let safe = saved.environment(Action::Play, true, base).unwrap();
+        assert!(!safe.contains_key(key));
+        assert!(!safe.contains_key("VICTORY_AB"));
+    }
+
+    #[test]
+    fn barrier_replay_uses_the_capture_without_a_game_folder() {
+        let capture = tempfile::tempdir().unwrap();
+        let options = Options::default();
+        let environment = Environment::new();
+        let steps = || {
+            Action::BarrierReplay.steps(None, &options, Some(capture.path().into()), &environment)
+        };
+        assert!(steps().is_err());
+        fs::write(capture.path().join("frame.bin"), []).unwrap();
+        let steps = steps().unwrap();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(
+            steps[0].1,
+            [
+                OsString::from("replay"),
+                capture.path().into(),
+                "--timing".into(),
+                "detailed".into(),
+                "--loops".into(),
+                "9".into(),
+                "--compare".into(),
+                "--legacy-compute-barriers".into(),
+            ]
+        );
     }
 
     #[test]
@@ -996,7 +1082,7 @@ mod tests {
         let options = Launcher::new(base.into()).options();
         let environment = options.environment(Action::Prepare, false, base).unwrap();
         let steps = Action::Prepare
-            .steps(base, &options, None, &environment)
+            .steps(Some(base), &options, None, &environment)
             .unwrap();
         assert_eq!(environment["VICTORY_WAVE_WIDE"], "safe");
         assert_eq!(environment["VICTORY_KBM_GTA"], "1");

@@ -122,6 +122,7 @@
         </div></fieldset>
         <fieldset><legend>Performance and memory</legend><div class="settings-grid">
           <label class="setting check"><input type="checkbox" name="renderer"><span><strong>Renderer patches</strong><small>Enables experimental graphics optimizations that reduce the work the engine does each frame.</small></span></label>
+          <label class="setting check"><input type="checkbox" name="preciseBarriers"><span><strong>Reduce GPU waits (experimental)</strong><small>Reduces how much graphics work pauses while the game finishes some calculations. It may improve frame times on supported Windows PCs. Safe mode turns it off.</small></span></label>
           <label class="setting check"><input type="checkbox" name="textures"><span><strong>Texture cache</strong><small>Keeps unpacked textures on disk so the CPU does less work while you play. Prepare shaders can fill the cache ahead of time. Allow about 10 GB.</small></span></label>
           <label class="setting check"><input type="checkbox" name="rtxResidency"><span><strong>RTX residency preset</strong><small>Applies RTX-tested memory and streaming settings and normally uses its own cache. Enable it to test that tuning on an RTX card.</small></span></label>
           <label class="setting"><span>Game threads</span><select name="affinity"><option value="">Game default</option><option value="free">Let Windows place threads</option><option value="spread">Spread across CPU cores</option></select><small>Choose who decides which CPU cores the game uses. Game default keeps the title’s original layout. Windows places threads dynamically. Spread distributes them across the PC’s cores.</small></label>
@@ -149,6 +150,10 @@
           <p>Save your changes to apply them before starting a tool.</p>
           <div class="settings-tools">
             <div class="setting tool-setting"><button class="quiet" id="test" type="button">Record a detailed test</button><small>Starts the game with extra graphics and memory logging for the developer.</small></div>
+            <div class="setting tool-setting">
+              <button class="quiet" id="compare-gpu-waits" type="button" aria-describedby="compare-gpu-waits-help" disabled>Compare GPU waits</button>
+              <small id="compare-gpu-waits-help">Choose a frame captured with Reduce GPU waits on. The test runs the same frame both ways and reports timing and picture differences.</small>
+            </div>
             <div class="setting tool-setting"><button class="quiet" id="all-logs" type="button">Open all session folders</button><small>View logs from earlier games and tests.</small></div>
             <div class="setting tool-setting">
               <button class="quiet" id="memory-learn" type="button" aria-describedby="memory-learn-help">Start memory learning run</button>

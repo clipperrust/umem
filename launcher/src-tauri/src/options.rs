@@ -31,6 +31,7 @@ pub struct Options {
     pub output: String,
     pub ray_tracing: bool,
     pub renderer: bool,
+    pub precise_barriers: bool,
     pub textures: bool,
     pub wave64: bool,
     pub memory: bool,
@@ -68,6 +69,7 @@ impl Default for Options {
             output: String::new(),
             ray_tracing: false,
             renderer: false,
+            precise_barriers: false,
             textures: false,
             wave64: false,
             memory: false,
@@ -237,6 +239,7 @@ impl Options {
         }
         for (enabled, switch, value) in [
             (self.ray_tracing, "VICTORY_BVH_BUILDER", "1"),
+            (self.precise_barriers, "VICTORY_PRECISE_BARRIERS", "1"),
             (self.textures, "VICTORY_BCPACK_CACHE", "1"),
             (self.wave64, "VICTORY_WAVE_WIDE", "safe"),
             (self.alloc_hook, "VICTORY_ALLOC_HOOK", "1"),
@@ -320,8 +323,17 @@ impl Options {
                 "VICTORY_UMEM_LARGE_BUFFERS",
                 "VICTORY_UMEM_RESIDENCY",
                 "VICTORY_UMEM_PREFETCH",
+                "VICTORY_PRECISE_BARRIERS",
             ] {
                 environment.remove(key);
+            }
+            if environment.get("VICTORY_AB").is_some_and(|value| {
+                value
+                    .split(',')
+                    .skip(1)
+                    .any(|switch| switch.trim() == "VICTORY_PRECISE_BARRIERS")
+            }) {
+                environment.remove("VICTORY_AB");
             }
             environment.extend(presets.safe);
         }
