@@ -1231,7 +1231,7 @@ pub extern "system" fn XMemMapPhysicalPages(
     // maps what stays of them again, and a mapped view is a reservation
     // until it is committed. A read of title memory in place must not fall
     // into that gap (`victory_gpu::title_memory_remapping`).
-    let _changing = victory_gpu::title_memory_remapping();
+    let _changing = remapping(&physical, [(base, n * PAGE)]);
     unmap(&mut physical, base, n * PAGE);
     let Some(pages) = pages else {
         return address;
@@ -1319,7 +1319,7 @@ pub fn map_alias(to: u64, from: u64, len: u64) -> bool {
     let _busy = Busy::begin();
     let mut physical = physical();
     // As in `XMemMapPhysicalPages`: no read in place meets the gap.
-    let _changing = victory_gpu::title_memory_remapping();
+    let _changing = remapping(&physical, [(to, len)]);
     unmap(&mut physical, to, len);
     if from == 0 {
         return true;
@@ -1375,7 +1375,7 @@ pub fn map_aliases(ranges: &[(u64, u64, u64)]) -> bool {
             ops.push(Op::new(to, slice.flatten()));
             at += 1;
         }
-        let _changing = victory_gpu::title_memory_remapping();
+        let _changing = remapping(&physical, ops.iter().map(|op| (op.at, PAGE)));
         ok &= change(&mut physical, ops);
     }
     ok
@@ -1413,7 +1413,7 @@ fn scatter(wanted: &[(usize, usize)]) -> bool {
         if let Some(costed) = &mut costed {
             costed.pages = Some(ops.len());
         }
-        let _changing = victory_gpu::title_memory_remapping();
+        let _changing = remapping(&physical, ops.iter().map(|op| (op.at, PAGE)));
         ok &= change(&mut physical, ops);
     }
     ok
@@ -1908,6 +1908,40 @@ fn commit_limit_message(
         "Close other applications or increase the Windows paging file size, then retry.\n",
     );
     message
+}
+
+/// Declare the requested range and the whole edge views `unmap` may take
+/// away temporarily. The caller holds `PHYSICAL`, so these views cannot
+/// change between planning the extent and applying the remap.
+fn remapping(physical: &Physical, requests: impl IntoIterator<Item = (usize, usize)>) -> victory_gpu::Remapping {
+    if !victory_gpu::title_memory_remap_ranges() {
+        return victory_gpu::title_memory_remapping();
+    }
+    let ranges: Vec<_> = requests.into_iter()
+        .filter(|&(_, len)| len != 0)
+        .map(|(base, len)| remap_extent(&physical.views, base, len))
+        .collect();
+    victory_gpu::title_memory_remapping_of(&ranges)
+}
+
+fn remap_extent<T>(views: &std::collections::BTreeMap<usize, (usize, T)>, base: usize, len: usize) -> (usize, usize) {
+    let end = base.saturating_add(len);
+    let first = views.range(..=base).next_back()
+        .filter(|(at, (size, _))| at.saturating_add(*size) > base)
+        .map_or(base, |(&at, _)| at);
+    let last = views.range(..end).next_back()
+        .map_or(end, |(&at, (size, _))| end.max(at.saturating_add(*size)));
+    (first, last)
+}
+
+#[cfg(test)]
+#[test]
+fn remap_extent_includes_whole_edge_views() {
+    let views = [(100, (20, ())), (130, (20, ()))].into_iter().collect();
+    assert_eq!(remap_extent(&views, 110, 1), (100, 120));
+    assert_eq!(remap_extent(&views, 110, 30), (100, 150));
+    assert_eq!(remap_extent(&views, 120, 10), (120, 130));
+    assert_eq!(remap_extent(&views, 125, 10), (125, 150));
 }
 
 /// Returns `[base, base + len)` to placeholders; views reaching past it

@@ -328,6 +328,25 @@ With no reads due, the synchronous sweep or the next empty relay batch can
 release the allocation. The GPU copy fence and CPU merge complete before the
 allocation is reused or released.
 
+### Small GPU readbacks
+
+In the launcher, turn on **Wait for GPU submissions** and compare
+**Faster small GPU readbacks (experimental)** off and on. The equivalent
+engine switches are `VICTORY_LATE_WAIT=0` and
+`VICTORY_CARD_INLINE_READBACK=1`. Use the same save, route, and graphics
+settings for both runs.
+
+Eligible synchronous submissions have at most eight declared VRAM write
+ranges totaling at most 256 KiB after merging adjacent ranges. The GPU
+copies those exact bytes before the submission fence and the existing merge
+publishes shader changes to title memory. Other submissions use the regular
+compare and fetch. This can copy small ranges even when nothing changed.
+Relay runs, frame capture and per-list timing use the regular path.
+
+Look for `small GPU readbacks completed with the submission fence` in the
+session log. It reports the submissions and bytes read back. Compare
+median and p95 present intervals and the number of separate fetch waits.
+
 ## Offline placement replay
 
 ```sh

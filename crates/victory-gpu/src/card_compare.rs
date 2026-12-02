@@ -2,6 +2,24 @@
 
 use std::ops::Range;
 
+pub(crate) const INLINE_BYTES: u32 = 256 * 1024;
+const INLINE_RANGES: usize = 8;
+
+/// Bounds the extra PCIe traffic of fetching declared bytes without a hash.
+pub(crate) fn inline_bytes(ranges: impl IntoIterator<Item = Range<u32>>) -> Option<u32> {
+    let mut total = 0u32;
+    for (index, range) in ranges.into_iter().enumerate() {
+        if index >= INLINE_RANGES || range.is_empty() {
+            return None;
+        }
+        total = total.checked_add(range.end - range.start)?;
+        if total > INLINE_BYTES {
+            return None;
+        }
+    }
+    (total != 0).then_some(total)
+}
+
 /// The existing run's result starts at `result`. If the next piece range
 /// overlaps or touches it and the full result fits, return the next range's
 /// result index and the new end of the run in both buffers.
@@ -21,7 +39,21 @@ pub(crate) fn extend(
 
 #[cfg(test)]
 mod tests {
-    use super::extend;
+    use super::{INLINE_BYTES, extend, inline_bytes};
+
+    #[test]
+    fn inline_readback_uses_exact_byte_counts_and_enforces_both_limits() {
+        assert_eq!(inline_bytes([7..11, 63..65, 200..201]), Some(7));
+        assert_eq!(
+            inline_bytes(std::iter::once(1..INLINE_BYTES + 1)),
+            Some(INLINE_BYTES)
+        );
+        assert_eq!(inline_bytes(std::iter::once(0..INLINE_BYTES + 1)), None);
+        assert_eq!(inline_bytes((0..8).map(|i| i * 32..i * 32 + 4)), Some(32));
+        assert_eq!(inline_bytes((0..9).map(|i| i * 32..i * 32 + 4)), None);
+        assert_eq!(inline_bytes(std::iter::empty()), None);
+        assert_eq!(inline_bytes([1..2, 4..4]), None);
+    }
 
     #[test]
     fn result_slots_for_shared_and_adjacent_pieces() {

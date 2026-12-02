@@ -439,9 +439,13 @@ is off by default and covers the console compute method at slot `0x218`.
 | Switch | What it does |
 |---|---|
 | `VICTORY_RESIDENCY=1` | Budgets under memory pressure: less texture prefetch, idle blocks let go; with 32 GB or less (or `VICTORY_RESIDENCY_LIMITED=1`) a smaller PC's budgets (codec_d) |
+| `VICTORY_INDEX_HEAP_SPANS=0` | Rebuild the buffer ranges of bindless descriptors on each refresh. The default reuses an incremental index per heap to reduce CPU work. |
+| `VICTORY_REMAP_SPANS=1` | Let a texture refresh read while the game remaps unrelated memory. Overlapping reads still wait or use the existing copy fallback. |
+| `VICTORY_VRAM_BUDGET_EVENTS=1` | Check the Windows VRAM budget sooner at safe cleanup points when DXGI reports a change. The periodic check still runs. |
 | `VICTORY_ALLOCATOR_TRIM=<resets>` | Replaces a host list's allocator after the given number of resets. Low-memory mode supplies a pressure-based limit and uses a shorter positive override when set. An explicit zero disables recycling. |
 | `VICTORY_WINDOWS_BAR_MB=<n>` | Windows of title memory in the card's memory, written by the CPU through a resizable BAR (a captured frame: 36 ms to 32 ms of card time) |
 | `VICTORY_CARD_COMPARE_RUNS=1` | Experimental. Shares the post-submission hash result for write ranges in the same 64 KiB piece and groups consecutive pieces in one dispatch. The session log reports compare passes and pieces per frame. |
+| `VICTORY_CARD_INLINE_READBACK=1` | Experimental. With synchronous submissions, reads back up to 256 KiB across eight declared GPU write ranges before the submission fence. This skips the post-submit hash and second wait for eligible batches. |
 | `VICTORY_LEVELS_ON_DEMAND=1` | Host textures take the card's memory level by level |
 | `VICTORY_TEXTURE_STORE=<folder>` | Larger texture levels kept between runs (about 8 ms a frame for now: off) |
 | `VICTORY_MEMORY_MAP=1` | Lists what holds the memory |

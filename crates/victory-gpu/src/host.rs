@@ -5,7 +5,7 @@
 //! (unless `VICTORY_LATE_WAIT=1`, see [`late`]);
 //! overlap them with per-submission fences once more than clears run.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -57,6 +57,7 @@ pub(crate) struct Host {
     /// The adapter the device is on, for its memory budget
     /// ([`Host::video_memory`]); `None` if the system does not name it.
     adapter: Option<IDXGIAdapter3>,
+    budget_event: Option<budget_event::BudgetEvent>,
     /// Shader-visible heaps of one slot, bound where a list sets no view or
     /// no sampler heap ([`fallback_heaps`]).
     fallback_view: OnceLock<Option<ID3D12DescriptorHeap>>,
@@ -547,7 +548,7 @@ pub(crate) fn references(object: &impl Interface) -> u32 {
 /// names any more (copies of windows of title memory, staging buffers,
 /// host copies of textures the title fills).
 /// `VICTORY_SWEEP=0` keeps everything, as before.
-fn sweep() {
+fn sweep(host: &Host) {
     // The in-place probe and census, if asked for (`VICTORY_INPLACE_PROBE`).
     crate::inplace::tick();
     static ON: OnceLock<bool> = OnceLock::new();
@@ -557,7 +558,9 @@ fn sweep() {
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let now = now_ms();
     let last = LAST.load(Ordering::Relaxed);
-    if now < last + 1000
+    let budget_changed = now >= last + 250
+        && host.budget_event.as_ref().is_some_and(budget_event::BudgetEvent::changed);
+    if (now < last + 1000 && !budget_changed)
         || LAST
             .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
             .is_err()
@@ -575,7 +578,7 @@ fn sweep() {
     } else {
         low_memory.map_or(0, |policy| trim_spare_chunks(policy.upload_scratch))
     };
-    let video_memory = host().and_then(|h| h.video_memory());
+    let video_memory = host.video_memory();
     crate::pool::room(video_memory, low_memory, shed);
     crate::umem::tick();
     crate::pipeline::trim_library();
@@ -1163,6 +1166,7 @@ fn create() -> windows::core::Result<Host> {
             messages,
             next_rtv: AtomicU32::new(0),
             presenter: Mutex::new(None),
+            budget_event: adapter.as_ref().and_then(budget_event::BudgetEvent::new),
             adapter,
             fallback_view: OnceLock::new(),
             fallback_sampler: OnceLock::new(),
@@ -2370,6 +2374,12 @@ impl CardReadback {
     }
 }
 
+struct InlineCardReadback {
+    buffer: ID3D12Resource,
+    data: usize,
+    fetch: Prelude,
+}
+
 /// What the host keeps for copies in the card's own memory
 /// ([`crate::shadow::cards`]): three lists of ours and the compare.
 struct CardWork {
@@ -2390,6 +2400,8 @@ struct CardWork {
     differs: (ID3D12Resource, usize, u64),
     /// Where the pieces that differ are fetched to: PC memory, mapped.
     fetched: CardReadback,
+    /// A small readback and list reused by synchronous submissions.
+    inline: OnceLock<Option<InlineCardReadback>>,
     /// The dwords of `differs` taken by plans whose results were not read
     /// yet.
     taken: u32,
@@ -2545,6 +2557,14 @@ fn compare_runs() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_COMPARE_RUNS").is_some_and(|v| v == "1"))
 }
 
+fn inline_card_readback() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_CARD_INLINE_READBACK"))
+}
+
+/// Inline readbacks and their transferred bytes since the frame report.
+static CARD_INLINE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
 /// Since the last frame-rate line, of our own passes over copies in the
 /// card's memory: hash passes after ranges were sent up, the pieces they
 /// hashed, compare passes after the lists, and their pieces.
@@ -2570,7 +2590,8 @@ struct CardRange {
     /// As declared (title addresses), for the statistics.
     declared: (usize, usize),
     span: crate::shadow::CardSpan,
-    /// Its first piece's dword in the compare's results.
+    /// Its first piece's dword in the compare's results, or its byte
+    /// offset in the small readback buffer for an inline plan.
     at: u32,
     /// Whether the card compares it; else every piece is fetched.
     compared: bool,
@@ -2600,6 +2621,8 @@ struct CardPlan {
     ranges: Vec<CardRange>,
     /// The compare, run after the submission's lists.
     check: Option<ID3D12CommandList>,
+    /// Small readback run after the title lists, before the same fence.
+    inline: Option<ID3D12CommandList>,
     /// The copies whose card side was brought up to date, alive until the
     /// submission has run.
     _synced: Vec<std::sync::Arc<crate::shadow::Shadow>>,
@@ -4134,6 +4157,7 @@ pub(crate) mod indirects;
 mod panel;
 mod place;
 pub(crate) mod rec;
+mod budget_event;
 mod send;
 mod upq;
 pub(crate) use send::{goes_as_words, words_under};
@@ -4692,9 +4716,55 @@ impl Host {
                 pso,
                 differs: (differs, data as usize, RESULTS),
                 fetched: CardReadback::default(),
+                inline: OnceLock::new(),
                 taken: 0,
                 out: 0,
             })
+        }
+    }
+
+    /// Records a fetch on a list whose previous use has completed. The
+    /// caller keeps the buffers alive through execution.
+    pub(crate) fn record_card_fetch<'a>(
+        (allocator, list): &Prelude,
+        fetched: &ID3D12Resource,
+        copies: impl IntoIterator<Item = (&'a ID3D12Resource, u64, u64, u64)>,
+    ) -> windows::core::Result<ID3D12CommandList> {
+        // SAFETY: allocator and list are idle, live buffers and valid offsets.
+        unsafe {
+            allocator.Reset()?;
+            list.Reset(allocator, None)?;
+            for (source, from, to, len) in copies {
+                list.CopyBufferRegion(fetched, to, source, from, len);
+            }
+            list.Close()?;
+            list.cast()
+        }
+    }
+
+    /// The submission lock serializes reuse. A failed recording leaves the
+    /// regular compare and its independent readback list available.
+    fn record_inline_card_readback(&self, work: &mut CardWork, ranges: &[CardRange]) -> Option<ID3D12CommandList> {
+        let inline = work.inline.get_or_init(|| {
+            let fetch = self.make_prelude()?;
+            let (buffer, data) = self.shared_buffer(u64::from(crate::card_compare::INLINE_BYTES))?;
+            Some(InlineCardReadback { buffer, data: data as usize, fetch })
+        }).as_ref()?;
+        let mut at = 0;
+        let copies = ranges.iter().map(|range| {
+            let len = u64::from(range.span.to - range.span.from);
+            let to = at;
+            at += len;
+            (&range.shadow.buffer, u64::from(range.span.from), to, len)
+        });
+        let recorded = Self::record_card_fetch(&inline.fetch, &inline.buffer, copies);
+        match recorded {
+            Ok(list) => Some(list),
+            Err(error) => {
+                tracing::warn!(%error, "small GPU readback could not be recorded; using the regular compare");
+                *work.inline.get_mut().expect("inline readback initialized") = None;
+                None
+            }
         }
     }
 
@@ -4710,7 +4780,7 @@ impl Host {
     /// `relay`).
     /// `picked`: ranges that may be written too, and ranges to look at
     /// (`crate::picked`).
-    fn card_before(&self, declared: &[Declared], picked: &crate::picked::Ranges, flown: bool) -> Option<CardPlan> {
+    fn card_before(&self, declared: &[Declared], picked: &crate::picked::Ranges, flown: bool, inline: bool) -> Option<CardPlan> {
         use std::sync::Arc;
         if !crate::shadow::cards() {
             return None;
@@ -4892,6 +4962,7 @@ impl Host {
         let mut plan = CardPlan {
             ranges: Vec::new(),
             check: None,
+            inline: None,
             _synced: dirty.into_iter().map(|(shadow, _)| shadow).collect(),
             lists: used,
             sent_as,
@@ -4961,6 +5032,22 @@ impl Host {
                     at += span.pieces;
                 }
             }
+        }
+        if inline && looked.is_empty()
+            && let Some(bytes) = crate::card_compare::inline_bytes(plan.ranges.iter().map(|r| r.span.from..r.span.to))
+            && let Some(readback) = self.record_inline_card_readback(work, &plan.ranges)
+        {
+            let mut at = 0;
+            for range in &mut plan.ranges {
+                range.at = at;
+                range.compared = false;
+                range.dispatch_pieces = 0;
+                at += range.span.to - range.span.from;
+            }
+            debug_assert_eq!(at, bytes);
+            plan.inline = Some(readback);
+            work.out += 1;
+            return Some(plan);
         }
         for (shadow, from, len) in looked {
             let twin = shadow.card_sides().is_some_and(|(_, before, _)| before.is_some());
@@ -5519,8 +5606,8 @@ impl Host {
 
     /// After a submission ran, for copies in the card's memory: the pieces
     /// of the declared ranges that the compare found differing (all of a
-    /// range it did not compare) are fetched, with one more wait for the
-    /// card, and what shaders wrote in them goes into title memory.
+    /// range it did not compare) are fetched and merged into title memory.
+    /// An inline readback already completed with the title submission.
     /// `submitted` is the last value signalled on the fence. `seen` holds
     /// the pieces fetched already since the card was last waited for
     /// (several submissions settled together name the same ones).
@@ -5544,6 +5631,7 @@ impl Host {
         // where the bytes come down.
         let mut pieces: Vec<(usize, usize, usize, u64)> = Vec::new();
         let mut total = 0u64;
+        let inline = plan.inline.is_some();
         plan.picked_found(differs);
         for (i, r) in plan.ranges.iter().enumerate().filter(|(_, r)| !r.picked) {
             for p in 0..r.span.pieces {
@@ -5552,7 +5640,8 @@ impl Host {
                 }
                 let (lo, hi) = r.shadow.card_piece(&r.span, p);
                 if lo < hi && seen.insert((std::sync::Arc::as_ptr(&r.shadow) as usize, lo, hi)) {
-                    pieces.push((i, lo, hi, total));
+                    let at = if inline { u64::from(r.at) + (lo - r.span.from as usize) as u64 } else { total };
+                    pieces.push((i, lo, hi, at));
                     total += (hi - lo) as u64;
                 }
             }
@@ -5560,47 +5649,48 @@ impl Host {
         }
         let mut written = vec![0usize; plan.ranges.len()];
         if !pieces.is_empty() {
-            let Some((fetched, data, _)) = work.fetched.prepare(self, total) else {
-                fail(format_args!("no memory to fetch what shaders wrote to the card's memory ({total} bytes)"));
-            };
-            let waiting = std::time::Instant::now();
-            let (allocator, list) = &work.fetch;
-            // SAFETY: the list's last run was waited for; live buffers; the
-            // fence and event are ours, under the submission lock.
-            let ran = unsafe {
-                (|| -> windows::core::Result<()> {
-                    allocator.Reset()?;
-                    list.Reset(allocator, None)?;
-                    for &(i, lo, hi, at) in &pieces {
-                        list.CopyBufferRegion(fetched, at, &plan.ranges[i].shadow.buffer, lo as u64, (hi - lo) as u64);
+            let data = if inline {
+                let readback = work.inline.get().and_then(Option::as_ref).expect("a submitted inline readback stays alive");
+                CARD_INLINE[0].fetch_add(1, Ordering::Relaxed);
+                CARD_INLINE[1].fetch_add(total, Ordering::Relaxed);
+                readback.data
+            } else {
+                let Some((fetched, data, _)) = work.fetched.prepare(self, total) else {
+                    fail(format_args!("no memory to fetch what shaders wrote to the card's memory ({total} bytes)"));
+                };
+                let waiting = std::time::Instant::now();
+                let copies = pieces.iter().map(|&(i, lo, hi, at)| {
+                    (&plan.ranges[i].shadow.buffer, lo as u64, at, (hi - lo) as u64)
+                });
+                let ran = Self::record_card_fetch(&work.fetch, fetched, copies).and_then(|list| {
+                    // SAFETY: closed list and live resources. The submission
+                    // lock protects the fence, the event and the list.
+                    unsafe {
+                        self.queue.ExecuteCommandLists(&[Some(list)]);
+                        self.card_sent();
+                        *submitted += 1;
+                        self.queue.Signal(&self.fence, *submitted)?;
+                        self.fence.SetEventOnCompletion(*submitted, self.event)?;
+                        let was_working = working(false);
+                        WaitForSingleObject(self.event, INFINITE);
+                        stood(waiting);
+                        working(was_working);
+                        Ok(())
                     }
-                    list.Close()?;
-                    self.queue.ExecuteCommandLists(&[Some(list.cast()?)]);
-                    self.card_sent();
-                    *submitted += 1;
-                    self.queue.Signal(&self.fence, *submitted)?;
-                    self.fence.SetEventOnCompletion(*submitted, self.event)?;
-                    let was_working = working(false);
-                    WaitForSingleObject(self.event, INFINITE);
-                    stood(waiting);
-                    working(was_working);
-                    Ok(())
-                })()
+                });
+                if let Err(e) = ran {
+                    fail(format_args!("what shaders wrote to the card's memory could not be fetched ({e})"));
+                }
+                crate::shadow::CARD_STATS[5].fetch_add(1, Ordering::Relaxed);
+                crate::shadow::CARD_STATS[6].fetch_add(waiting.elapsed().as_micros() as u64, Ordering::Relaxed);
+                *data
             };
-            if let Err(e) = ran {
-                fail(format_args!("what shaders wrote to the card's memory could not be fetched ({e})"));
-            }
-            {
-                use crate::shadow::CARD_STATS;
-                CARD_STATS[3].fetch_add(pieces.len() as u64, Ordering::Relaxed);
-                CARD_STATS[4].fetch_add(total, Ordering::Relaxed);
-                CARD_STATS[5].fetch_add(1, Ordering::Relaxed);
-                CARD_STATS[6].fetch_add(waiting.elapsed().as_micros() as u64, Ordering::Relaxed);
-            }
+            crate::shadow::CARD_STATS[3].fetch_add(pieces.len() as u64, Ordering::Relaxed);
+            crate::shadow::CARD_STATS[4].fetch_add(total, Ordering::Relaxed);
             if wide_merge() && pieces.len() >= 8 {
                 // The pieces are apart from one another (each its own bytes
                 // of its copy and of title memory): several at a time.
-                let fetched = *data;
+                let fetched = data;
                 let counts: std::sync::Arc<Vec<std::sync::atomic::AtomicUsize>> =
                     std::sync::Arc::new((0..plan.ranges.len()).map(|_| std::sync::atomic::AtomicUsize::new(0)).collect());
                 let each = pieces.len().div_ceil(8);
@@ -5633,7 +5723,7 @@ impl Host {
                 for &(i, lo, hi, at) in &pieces {
                     // SAFETY: the mapping of the fetched bytes, `total` of
                     // them; the copy into it has run.
-                    let gpu = unsafe { std::slice::from_raw_parts((*data + at as usize) as *const u8, hi - lo) };
+                    let gpu = unsafe { std::slice::from_raw_parts((data + at as usize) as *const u8, hi - lo) };
                     let merged = plan.ranges[i].shadow.card_merge(lo, gpu, &mut title);
                     plan.ranges[i].shadow.walls_merged(gpu.len(), merged);
                     written[i] += merged;
@@ -6090,7 +6180,7 @@ impl Host {
             if upcheck::on() {
                 upcheck::at_rest(self);
             }
-            sweep();
+            sweep(self);
             SWEPT.store(now_ms(), Ordering::Relaxed);
         } else if late_free_present() && now_ms() > SWEPT.load(Ordering::Relaxed) + 1500 {
             // With the present sent ahead nothing else brings a moment
@@ -6099,7 +6189,7 @@ impl Host {
             if upcheck::on() {
                 upcheck::at_rest(self);
             }
-            sweep();
+            sweep(self);
             SWEPT.store(now_ms(), Ordering::Relaxed);
         }
         let behind = late && flying();
@@ -6245,7 +6335,10 @@ impl Host {
             shadow.writing(*at, *len);
         }
         let declared = declared_writes(runs, batch.protection.as_ref());
-        let card = self.card_before(&declared, &picked, flown);
+        let inline = !late && !relay() && inline_card_readback();
+        #[cfg(feature = "diagnostics")]
+        let inline = inline && !timing() && !crate::replay::record::on();
+        let card = self.card_before(&declared, &picked, flown, inline);
         let compute_tag = compute_probe.map(|probe| {
             probe.record(
                 this_submission,
@@ -6365,11 +6458,21 @@ impl Host {
         let groups = [(&lists[..], ())];
         submitting(2, runs.len());
         for (_i, &(group, _kind)) in groups.iter().enumerate() {
+            let readback = if _i + 1 == groups.len() {
+                card.as_ref().and_then(|plan| plan.inline.as_ref())
+            } else {
+                None
+            };
             *submitted += 1;
             let started = std::time::Instant::now();
             // SAFETY: closed lists; the fence and event are ours.
             unsafe {
                 self.queue.ExecuteCommandLists(group);
+                if let Some(readback) = readback {
+                    // Separate execution lets title buffers decay to COMMON
+                    // before the copy. Both lists are covered by one fence.
+                    self.queue.ExecuteCommandLists(&[Some(readback.clone())]);
+                }
                 self.card_sent();
                 let waited = self
                     .queue
@@ -6382,10 +6485,14 @@ impl Host {
                         working(false);
                         #[cfg(feature = "diagnostics")]
                         let _card = crate::timeline::card_wait(Some(*submitted));
-                        WaitForSingleObject(self.event, INFINITE);
+                        let waited = WaitForSingleObject(self.event, INFINITE);
+                        if readback.is_some() && waited != windows::Win32::Foundation::WAIT_OBJECT_0 {
+                            fail(format_args!("the small GPU readback fence wait failed ({waited:?})"));
+                        }
                         stood(started);
                         working(true);
                     }
+                    Err(e) if readback.is_some() => fail(format_args!("the small GPU readback fence could not be waited for ({e})")),
                     Err(e) => tracing::warn!(error = %e, "host submission not waited for"),
                 }
             }
@@ -9755,6 +9862,10 @@ impl Meter {
             #[cfg(feature = "diagnostics")]
             spans::line(frames);
             crate::shadow::back_line(frames);
+            let [inline_reads, inline_bytes] = CARD_INLINE.each_ref().map(|count| count.swap(0, Ordering::Relaxed));
+            if inline_reads != 0 {
+                tracing::info!(submissions = inline_reads, bytes = inline_bytes, "small GPU readbacks completed with the submission fence");
+            }
             #[cfg(feature = "diagnostics")]
             split_line(frames);
             {

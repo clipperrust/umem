@@ -835,12 +835,19 @@ void main() {
         }
 
         fn submit_and_wait(&mut self) {
+            self.submit_with_tail(None);
+        }
+
+        fn submit_with_tail(&mut self, tail: Option<ID3D12CommandList>) {
             self.submitted += 1;
             // SAFETY: closing, executing, waiting on fence, and resetting our list.
             unsafe {
                 self.list.Close().unwrap();
                 let cmd: ID3D12CommandList = self.list.cast().unwrap();
                 self.queue.ExecuteCommandLists(&[Some(cmd)]);
+                if let Some(tail) = tail {
+                    self.queue.ExecuteCommandLists(&[Some(tail)]);
+                }
                 self.queue.Signal(&self.fence, self.submitted).unwrap();
                 self.fence
                     .SetEventOnCompletion(self.submitted, self.event)
@@ -849,6 +856,39 @@ void main() {
                 self.allocator.Reset().unwrap();
                 self.list.Reset(&self.allocator, None).unwrap();
             }
+        }
+    }
+
+    #[test]
+    fn warp_small_readback_follows_shader_writes_with_one_fence() {
+        let Some(mut warp) = WarpHarness::new() else { return };
+        let (source, initial, source_gpu) = warp.shared_buffer(64);
+        let (target, result, _) = warp.shared_buffer(16);
+        // SAFETY: both buffers are live, and the new fetch list has never run.
+        let fetch = unsafe {
+            initial.cast::<u32>().write(0);
+            initial.add(20).cast::<u32>().write(0x7654_3210);
+            let allocator: ID3D12CommandAllocator =
+                warp.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+            let list: ID3D12GraphicsCommandList =
+                warp.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).unwrap();
+            list.Close().unwrap();
+            (allocator, list)
+        };
+        for expected in 1..=2u32 {
+            let tail = crate::host::Host::record_card_fetch(&fetch, &target, [(&source, 20, 0, 4), (&source, 0, 4, 4)])
+                .expect("record small GPU readback");
+            // SAFETY: open list, worker root layout and a live UAV buffer.
+            unsafe {
+                warp.list.SetComputeRootSignature(&warp.worker.root);
+                warp.list.SetPipelineState(&warp.worker.pso);
+                warp.list.SetComputeRootUnorderedAccessView(0, source_gpu);
+                warp.list.Dispatch(1, 1, 1);
+            }
+            warp.submit_with_tail(Some(tail));
+            // SAFETY: the copy's fence completed and the offsets fit the target.
+            let pair = unsafe { [result.cast::<u32>().read(), result.add(4).cast::<u32>().read()] };
+            assert_eq!(pair, [0x7654_3210, expected]);
         }
     }
 

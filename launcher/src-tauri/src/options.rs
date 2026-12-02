@@ -18,6 +18,7 @@ pub struct Options {
     pub memory_plan: String,
     pub low_memory: bool,
     pub wait_for_gpu: bool,
+    pub inline_gpu_readback: bool,
     pub umem_large_buffers: bool,
     pub umem_residency: bool,
     pub umem_prefetch: bool,
@@ -56,6 +57,7 @@ impl Default for Options {
             memory_plan: String::new(),
             low_memory: false,
             wait_for_gpu: false,
+            inline_gpu_readback: false,
             umem_large_buffers: false,
             umem_residency: false,
             umem_prefetch: false,
@@ -248,6 +250,7 @@ impl Options {
             (self.keyboard_mouse, "VICTORY_KBM_GTA", "1"),
             (self.invert_mouse, "VICTORY_MOUSE_INVERT_Y", "1"),
             (self.wait_for_gpu && !safe_mode, "VICTORY_LATE_WAIT", "0"),
+            (self.inline_gpu_readback && self.wait_for_gpu, "VICTORY_CARD_INLINE_READBACK", "1"),
             (self.umem_large_buffers, "VICTORY_UMEM_LARGE_BUFFERS", "1"),
             (self.umem_residency, "VICTORY_UMEM_RESIDENCY", "1"),
             (self.umem_prefetch, "VICTORY_UMEM_PREFETCH", "1"),
@@ -324,6 +327,7 @@ impl Options {
                 "VICTORY_UMEM_RESIDENCY",
                 "VICTORY_UMEM_PREFETCH",
                 "VICTORY_PRECISE_BARRIERS",
+                "VICTORY_CARD_INLINE_READBACK",
             ] {
                 environment.remove(key);
             }

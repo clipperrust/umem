@@ -1396,22 +1396,19 @@ impl Staging {
                 crate::copystat::add(crate::copystat::C::TexHot, 1);
             }
         };
-        // From here on the texture's memory may be read in place. Held until
-        // that read is done: the runtime changes what title memory shows
-        // only with this taken alone, so what `committed` finds mapped
-        // stays mapped (see `crate::watch::title_memory_reading`; without
-        // it a page went between the asking and the read in runs 71 and
-        // 74).
+        // Keep the source mapped between the committed-page check and the
+        // read. A remap that could unmap this texture waits for the guard.
         let _mapped = if no_wait() && !exact {
             // Not waited for: while the runtime remaps title memory the
             // texture is read through the kernel instead, whole or not at
             // all (`no_wait`).
-            let Some(mapped) = crate::watch::title_memory_reading_now() else {
+            let Some(mapped) = crate::watch::texture_memory_reading(start, size, false) else {
                 return self.refresh_unlocked(last, size);
             };
             mapped
         } else {
-            waited(2, crate::watch::title_memory_reading)
+            waited(2, || crate::watch::texture_memory_reading(start, size, true))
+                .expect("a blocking texture read waits for the remap")
         };
         if !committed(self.memory, size) {
             // Partly mapped: a streamed texture with only some mips' pages

@@ -3423,10 +3423,20 @@ pub fn title_memory_splitting(at: usize, len: usize) {
 /// cannot help; not changing the mapping while such a read is under way
 /// does.
 static MAPPING: std::sync::RwLock<()> = std::sync::RwLock::new(());
+static REMAP_RANGES: crate::remap_ranges::Ranges = crate::remap_ranges::Ranges::new();
+
+/// Enables range-scoped texture reads for declared physical-page remaps.
+pub fn title_memory_remap_ranges() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_REMAP_SPANS"))
+}
 
 /// What the runtime holds while it changes what title memory shows
 /// ([`title_memory_remapping`]).
-pub struct Remapping(#[allow(dead_code)] std::sync::RwLockWriteGuard<'static, ()>);
+pub struct Remapping {
+    _ranges: Option<crate::remap_ranges::Change<'static>>,
+    _global: std::sync::RwLockWriteGuard<'static, ()>,
+}
 
 impl Drop for Remapping {
     fn drop(&mut self) {
@@ -3573,6 +3583,12 @@ pub(crate) fn lost(what: &'static str, at: usize, len: usize) {
 /// place is under way and none begins ([`title_memory_reading`]). Taken
 /// around the whole change, the unmapping and the mapping again.
 pub fn title_memory_remapping() -> Remapping {
+    title_memory_remapping_of(&[])
+}
+
+/// Changes mappings within the given half-open ranges. Include every whole
+/// view that might be removed or rebuilt. An empty slice covers all memory.
+pub fn title_memory_remapping_of(ranges: &[(usize, usize)]) -> Remapping {
     // For the title's own threads ([`came_back`]).
     install();
     let met = MET.load(std::sync::atomic::Ordering::Relaxed);
@@ -3583,10 +3599,11 @@ pub fn title_memory_remapping() -> Remapping {
             tracing::info!(met, "accesses of title threads that waited for a change of mapping");
         }
     }
-    let changing = MAPPING.write().unwrap_or_else(|e| e.into_inner());
+    let global = MAPPING.write().unwrap_or_else(|e| e.into_inner());
+    let ranges = title_memory_remap_ranges().then(|| REMAP_RANGES.change(ranges));
     CHANGES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     CHANGING.set((true, false));
-    Remapping(changing)
+    Remapping { _ranges: ranges, _global: global }
 }
 
 /// What a read of title memory in place holds ([`title_memory_reading`]).
@@ -3608,6 +3625,23 @@ pub fn title_memory_reading_now() -> Option<Reading> {
         Ok(guard) => Some(Reading(guard)),
         Err(std::sync::TryLockError::Poisoned(e)) => Some(Reading(e.into_inner())),
         Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
+pub(crate) struct TextureReading {
+    _global: Option<Reading>,
+    _range: Option<crate::remap_ranges::Read<'static>>,
+}
+
+/// A texture that knows the full extent of its reads can share time with a
+/// remap of another view. Other readers keep the whole-mapping guard.
+pub(crate) fn texture_memory_reading(at: usize, len: usize, wait: bool) -> Option<TextureReading> {
+    if title_memory_remap_ranges() {
+        let range = REMAP_RANGES.read(at, len, wait)?;
+        Some(TextureReading { _global: None, _range: Some(range) })
+    } else {
+        let global = if wait { title_memory_reading() } else { title_memory_reading_now()? };
+        Some(TextureReading { _global: Some(global), _range: None })
     }
 }
 

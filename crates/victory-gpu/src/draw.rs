@@ -633,6 +633,65 @@ pub(crate) static HEAP_SPLIT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
 /// Passes after which every buffer slot of the heap was looked at again.
 const HEAP_ROUND: u64 = 16;
+const PARTS: usize = HEAP_ROUND as usize;
+
+type Span<T> = (std::sync::Arc<T>, u64, u64);
+
+fn copy_key<T>(copy: &std::sync::Arc<T>) -> usize {
+    std::sync::Arc::as_ptr(copy) as usize
+}
+
+mod heap_sweep;
+
+enum HeapSweep<T> {
+    Legacy(HeapRanges<std::sync::Arc<T>>),
+    Indexed(Box<heap_sweep::IndexedSweep<T>>),
+}
+
+impl<T> HeapSweep<T> {
+    fn clear(&mut self) {
+        match self {
+            Self::Legacy(rows) => rows.0.clear(),
+            Self::Indexed(index) => index.clear(),
+        }
+    }
+
+    fn forget_part(&mut self, part: u32) {
+        match self {
+            Self::Legacy(rows) => rows.forget_part(part, PARTS as u32),
+            Self::Indexed(index) => index.forget_part(part),
+        }
+    }
+
+    fn set(&mut self, slot: u32, range: Option<Span<T>>) {
+        match self {
+            Self::Legacy(rows) => rows.set(slot, range),
+            Self::Indexed(index) => index.set(slot, range),
+        }
+    }
+
+    fn visit(&mut self, visit: impl FnMut(&Span<T>)) -> (u32, usize) {
+        match self {
+            Self::Legacy(rows) => {
+                let mut spans = crate::host::ByCopy::<Span<T>>::default();
+                let mut views = 0;
+                for (shadow, from, to) in rows.ranges() {
+                    views += 1;
+                    let span = spans.entry(copy_key(shadow)).or_insert_with(|| (shadow.clone(), *from, *to));
+                    span.1 = span.1.min(*from);
+                    span.2 = span.2.max(*to);
+                }
+                spans.values().for_each(visit);
+                (views, spans.len())
+            }
+            Self::Indexed(index) => {
+                index.finish();
+                index.values().for_each(visit);
+                (index.views(), index.len())
+            }
+        }
+    }
+}
 
 /// Whether the slots looked at again for no write are a part of them at
 /// every pass, each slot at every sixteenth (`VICTORY_HEAP_SPREAD=0`: all of
@@ -666,14 +725,21 @@ fn sweep_per_heap() -> bool {
 /// let go starts afresh (codec-d/cool_fox c64fc9b4).
 pub(crate) struct BufferSweep {
     passes: u64,
-    ranges: HeapRanges<std::sync::Arc<crate::shadow::Shadow>>,
+    ranges: HeapSweep<crate::shadow::Shadow>,
     // Last refresh frame and covered interval for throttled, unwatched copies.
     unwatched: std::collections::HashMap<u64, (u64, u64, u64)>,
 }
 
 impl Default for BufferSweep {
     fn default() -> Self {
-        Self { passes: 0, ranges: HeapRanges(Vec::new()), unwatched: Default::default() }
+        static INDEXED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let indexed = *INDEXED.get_or_init(|| std::env::var_os("VICTORY_INDEX_HEAP_SPANS").is_none_or(|v| v != "0"));
+        let ranges = if indexed {
+            HeapSweep::Indexed(Default::default())
+        } else {
+            HeapSweep::Legacy(HeapRanges(Vec::new()))
+        };
+        Self { passes: 0, ranges, unwatched: Default::default() }
     }
 }
 
@@ -702,7 +768,39 @@ impl<T> HeapRanges<T> {
 
 #[cfg(test)]
 mod heap_range_tests {
-    use super::{HEAP_ROUND, HeapRanges};
+    use super::{HEAP_ROUND, HeapRanges, HeapSweep};
+
+    #[test]
+    fn indexing_preserves_spans_through_slot_rewrites_and_partition_refreshes() {
+        use std::sync::Arc;
+        let a = Arc::new(1);
+        let b = Arc::new(2);
+        let mut legacy = HeapSweep::Legacy(HeapRanges(Vec::new()));
+        let mut indexed = HeapSweep::Indexed(Default::default());
+        let snapshot = |sweep: &mut HeapSweep<i32>| {
+            let mut ranges = Vec::new();
+            let counts = sweep.visit(|(copy, from, to)| ranges.push((**copy, *from, *to)));
+            ranges.sort_unstable();
+            (counts, ranges)
+        };
+        for step in 0..144u32 {
+            let part = step % HEAP_ROUND as u32;
+            let slot = step.wrapping_mul(13) % 97;
+            for sweep in [&mut legacy, &mut indexed] {
+                if step % 31 == 0 {
+                    sweep.clear();
+                }
+                sweep.forget_part(part);
+                sweep.set(slot, Some((a.clone(), u64::from(slot), 100)));
+                sweep.set(slot + 1, Some((b.clone(), u64::from(slot), 105)));
+                if step % 7 == 0 {
+                    sweep.set(slot, Some((a.clone(), 0, 40)));
+                    sweep.set(slot + 1, None);
+                }
+            }
+            assert_eq!(snapshot(&mut indexed), snapshot(&mut legacy));
+        }
+    }
 
     /// Round by round every slot is looked at again once, whatever was
     /// written between, and what a slot holds is what was found last.
@@ -934,12 +1032,12 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
     let changed = host.buffer_changes();
     let all = *passes == 0 || (*passes % HEAP_ROUND == 0 && !heap_spread());
     let slots = if all {
-        ranges.0.clear();
+        ranges.clear();
         host.buffer_slots()
     } else if heap_spread() {
         // The written ones, and this pass's part of the others.
-        let (part, parts) = ((*passes % HEAP_ROUND) as u32, HEAP_ROUND as u32);
-        ranges.forget_part(part, parts);
+        let part = (*passes % HEAP_ROUND) as u32;
+        ranges.forget_part(part);
         let mut slots = host.buffer_slots_of::<{ HEAP_ROUND as u32 }>(part);
         slots.extend(changed);
         slots
@@ -1016,17 +1114,6 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
     }
     #[cfg(feature = "diagnostics")]
     let looked = std::time::Instant::now();
-    // Per host copy, the span its picked views cover.
-    let mut spans: crate::host::ByCopy<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)> = Default::default();
-    let mut views = 0u32;
-    for (shadow, from, to) in ranges.ranges() {
-        views += 1;
-        let key = std::sync::Arc::as_ptr(shadow) as usize;
-        let span = spans.entry(key).or_insert_with(|| (shadow.clone(), *from, *to));
-        span.1 = span.1.min(*from);
-        span.2 = span.2.max(*to);
-    }
-    let bytes: u64 = spans.values().map(|s| s.2 - s.1).sum();
     // Memory that is not write-watched is copied whole by every refresh.
     // It was once refreshed only every 120 frames (unmapped pages read
     // one by one cost 14 GB a frame in run 11, before they were
@@ -1038,21 +1125,23 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
     let every = *EVERY.get_or_init(|| {
         std::env::var("VICTORY_UNWATCHED_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(1)
     });
-    let mut found = Vec::with_capacity(spans.len());
+    let mut bytes = 0;
+    let mut found = Vec::new();
     let mut next_unwatched = std::collections::HashMap::new();
-    for (shadow, from, to) in spans.values() {
+    let (views, copies) = ranges.visit(|(shadow, from, to)| {
+        bytes += to - from;
         if every > 1 && shadow.unwatched() {
             let id = shadow.id();
             if let Some(&(last, low, high)) = unwatched.get(&id)
                 && frame >= last && frame - last < every && low <= *from && *to <= high
             {
                 next_unwatched.insert(id, (last, low, high));
-                continue;
+                return;
             }
             next_unwatched.insert(id, (frame, *from, *to));
         }
         found.push((shadow.clone(), *from, (*to).min(*from + shadow.left(*from))));
-    }
+    });
     *unwatched = next_unwatched;
     drop(kept);
     #[cfg(feature = "diagnostics")]
@@ -1070,7 +1159,7 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
         tracing::info!(
             slots = slots.len(),
             views,
-            copies = spans.len(),
+            copies,
             mb = bytes >> 20,
             ms = started.elapsed().as_millis(),
             "buffer views of the heap made ready for shaders that pick them by index"

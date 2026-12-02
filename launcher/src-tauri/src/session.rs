@@ -505,6 +505,7 @@ impl Launcher {
             "VICTORY_UMEM",
             "VICTORY_LOW_MEMORY",
             "VICTORY_LATE_WAIT",
+            "VICTORY_CARD_INLINE_READBACK",
             "VICTORY_PORT_CONSTANTS",
             "VICTORY_UMEM_LARGE_BUFFERS",
             "VICTORY_UMEM_RESIDENCY",
@@ -960,6 +961,19 @@ mod tests {
         let safe = saved.environment(Action::Play, true, base).unwrap();
         assert!(!safe.contains_key(key));
         assert!(!safe.contains_key("VICTORY_AB"));
+    }
+
+    #[test]
+    fn small_gpu_readbacks_require_wait_for_gpu_in_the_launcher() {
+        let base = Path::new(".");
+        let key = "VICTORY_CARD_INLINE_READBACK";
+        let mut options: Options = serde_json::from_str(r#"{"inlineGpuReadback":true}"#).unwrap();
+        assert!(!options.environment(Action::Test, false, base).unwrap().contains_key(key));
+        options.wait_for_gpu = true;
+        let enabled = options.environment(Action::Test, false, base).unwrap();
+        assert_eq!(enabled[key], "1");
+        assert_eq!(enabled["VICTORY_LATE_WAIT"], "0");
+        assert!(!options.environment(Action::Test, true, base).unwrap().contains_key(key));
     }
 
     #[test]
