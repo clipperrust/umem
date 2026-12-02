@@ -736,7 +736,7 @@ impl HostPipeline {
                 .find(|s| s.1 == D3D12_SHADER_VISIBILITY_PIXEL)
                 .and_then(|(s, _, _)| s.translated());
             let vs = &stages[0].0.translated()?.host.dxil;
-            match victory_shader::emit::rect_list_gs(vs, ps.map(|t| &t.host.dxil[..])) {
+            match crate::shader_cache::rectangle_gs(vs, ps.map(|t| &t.host.dxil[..])) {
                 Ok(gs) => rect_gs = Some(gs),
                 Err(e) => tracing::warn!(error = %e, ?shaders, "no rectangle geometry stage"),
             }

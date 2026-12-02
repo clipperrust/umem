@@ -310,6 +310,12 @@ makes those that earlier runs recorded (`VICTORY_PIPELINE_BOOK=1`, on in
 `play.ps1` and the launchers), so a pipeline no run has used yet is still
 made the first time it is drawn.
 
+Windows pipeline preparation chooses its worker count from the CPU and the
+lower of free RAM and available commit at startup. This limits concurrent
+driver compiles on PCs with little memory headroom. `victory warm --jobs`
+sets the count explicitly. Generated geometry shaders for rectangle draws
+are cached by their translated shader inputs and reused across launches.
+
 **A pipeline list from another PC** saves a first run most of that: `victory
 pipelines export <file>` (the window's *Export pipeline list*) writes the
 pipelines runs drew with: their keys, the hashes of the game's shaders they

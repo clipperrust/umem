@@ -105,6 +105,54 @@ pub fn use_shader_cache(dir: PathBuf) {
     }
 }
 
+/// Cache the geometry stage generated for rectangle-list graphics pipelines.
+/// The preparation workers and the game use the same translated inputs.
+#[cfg(windows)]
+pub(crate) fn rectangle_gs(vs: &[u8], ps: Option<&[u8]>) -> Result<Vec<u8>, victory_shader::ShaderError> {
+    let emit = || victory_shader::emit::rect_list_gs(vs, ps);
+    match CACHE.get() {
+        Some(cache) => cached_rectangle(cache, vs, ps, emit),
+        None => emit(),
+    }
+}
+
+#[cfg(any(windows, test))]
+fn rectangle_key(vs: &[u8], ps: Option<&[u8]>) -> victory_pipeline::CacheKey {
+    let mut input = blake3::Hasher::new();
+    input.update(SOURCE.as_bytes());
+    input.update(blake3::hash(vs).as_bytes());
+    if let Some(ps) = ps {
+        input.update(blake3::hash(ps).as_bytes());
+    }
+    victory_pipeline::CacheKey::for_input("shader.rectangle-gs", 1, input.finalize().as_bytes())
+}
+
+#[cfg(any(windows, test))]
+fn cached_rectangle(
+    cache: &Cache,
+    vs: &[u8],
+    ps: Option<&[u8]>,
+    emit: impl FnOnce() -> Result<Vec<u8>, victory_shader::ShaderError>,
+) -> Result<Vec<u8>, victory_shader::ShaderError> {
+    let key = rectangle_key(vs, ps);
+    let path = cache.path_for(&key);
+    if let Ok(mut entry) = std::fs::read(&path) {
+        if entry.len() > 32 && entry[..32] == *blake3::hash(&entry[32..]).as_bytes() {
+            tracing::debug!("restored a generated rectangle geometry shader");
+            return Ok(entry.split_off(32));
+        }
+        tracing::debug!(file = %path.display(), "rebuilding a corrupt rectangle geometry shader cache entry");
+    }
+    let code = emit()?;
+    let mut entry = Vec::with_capacity(32 + code.len());
+    entry.extend_from_slice(blake3::hash(&code).as_bytes());
+    entry.extend_from_slice(&code);
+    if let Err(error) = cache.store(&key, &entry) {
+        tracing::debug!(%error, file = %path.display(), "could not cache a generated rectangle geometry shader");
+    }
+    Ok(code)
+}
+
 /// Shaders found in the cache and translated since the start.
 #[cfg(windows)]
 pub(crate) fn counts() -> (u64, u64) {
@@ -548,6 +596,27 @@ fn decode(bytes: &[u8]) -> Option<(HostShader, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rectangle_cache_reuses_valid_stages_and_rebuilds_corrupt_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let shader = b"geometry bytecode".to_vec();
+        let vs = b"vertex bytecode";
+        let ps = Some(&b"pixel bytecode"[..]);
+        let cache = Cache::open(dir.path()).unwrap();
+        assert_eq!(cached_rectangle(&cache, vs, ps, || Ok(shader.clone())).unwrap(), shader);
+        let cache = Cache::open(dir.path()).unwrap();
+        assert_eq!(cached_rectangle(&cache, vs, ps, || panic!("expected cached stage")).unwrap(), shader);
+        assert_ne!(rectangle_key(vs, ps), rectangle_key(vs, None));
+        assert_ne!(rectangle_key(vs, ps), rectangle_key(b"other vertex bytecode", ps));
+
+        let path = cache.path_for(&rectangle_key(vs, ps));
+        let mut broken = std::fs::read(&path).unwrap();
+        broken[32] ^= 1;
+        std::fs::write(path, broken).unwrap();
+        assert_eq!(cached_rectangle(&cache, vs, ps, || Ok(shader.clone())).unwrap(), shader);
+        assert_eq!(cached_rectangle(&cache, vs, ps, || panic!("expected repaired stage")).unwrap(), shader);
+    }
 
     fn shader() -> HostShader {
         HostShader {

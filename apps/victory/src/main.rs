@@ -169,7 +169,7 @@ enum Command {
     /// for this invocation.
     #[cfg(windows)]
     Warm {
-        /// Processes at once (default: two thirds of the logical cores).
+        /// Processes at once (default: based on CPU cores and available memory).
         #[arg(long, value_parser = parse_jobs)]
         jobs: Option<usize>,
         /// At most this many pipelines.

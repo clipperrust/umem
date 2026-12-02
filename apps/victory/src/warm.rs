@@ -26,6 +26,26 @@ fn folder() -> Result<PathBuf> {
     Ok(cfg.cache_subdir("shaders")?.with_file_name("pipelines"))
 }
 
+/// Leave memory for Windows and the pipeline library while workers compile.
+fn automatic_jobs(cores: usize, available_bytes: Option<u64>) -> usize {
+    const RESERVE: u64 = 4 << 30;
+    const PER_WORKER: u64 = 768 << 20;
+    let by_memory = available_bytes.map_or(4, |available| {
+        available.saturating_sub(RESERVE) / PER_WORKER
+    });
+    (cores.saturating_mul(2) / 3).min(by_memory.min(10) as usize).max(1)
+}
+
+fn memory_headroom() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: zero is valid and the API fills a correctly sized structure.
+    let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    status.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: status is writable for the duration of the call.
+    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0)
+        .then_some(status.ullAvailPhys.min(status.ullAvailPageFile))
+}
+
 fn select_pipelines(
     keys: &[String],
     done: &HashSet<&str>,
@@ -78,8 +98,14 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
     let early: HashSet<&str> = early.lines().collect();
     let all = select_pipelines(&keys, &done, &bad, &early, again, used, limit);
-    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let jobs = jobs.unwrap_or(cores * 2 / 3).max(1);
+    let jobs = jobs.unwrap_or_else(|| {
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let available = memory_headroom();
+        let workers = automatic_jobs(cores, available);
+        tracing::info!(workers, cores, available_mib = ?available.map(|bytes| bytes >> 20),
+            "automatic pipeline preparation worker limit");
+        workers
+    }).max(1);
     println!(
         "{} pipelines known, {} made before ({fingerprint}), {} bad; {} to make, {jobs} processes",
         keys.len(),
@@ -275,6 +301,17 @@ fn make(dir: &Path, these: &str) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::windows::process::CommandExt;
+
+    #[test]
+    fn automatic_pipeline_workers_fit_cpu_and_memory_headroom() {
+        const GIB: u64 = 1 << 30;
+        assert_eq!(automatic_jobs(24, Some(2 * GIB)), 1);
+        assert_eq!(automatic_jobs(24, Some(7 * GIB)), 4);
+        assert_eq!(automatic_jobs(24, Some(16 * GIB)), 10);
+        assert_eq!(automatic_jobs(3, Some(16 * GIB)), 2);
+        assert_eq!(automatic_jobs(24, None), 4);
+        assert_eq!(automatic_jobs(1, Some(0)), 1);
+    }
 
     fn fake_child(script: &str, stdout: Stdio) -> Result<Child> {
         let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe");
