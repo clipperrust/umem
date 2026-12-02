@@ -494,6 +494,7 @@ struct Outcome {
 
 struct Scene {
     device: ID3D12Device,
+    enhanced_barriers: bool,
     queue: ID3D12CommandQueue,
     fence: ID3D12Fence,
     event: HANDLE,
@@ -829,8 +830,18 @@ impl Scene {
                 .GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
                 as usize;
             let swap = window.then(|| swap_chain(&queue));
+            let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
+            let enhanced_barriers = device
+                .CheckFeatureSupport(
+                    D3D12_FEATURE_D3D12_OPTIONS12,
+                    (&raw mut options).cast(),
+                    size_of::<D3D12_FEATURE_DATA_D3D12_OPTIONS12>() as u32,
+                )
+                .is_ok()
+                && options.EnhancedBarriersSupported.as_bool();
             let scene = Scene {
                 device: device.clone(),
+                enhanced_barriers,
                 queue,
                 fence,
                 event: CreateEventW(None, false, false, None).unwrap(),
@@ -1391,9 +1402,30 @@ impl Scene {
             let table = self.views.GetGPUDescriptorHandleForHeapStart().ptr + 7 * self.step as u64;
             l.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: table });
             l.SetComputeRootUnorderedAccessView(2, self.sum.GetGPUVirtualAddress());
-            for _ in 0..3 {
+            let enhanced = self
+                .enhanced_barriers
+                .then(|| l.cast::<ID3D12GraphicsCommandList7>().unwrap());
+            for i in 0..3 {
                 l.Dispatch(2, 2, 1);
-                l.ResourceBarrier(&[uav_barrier()]);
+                if let Some(list) = &enhanced
+                    && i < 2
+                {
+                    let barrier = D3D12_GLOBAL_BARRIER {
+                        SyncBefore: D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+                        SyncAfter: D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+                        AccessBefore: D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+                        AccessAfter: D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+                    };
+                    list.Barrier(&[D3D12_BARRIER_GROUP {
+                        Type: D3D12_BARRIER_TYPE_GLOBAL,
+                        NumBarriers: 1,
+                        Anonymous: D3D12_BARRIER_GROUP_0 {
+                            pGlobalBarriers: &barrier,
+                        },
+                    }]);
+                } else {
+                    l.ResourceBarrier(&[uav_barrier()]);
+                }
             }
             // The card writes memory the CPU sees.
             l.ResourceBarrier(&[
@@ -1692,6 +1724,7 @@ fn a_frame_is_recorded_and_replayed() {
         folder.display()
     );
     let expected = scene.outcome();
+    let enhanced_barriers = scene.enhanced_barriers;
     // It goes on as it did without the recorder.
     scene.frame(4);
     let after = scene.outcome();
@@ -1752,7 +1785,16 @@ fn a_frame_is_recorded_and_replayed() {
         ..Default::default()
     };
     let mut player = Player::load(dir.path(), &plain).unwrap();
-    check(&mut player, &plain, &expected, "unchanged");
+    let report = check(&mut player, &plain, &expected, "unchanged");
+    if enhanced_barriers {
+        assert!(report.notes.iter().any(|n| n == "2 compute UAV barriers (enhanced)"));
+        let legacy = Options {
+            legacy_compute_barriers: true,
+            ..plain.clone()
+        };
+        let report = check(&mut player, &legacy, &expected, "legacy compute barriers");
+        assert!(report.notes.iter().any(|n| n == "replaced 2 compute UAV barriers with legacy global waits"));
+    }
     let detailed = Options {
         detailed: true,
         ..plain.clone()

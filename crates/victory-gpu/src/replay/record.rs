@@ -1181,6 +1181,7 @@ fn list_table(t: &mut [usize; hook::SLOTS]) {
         ID3D12GraphicsCommandList6_Vtbl.DispatchMesh = dispatch_mesh
     );
     let _ = list_rest(t);
+    set!(t, ID3D12GraphicsCommandList7_Vtbl.Barrier = enhanced_barrier);
 }
 
 fn list_rest(t: &mut [usize; hook::SLOTS]) -> &'static [(usize, &'static str)] {
@@ -1301,6 +1302,7 @@ unsafe extern "system" fn create_list(
                 ID3D12GraphicsCommandList2::IID,
                 ID3D12GraphicsCommandList4::IID,
                 ID3D12GraphicsCommandList6::IID,
+                ID3D12GraphicsCommandList7::IID,
             ];
             let same = *ONE.get_or_init(|| {
                 iids.iter()
@@ -2314,6 +2316,24 @@ unsafe extern "system" fn barrier(this: Ptr, n: u32, all: *const D3D12_RESOURCE_
                 .collect();
             Cmd::Barriers { all }
         });
+    }
+}
+
+unsafe extern "system" fn enhanced_barrier(this: Ptr, n: u32, all: *const D3D12_BARRIER_GROUP) {
+    // SAFETY: the live groups, tagged union and original method are supplied by D3D12's caller.
+    unsafe {
+        let compute_uav = n == 1
+            && all.as_ref().is_some_and(|group| {
+                group.Type == D3D12_BARRIER_TYPE_GLOBAL
+                    && group.NumBarriers == 1
+                    && group.Anonymous.pGlobalBarriers.as_ref() == Some(&crate::host::rec::COMPUTE_UAV)
+            });
+        own!(this, ID3D12GraphicsCommandList7_Vtbl.Barrier)(this, n, all);
+        if compute_uav {
+            note(this, |_| Cmd::ComputeUavBarrier {});
+        } else {
+            hook::count_unsupported(hook::LIST, method!(ID3D12GraphicsCommandList7_Vtbl.Barrier));
+        }
     }
 }
 

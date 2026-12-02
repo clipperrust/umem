@@ -53,6 +53,9 @@ pub(crate) struct Replay {
     /// Join barrier calls with no work between them.
     #[arg(long)]
     merge_barriers: bool,
+    /// Replay captured compute UAV barriers as legacy global UAV waits.
+    #[arg(long, conflicts_with = "no_barriers")]
+    legacy_compute_barriers: bool,
     /// Leave out the argument clamps: what they bound is kept from a first run.
     #[arg(long)]
     skip_clamps: bool,
@@ -283,6 +286,7 @@ pub(crate) fn run(r: Replay) -> Result<()> {
         only_buffers: r.only_buffers,
         no_barriers: r.no_barriers,
         merge_barriers: r.merge_barriers,
+        legacy_compute_barriers: r.legacy_compute_barriers,
         skip_clamps: r.skip_clamps,
         batch_clamps: r.batch_clamps,
         skip_hash_passes: r.skip_hash_passes,

@@ -121,6 +121,22 @@ The report compares the two replay images directly. It records changed
 RGB pixels, maximum channel difference, first changed pixel, and raw texel
 equality. Per-loop hashes show whether each variant's output is repeatable.
 
+### Compute barrier comparison
+
+Set `VICTORY_PRECISE_BARRIERS=1` before launching a Windows diagnostics
+build and record the scene. The session log reports how many groups per
+frame used the compute-only UAV wait and how many used the legacy wait.
+Use the capture on a Windows adapter that supports D3D12 enhanced barriers.
+
+```text
+victory replay <capture> --timing detailed --loops 9 --compare --legacy-compute-barriers
+```
+
+The `unchanged` replay uses the captured compute-scoped waits. The second
+replay replaces those waits with legacy global UAV waits. Compare GPU frame
+time, the barriers category, and the A/B image report. Use the same warmed
+route in both live configurations to check frame pacing and scene stability.
+
 ## What draws a pixel
 
     victory replay <folder> --pixel 1234,567 [--of 1280x720] [--lists 40..80]

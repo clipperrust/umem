@@ -18,6 +18,8 @@ use crate::object::{
 use crate::queue::Written;
 use crate::resource::PAGEABLE_IIDS;
 
+#[cfg(any(windows, test))]
+pub(crate) mod enhanced;
 #[cfg(windows)]
 pub(crate) mod thin;
 
@@ -2176,32 +2178,44 @@ extern "system" fn wait_value64(this: This, address: u64, comparison: u32, refer
 }
 
 /// The enhanced barriers `(group count, groups)`: buffer, texture and
-/// global barriers with layouts instead of states. Every host use of a
-/// title texture (clears, copies) moves its host copy to the state it needs
-/// first, so only their ordering matters: one barrier on every shader
-/// write (the title's buffer barriers order compute passes).
-extern "system" fn barrier_groups(this: This, count: u32, _groups: *const u8) {
+/// global barriers with layouts instead of states. The host tracks texture
+/// states separately. Use an explicit compute wait for recognized UAV
+/// dependencies when enabled, or the existing global UAV wait.
+extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
+    #[cfg(windows)]
+    record_barrier_groups(this, count, enhanced::classify(count, groups));
+    #[cfg(not(windows))]
+    let _ = (this, count, groups);
+}
+
+#[cfg(windows)]
+fn record_barrier_groups(this: This, count: u32, compute_uav: bool) {
     // Diagnostics: counted, and left out under `VICTORY_BARRIER_TEST=groups`.
-    #[cfg(all(windows, feature = "diagnostics"))]
+    #[cfg(feature = "diagnostics")]
     if count > 0 {
         crate::copystat::add(crate::copystat::C::WaitsForGroups, 1);
         if crate::copystat::barrier_test() & 1 != 0 {
             return;
         }
     }
-    #[cfg(windows)]
     if count > 0
         && let Some(list) = host_list(this)
     {
         use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER;
         with_state(this, |_, state| state.synced());
+        // SAFETY: an open list.
+        if compute_uav && unsafe { list.list.compute_uav_barrier() } {
+            crate::host::rec::count_group(true);
+            return;
+        }
+        if enhanced::on() {
+            crate::host::rec::count_group(false);
+        }
         // SAFETY: the same layout; no resource named.
         let barrier = unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
         // SAFETY: an open list.
         unsafe { list.list.barriers(&[barrier]) };
     }
-    #[cfg(not(windows))]
-    let _ = (this, count);
 }
 
 /// The bottom-of-pipe value writes `(address, value, flush, flags)`, 32 and

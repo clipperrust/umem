@@ -73,6 +73,7 @@ pub struct Options {
     pub only_buffers: Vec<String>,
     pub no_barriers: bool,
     pub merge_barriers: bool,
+    pub legacy_compute_barriers: bool,
     pub skip_clamps: bool,
     /// The clamps in batches (`edit::batch_clamps`); 2: carefully.
     pub batch_clamps: u32,
@@ -124,6 +125,7 @@ impl Default for Options {
             only_buffers: Vec::new(),
             no_barriers: false,
             merge_barriers: false,
+            legacy_compute_barriers: false,
             skip_clamps: false,
             batch_clamps: 0,
             skip_hash_passes: false,
@@ -150,6 +152,7 @@ impl Options {
     fn edited(&self) -> bool {
         self.no_barriers
             || self.merge_barriers
+            || self.legacy_compute_barriers
             || self.skip_clamps
             || self.batch_clamps > 0
             || self.skip_hash_passes
@@ -165,6 +168,7 @@ impl Options {
         Options {
             no_barriers: false,
             merge_barriers: false,
+            legacy_compute_barriers: false,
             skip_clamps: false,
             batch_clamps: 0,
             skip_hash_passes: false,
@@ -470,6 +474,9 @@ pub fn replay(folder: &Path, options: &Options) -> Result<Vec<(String, Report)>>
     let mut player = Player::load(folder, options)?;
     let mut out = Vec::new();
     if options.compare && (options.edited() || options.shaders_b.is_some()) {
+        if options.legacy_compute_barriers && !player.enhanced_barriers {
+            bail!("comparing compute UAV barriers requires D3D12 enhanced barrier support");
+        }
         // Turn by turn: what else the machine does falls on both.
         let image = Some(player.folder.join("replay-unchanged.png"));
         let plain = Options {
@@ -546,6 +553,7 @@ pub struct Player {
     pub folder: PathBuf,
     frame: Frame,
     device: ID3D12Device,
+    enhanced_barriers: bool,
     worker: Worker,
     info: Option<ID3D12InfoQueue>,
     frequency: f64,
@@ -628,6 +636,7 @@ impl Player {
         let mut player = Player {
             folder,
             worker: Worker::new(&device, &queue)?,
+            enhanced_barriers: crate::host::rec::supports_enhanced(&device),
             device,
             info,
             frequency,
@@ -2263,7 +2272,7 @@ impl Player {
             .map(|c| {
                 2 + if o.detailed {
                     c.iter()
-                        .filter(|c| c.works() || matches!(c, Cmd::Barriers { .. }))
+                        .filter(|c| c.works() || c.is_barrier())
                         .count()
                 } else {
                     0
@@ -2560,12 +2569,12 @@ impl Player {
                 // SAFETY: an open list.
                 unsafe { self.wait_for_all(list) };
             }
-            let timed = c.works() || matches!(c, Cmd::Barriers { .. });
+            let timed = c.works() || c.is_barrier();
             if timed && let Some((heap, next)) = &mut stamp {
                 // SAFETY: as above.
                 unsafe { list.EndQuery(*heap, D3D12_QUERY_TYPE_TIMESTAMP, **next) };
                 let category = match c {
-                    Cmd::Barriers { .. } => "barriers",
+                    Cmd::Barriers { .. } | Cmd::ComputeUavBarrier {} => "barriers",
                     Cmd::Dispatch { .. } if clamps.contains(&bound) => "argument clamps (ours)",
                     Cmd::Dispatch { .. } if compares.contains(&bound) => {
                         "hash and compare passes (ours)"
@@ -2792,6 +2801,15 @@ impl Player {
                     let all: Vec<D3D12_RESOURCE_BARRIER> =
                         all.iter().filter_map(|b| self.barrier(b)).collect();
                     barriers(l, &all);
+                }
+                Cmd::ComputeUavBarrier {} => {
+                    if self.enhanced_barriers
+                        && let Ok(list) = l.cast::<ID3D12GraphicsCommandList7>()
+                    {
+                        crate::host::rec::record_compute_uav(&list);
+                    } else {
+                        l.ResourceBarrier(&[uav_barrier(None)]);
+                    }
                 }
                 Cmd::Heaps { heaps } => {
                     let all: Vec<Option<ID3D12DescriptorHeap>> = heaps
@@ -3142,7 +3160,30 @@ impl Player {
         } else {
             Vec::new()
         };
-        let submits = self.edited(o, &mut report, &clamps);
+        let mut submits = self.edited(o, &mut report, &clamps);
+        let mut scoped = 0;
+        for cmd in submits.iter_mut().flatten().flatten() {
+            if matches!(cmd, Cmd::ComputeUavBarrier {}) {
+                scoped += 1;
+                if o.legacy_compute_barriers {
+                    *cmd = Cmd::Barriers {
+                        all: vec![Barrier::Uav { flags: 0, res: NONE }],
+                    };
+                }
+            }
+        }
+        if o.legacy_compute_barriers {
+            anyhow::ensure!(
+                scoped > 0,
+                "no compute UAV barriers to replace, capture with VICTORY_PRECISE_BARRIERS=1"
+            );
+            report.notes.push(format!(
+                "replaced {scoped} compute UAV barriers with legacy global waits"
+            ));
+        } else if scoped > 0 {
+            let kind = if self.enhanced_barriers { "enhanced" } else { "legacy fallback" };
+            report.notes.push(format!("{scoped} compute UAV barriers ({kind})"));
+        }
         Ok((self.build(&submits, o)?, report))
     }
 

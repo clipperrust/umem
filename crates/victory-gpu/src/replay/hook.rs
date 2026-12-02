@@ -210,6 +210,10 @@ pub(super) fn count(class: usize, slot: usize) -> u64 {
     COUNTS[class * SLOTS + slot].load(Ordering::Relaxed)
 }
 
+pub(super) fn count_unsupported(class: usize, slot: usize) {
+    COUNTS[class * SLOTS + slot].fetch_add(1, Ordering::Relaxed);
+}
+
 /// A method the recorder does not know how to record: counts the call in
 /// [`COUNTS`] and goes on to the object's own. Any arguments pass as they
 /// are: only the scratch register `rax` is used.

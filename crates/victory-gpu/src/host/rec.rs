@@ -12,10 +12,44 @@
 //! 79.5 (2,490 calls joined, 1,619 of them a texture's state change after
 //! its upload followed by the next texture's aliasing).
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::*;
+use windows::core::Interface;
+
+pub(crate) const COMPUTE_UAV: D3D12_GLOBAL_BARRIER = D3D12_GLOBAL_BARRIER {
+    SyncBefore: D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+    SyncAfter: D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+    AccessBefore: D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+    AccessAfter: D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+};
+
+pub(crate) fn supports_enhanced(device: &ID3D12Device) -> bool {
+    let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
+    // SAFETY: the output type and size match the feature being queried.
+    let known = unsafe {
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS12,
+            (&raw mut options).cast(),
+            size_of::<D3D12_FEATURE_DATA_D3D12_OPTIONS12>() as u32,
+        )
+    };
+    known.is_ok() && options.EnhancedBarriersSupported.as_bool()
+}
+
+/// # Safety
+/// The list is open and its device supports enhanced barriers.
+pub(crate) unsafe fn record_compute_uav(list: &ID3D12GraphicsCommandList7) {
+    // SAFETY: the caller's; the description is live through the call.
+    unsafe {
+        list.Barrier(&[D3D12_BARRIER_GROUP {
+            Type: D3D12_BARRIER_TYPE_GLOBAL,
+            NumBarriers: 1,
+            Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &COMPUTE_UAV },
+        }]);
+    }
+}
 
 /// Whether barriers are held now (`VICTORY_JOIN_BARRIERS=1`, or its phase
 /// of `VICTORY_AB`).
@@ -38,17 +72,49 @@ unsafe impl Send for Held {}
 
 /// Since the last frame-rate line: barrier calls asked for while held, and
 /// calls made of them.
-pub(crate) static STATS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+pub(crate) static STATS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static GROUPS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+pub(crate) fn count_group(scoped: bool) {
+    GROUPS[usize::from(scoped)].fetch_add(1, Relaxed);
+}
 
 pub(crate) struct Rec {
     list: ID3D12GraphicsCommandList,
+    enhanced: OnceLock<Option<ID3D12GraphicsCommandList7>>,
     any: AtomicBool,
     held: Mutex<Held>,
 }
 
 impl Rec {
     pub(crate) fn new(list: ID3D12GraphicsCommandList) -> Self {
-        Self { list, any: AtomicBool::new(false), held: Mutex::new(Held(Vec::new())) }
+        Self {
+            list,
+            enhanced: OnceLock::new(),
+            any: AtomicBool::new(false),
+            held: Mutex::new(Held(Vec::new())),
+        }
+    }
+
+    /// # Safety
+    /// The list is open. Returns false without recording when unavailable.
+    pub(crate) unsafe fn compute_uav_barrier(&self) -> bool {
+        let enhanced = self.enhanced.get_or_init(|| {
+            let mut device: Option<ID3D12Device> = None;
+            // SAFETY: `device` is a writable interface output.
+            unsafe { self.list.GetDevice(&mut device) }.ok()?;
+            if !supports_enhanced(&device?) {
+                return None;
+            }
+            self.list.cast().ok()
+        });
+        let Some(list) = enhanced else { return false };
+        if self.any.load(Relaxed) {
+            self.flush();
+        }
+        // SAFETY: the caller's; support was queried on the owning device.
+        unsafe { record_compute_uav(list) };
+        true
     }
 
     /// Records `barriers` now, or holds them for the next use of the list.
@@ -130,6 +196,12 @@ pub(crate) fn line(frames: f64) {
     if asked > 0.0 {
         tracing::info!(
             "barrier calls per frame (VICTORY_JOIN_BARRIERS): {asked:.0} asked for, {made:.0} made of them"
+        );
+    }
+    let [fallback, scoped] = GROUPS.each_ref().map(|n| n.swap(0, Relaxed) as f64 / frames);
+    if fallback > 0.0 || scoped > 0.0 {
+        tracing::info!(
+            "barrier groups per frame (VICTORY_PRECISE_BARRIERS): {scoped:.1} compute UAV, {fallback:.1} legacy"
         );
     }
 }

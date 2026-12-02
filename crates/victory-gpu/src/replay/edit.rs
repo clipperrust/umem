@@ -47,6 +47,10 @@ pub fn no_uav_barriers(cmds: Vec<Cmd>) -> (Vec<Cmd>, u32) {
                 dropped += (n - all.len()) as u32;
                 (!all.is_empty()).then_some(Cmd::Barriers { all })
             }
+            Cmd::ComputeUavBarrier {} => {
+                dropped += 1;
+                None
+            }
             c => Some(c),
         })
         .collect();
@@ -57,7 +61,7 @@ pub fn no_uav_barriers(cmds: Vec<Cmd>) -> (Vec<Cmd>, u32) {
 /// resources.
 pub fn barriers_only(cmds: Vec<Cmd>) -> Vec<Cmd> {
     cmds.into_iter()
-        .filter(|c| matches!(c, Cmd::Barriers { .. }))
+        .filter(Cmd::is_barrier)
         .collect()
 }
 
@@ -87,7 +91,10 @@ pub fn merge_barriers(cmds: Vec<Cmd>) -> (Vec<Cmd>, u32) {
                 }
             }
             c => {
-                if c.works() || matches!(c, Cmd::BeginQuery { .. } | Cmd::EndQuery { .. }) {
+                if c.works()
+                    || c.is_barrier()
+                    || matches!(c, Cmd::BeginQuery { .. } | Cmd::EndQuery { .. })
+                {
                     open = None;
                 }
                 out.push(c);
@@ -506,6 +513,12 @@ pub fn batch_clamps(
                         open = None;
                     }
                     dirty = false;
+                }
+                out.push(c);
+            }
+            Cmd::ComputeUavBarrier {} => {
+                if written {
+                    open = None;
                 }
                 out.push(c);
             }
