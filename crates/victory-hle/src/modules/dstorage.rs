@@ -33,6 +33,7 @@ use victory_formats::bcpack::{self, Tables};
 
 use super::xasync::{E_INVALIDARG, E_NOTIMPL, E_PENDING};
 use super::xgameruntime::{Guid, HRESULT, Methods, Object, S_OK, add_ref, missing, put};
+use crate::dstorage_admission::{Admission, Head};
 use crate::{HleModule, hle_export};
 
 /// The factory interface the title asks for.
@@ -247,6 +248,7 @@ extern "system" fn set_staging_buffer_size(_: Factory, size: u32) -> HRESULT {
         if lanes.account_decode_scratch {
             tracing::info!(limit_bytes = lanes.staging, "low-memory DirectStorage decode scratch budget enabled");
         }
+        scheduler.work.notify_all();
     }
     S_OK
 }
@@ -561,6 +563,7 @@ struct Lanes {
     staged: u64,
     staging: u64,
     account_decode_scratch: bool,
+    admission: Option<Admission>,
     staging_peak: u64,
     /// A start waited for staging space since the last finish.
     starved: bool,
@@ -574,6 +577,7 @@ struct Lanes {
     /// running them.
     done: (u64, u64, std::time::Duration),
     refused: u64,
+    backfilled: u64,
     /// BCPack bytes written and time spent on them.
     bcpack: (u64, std::time::Duration),
     since: Option<std::time::Instant>,
@@ -628,6 +632,9 @@ fn scheduler() -> Option<&'static Scheduler> {
                     staged: 0,
                     staging: STAGING,
                     account_decode_scratch: std::env::var_os("VICTORY_LOW_MEMORY").is_some_and(|v| v == "1"),
+                    admission: std::env::var_os("VICTORY_DSTORAGE_BACKFILL")
+                        .is_some_and(|value| value == "1")
+                        .then(Admission::default),
                     staging_peak: 0,
                     starved: false,
                     clock: [0; 3],
@@ -635,6 +642,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                     lane_now: [0; 3],
                     done: Default::default(),
                     refused: 0,
+                    backfilled: 0,
                     bcpack: Default::default(),
                     since: None,
                 }),
@@ -838,6 +846,7 @@ impl Lanes {
                 busy_workers = format_args!("{:.2}", busy.as_secs_f64() / elapsed.as_secs_f64()),
                 reading_workers = format_args!("{:.2}", reading / elapsed.as_secs_f64()),
                 staging_waits = std::mem::take(&mut self.refused),
+                staging_backfills = std::mem::take(&mut self.backfilled),
                 staging_peak_bytes = std::mem::replace(&mut self.staging_peak, self.staged),
                 bcpack_mb = self.bcpack.0 / 1_000_000,
                 bcpack_workers = format_args!("{:.2}", self.bcpack.1.as_secs_f64() / elapsed.as_secs_f64()),
@@ -853,32 +862,57 @@ impl Lanes {
         }
     }
 
-    /// Starts the next read of the class with the least virtual time, from
-    /// its lane that has started the fewest bytes, if the staging buffer
-    /// has room for it (or nothing else holds any).
+    /// Starts the highest-ranked queue head when it fits in staging.
+    /// Admission can give idle capacity to another queue while that head waits.
     fn start(&mut self) -> Option<Job> {
-        let busy = || self.lanes.iter().filter(|(_, l)| !l.reads.is_empty());
-        let (_, class) = busy().map(|(_, l)| (self.clock[l.class], l.class)).min()?;
-        let (_, _, id) = busy()
-            .filter(|(_, l)| l.class == class)
-            .filter_map(|(&id, l)| Some((l.clock, l.reads.front()?.0, id)))
-            .min()?;
-        let lane = self.lanes.get_mut(&id)?;
-        let &(seq, Read { request, note }) = lane.reads.front()?;
-        let staging = staging_bytes(&request, self.account_decode_scratch, TEXTURE_STORE.get().is_some());
-        if self.staged > 0 && self.staged + staging > self.staging {
+        let class_clock = &self.clock;
+        let mut heads = self
+            .lanes
+            .iter()
+            .filter_map(|(&id, lane)| {
+                let (seq, read) = lane.reads.front()?;
+                let rank = (class_clock[lane.class], lane.class, lane.clock);
+                Some((rank, *seq, id, &read.request))
+            })
+            .peekable();
+        heads.peek()?;
+        let account_decode_scratch = self.account_decode_scratch;
+        let cache = TEXTURE_STORE.get().is_some();
+        let charge = |request: &Request| staging_bytes(request, account_decode_scratch, cache);
+        let next = if let Some(admission) = &mut self.admission {
+            let heads = heads.map(|(rank, sequence, lane, request)| Head {
+                lane,
+                sequence,
+                rank,
+                staging: charge(request),
+            });
+            admission
+                .choose(heads, self.staged, self.staging)
+                .map(|(head, backfilled)| (head.lane, head.staging, backfilled))
+        } else {
+            let (_, _, id, request) = heads.min_by_key(|&(rank, seq, id, _)| (rank, seq, id))?;
+            let staging = charge(request);
+            (self.staged == 0 || self.staged + staging <= self.staging).then_some((id, staging, false))
+        };
+        let Some((id, staging, backfilled)) = next else {
             self.starved = true;
             self.refused += 1;
             return None;
-        }
-        lane.reads.pop_front();
+        };
+        let lane = self.lanes.get_mut(&id)?;
+        let (seq, Read { request, note }) = lane.reads.pop_front()?;
+        let class = lane.class;
         lane.running.insert(seq);
         self.staged += staging;
         self.staging_peak = self.staging_peak.max(self.staged);
         let size = u64::from(request.destination_size.max(request.source_size)).max(1);
-        self.now = self.clock[class];
+        if backfilled {
+            self.backfilled += 1;
+        } else {
+            self.now = self.clock[class];
+            self.lane_now[class] = lane.clock;
+        }
         self.clock[class] += size * COST[class];
-        self.lane_now[class] = lane.clock;
         lane.clock += size;
         Some(Job {
             lane: id,
@@ -1030,6 +1064,7 @@ fn close_lane(id: u64) {
     lane.unsubmitted.clear();
     lane.reads.clear();
     lane.statuses.clear(); // releases their arrays
+    scheduler.work.notify_all();
     while lanes.lanes.get(&id).is_some_and(|l| !l.running.is_empty()) {
         lanes = scheduler
             .finished
@@ -2319,6 +2354,7 @@ mod tests {
             staged: 0,
             staging,
             account_decode_scratch: false,
+            admission: None,
             staging_peak: 0,
             starved: false,
             clock: [0; 3],
@@ -2326,6 +2362,7 @@ mod tests {
             lane_now: [0; 3],
             done: Default::default(),
             refused: 0,
+            backfilled: 0,
             bcpack: Default::default(),
             since: None,
         }
@@ -2383,6 +2420,44 @@ mod tests {
         assert!(l.start().is_none());
         l.finish(&second, Ok(()));
         assert!(l.start().is_some());
+    }
+
+    #[test]
+    fn backfill_preserves_each_queues_status_and_first_error() {
+        let mut l = lanes(100);
+        l.admission = Some(Admission::default());
+        for (id, priority) in [(0, 0), (1, -1), (2, 1)] {
+            l.lanes.insert(id, Lane::new(priority, 64));
+        }
+        read(&mut l, 0, ZLIB, 75);
+        l.submit(0, false);
+        let active = l.start().unwrap();
+        let array = status_array(2).cast::<Instance<StatusArray>>();
+        // SAFETY: the array remains owned by this test.
+        for entry in unsafe { &(*array).state.entries }.iter() {
+            entry.store(E_PENDING, Ordering::Release);
+        }
+        for (id, index, bytes) in [(1, 0, 60), (2, 1, 15)] {
+            read(&mut l, id, ZLIB, bytes);
+            add_ref_instance(array);
+            let status = Status { array, index, enqueued: 0 };
+            l.lanes.get_mut(&id).unwrap().unsubmitted.push(Command::Status(status));
+            l.submit(id, false);
+        }
+        let short = l.start().unwrap();
+        assert_eq!((short.lane, l.staged, l.backfilled), (2, 90, 1));
+        assert_eq!(result(array.cast(), 1), E_PENDING);
+        l.finish(&short, Ok(()));
+        assert_eq!(result(array.cast(), 1), S_OK);
+        assert_eq!(result(array.cast(), 0), E_PENDING);
+        assert!(l.start().is_none());
+        l.finish(&active, Ok(()));
+        let reserved = l.start().unwrap();
+        assert_eq!(reserved.lane, 1);
+        l.finish(&reserved, Err(INVALID_DATA));
+        assert_eq!(result(array.cast(), 0), INVALID_DATA);
+        assert_eq!(l.staging_peak, 90);
+        release(array);
     }
 
     #[test]

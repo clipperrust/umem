@@ -11,6 +11,8 @@
 //! Resolution order for every import: an implementation in [`modules`],
 //! then the host if [`HostPolicy`] allows that DLL, then `Missing`.
 
+#[cfg(any(windows, test))]
+mod dstorage_admission;
 mod host;
 #[cfg(any(windows, test))]
 mod image_watch;

@@ -314,6 +314,17 @@ for scattered output pages. The fallback is budgeted before the destination
 mapping is known, so consecutive-page reads may use less than reserved.
 One oversized request can run when no other request holds staging.
 
+With `VICTORY_DSTORAGE_BACKFILL=1`, a request waiting for staging can let
+up to four requests from other queues run in the space still free. It
+gets the first opportunity to run once enough space becomes available.
+Only queue heads are eligible, and completion status still waits for every
+earlier request in that queue. This applies to the extra decode scratch
+accounting in Low-memory mode as well. The five-second DirectStorage debug
+summary reports `staging_backfills` alongside staging waits and peak bytes.
+Set the option in **Advanced → Extra engine switches**. Keep the staging
+size, cache state, and drive the same in both runs. Compare load times and
+p95 frame time while traversing the same route.
+
 CPU scratch for reading and detiling title textures uses one idle pool in
 Low-memory mode, with 32, 16, or 8 MiB retained according to pressure. This
 limit covers the idle pool across workers. Each caller owns its checked-out
