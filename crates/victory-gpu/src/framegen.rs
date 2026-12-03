@@ -18,6 +18,8 @@ pub struct Camera {
     pub metres_per_unit: f32,
     pub flags: u32,
     pub reset: bool,
+    pub dlss: bool,
+    pub settings_generation: u32,
 }
 
 #[derive(Clone)]
@@ -64,9 +66,7 @@ impl Camera {
                 .all(|value| value.is_finite())
             && self.frame_ms.is_finite()
             && self.frame_ms > 0.0
-            && self.near.is_finite()
-            && self.near > 0.0
-            && self.far > self.near
+            && crate::framegen_depth::valid(self.near, self.far, self.flags)
             && self.fov > 0.0
             && self.fov < std::f32::consts::PI
     }

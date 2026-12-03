@@ -26,7 +26,7 @@ Set these options before preparing graphics. Click **Save options** after any ch
 | Advanced | **Console profile** | **Series S** |
 | Advanced | **Prepare shaders for** | **This PC** so it uses the RTX 4060’s shader profile |
 | Advanced | **Output resolution** | **Console default** |
-| Advanced | **PC upscaling**, **FSR frame generation**, **Ray-traced lighting**, **Allow up to 60 FPS** | **Off** |
+| Advanced | **PC upscaling**, **Frame generation**, **Ray-traced lighting**, **Allow up to 60 FPS** | **Off** |
 | Advanced | **Unified memory** | **Automatic** |
 | Advanced | **Trace shared memory** | **Off** for the first test |
 | Advanced | **Renderer patches**, **Texture cache**, **RTX residency preset**, **NVIDIA Wave64 shaders** | **Off** for the first test |
@@ -76,6 +76,13 @@ In builds that show the controls below, keep them off for the first recorded pla
 | **Adaptive memory cache** | Keep **Use less memory** on for both runs. Record one run with adaptive caching off and one with it on. |
 | **Prepare shader memory early** | Keep the same graphics settings and route. Record one run with preparation off and one with it on. |
 | **Trace shared memory** | Keep the Test 2 settings, leave **Wait for GPU submissions** off, and turn on only this option. Record the same route as a separate play test and save `10-shared-memory-trace.txt`. The report will show how much of the sampled GPU work could be matched to shared memory. |
+| **Keep draw counters on the GPU** | Keep the Test 2 settings and enable only this option. Repeat the route and check that geometry and characters look the same. Save `11-gpu-draw-counters.txt`. The log should say `GPU-only indirect budgets recorded` when the experiment runs. |
+
+### Frame generation and ray tracing
+
+Use separate comparisons after the Series S baseline. For frame generation, choose Series X, 1080p output and a PC upscaling quality mode. Prepare graphics and record a run with **Frame generation** off first. Then select **AMD FSR (experimental)**. Repeat the route, open and close the map and pause menu, and change between FSR and DLSS upscaling with F4. Save the report and note any smearing, missing frames, or flicker. **NVIDIA DLSS capability check** records adapter and driver support in a separate run.
+
+For ray tracing, keep frame generation off. Record the same interior and outdoor route with **Ray-traced lighting** off and then on. Save both reports and note any changes to lighting, geometry, or stability. Check the logs for the BVH builder's status before interpreting the screenshot or FPS difference.
 
 ## Optional comparisons
 

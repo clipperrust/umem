@@ -388,7 +388,7 @@ fn load(dir: &Path) -> Result<(), String> {
         // No downloads of newer plugins (eAllowOTA off), nothing hooked.
         flags: DISABLE_CL_STATE_TRACKING | DISABLE_DEBUG_TEXT | USE_MANUAL_HOOKING,
         features_to_load: features.as_ptr(),
-        num_features_to_load: 1,
+        num_features_to_load: features.len() as u32,
         application_id: 0,
         engine: 0,
         engine_version: c"1.0".as_ptr(),
@@ -536,7 +536,17 @@ pub fn mode_for(render: u32, output: u32) -> u32 {
 }
 
 /// Options last given, and the history's generation they were for.
-static OPTIONS: Mutex<Option<(u32, u32, u32, u32, bool, bool)>> = Mutex::new(None);
+#[derive(Clone, Copy, PartialEq)]
+struct OptionsKey {
+    mode: u32,
+    output: [u32; 2],
+    preset: u32,
+    hdr: bool,
+    auto_exposure: bool,
+    pre_exposure: f32,
+}
+
+static OPTIONS: Mutex<Option<OptionsKey>> = Mutex::new(None);
 static FRAME: AtomicU32 = AtomicU32::new(0);
 static SEEN_GENERATION: AtomicU32 = AtomicU32::new(u32::MAX);
 
@@ -576,12 +586,18 @@ pub fn evaluate(list: &ID3D12GraphicsCommandList, u: &Upscale<'_>) -> Result<(),
     let sl = SL.get().ok_or(-1)?;
     let viewport = Viewport { base: VIEWPORT, value: 0 };
     let generation = victory_core::live::generation();
-    let fresh = SEEN_GENERATION.swap(generation, Ordering::Relaxed) != generation;
+    // Serialize viewport options and evaluation. Retry with reset if the last
+    // evaluation failed and the AMD provider rendered the intervening frame.
+    let mut given = OPTIONS.lock().unwrap_or_else(|e| e.into_inner());
+    let fresh = SEEN_GENERATION.swap(u32::MAX, Ordering::Relaxed) != generation;
     let mode = mode_for(u.render[0], u.output_size[0]);
     let preset = victory_core::live::dlss_preset();
-    let wanted = (mode, u.output_size[0], u.output_size[1], preset, u.hdr, u.auto_exposure && u.exposure.is_none());
+    let wanted = OptionsKey {
+        mode, output: u.output_size, preset, hdr: u.hdr,
+        auto_exposure: u.auto_exposure && u.exposure.is_none(),
+        pre_exposure: u.pre_exposure,
+    };
     {
-        let mut given = OPTIONS.lock().unwrap_or_else(|e| e.into_inner());
         if *given != Some(wanted) {
             let options = DlssOptions {
                 base: DLSS_OPTIONS,
@@ -600,7 +616,7 @@ pub fn evaluate(list: &ID3D12GraphicsCommandList, u: &Upscale<'_>) -> Result<(),
                 performance_preset: preset,
                 ultra_performance_preset: preset,
                 ultra_quality_preset: preset,
-                use_auto_exposure: if wanted.5 { TRUE } else { FALSE },
+                use_auto_exposure: if wanted.auto_exposure { TRUE } else { FALSE },
                 alpha_upscaling_enabled: FALSE,
             };
             // SAFETY: a viewport and options that live for the call.
@@ -611,7 +627,9 @@ pub fn evaluate(list: &ID3D12GraphicsCommandList, u: &Upscale<'_>) -> Result<(),
             }
             let mut optimal = DlssOptimalSettings { base: DLSS_OPTIMAL, s: DlssOptimal::default() };
             // SAFETY: as above, with room for the answer.
-            if unsafe { (sl.optimal)(&options, &mut optimal) } == OK {
+            if given.is_none_or(|old| (old.mode, old.output, old.preset) != (mode, u.output_size, preset))
+                && unsafe { (sl.optimal)(&options, &mut optimal) } == OK
+            {
                 let o = &optimal.s;
                 tracing::info!(
                     mode,
@@ -694,6 +712,7 @@ pub fn evaluate(list: &ID3D12GraphicsCommandList, u: &Upscale<'_>) -> Result<(),
         once!(warn, code, "DLSS: Streamline refused the evaluation; FSR does the upscaling");
         return Err(code);
     }
+    SEEN_GENERATION.store(generation, Ordering::Relaxed);
     once!(info, render = ?u.render, output = ?u.output_size, mode, "DLSS: first upscaling recorded");
     Ok(())
 }

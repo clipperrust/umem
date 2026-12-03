@@ -513,7 +513,8 @@ pub(crate) struct Session {
     frame: u64,
     reset: bool,
     configured: bool,
-    refused: bool,
+    refused: Option<([u32; 2], u32)>,
+    history: Option<(bool, u32)>,
     chain: IDXGISwapChain3,
 }
 
@@ -610,7 +611,8 @@ pub(crate) fn swap_chain(
             frame: 0,
             reset: true,
             configured: false,
-            refused: false,
+            refused: None,
+            history: None,
             chain,
         },
     ))
@@ -665,7 +667,8 @@ impl Session {
 
     pub(crate) fn retire(&mut self) -> bool {
         self.reset = true;
-        self.refused = false;
+        self.refused = None;
+        self.history = None;
         if !self.configure(false, self.frame.wrapping_add(1)) {
             return false;
         }
@@ -716,7 +719,7 @@ impl Session {
         {
             return false;
         }
-        if self.contexts.generator.is_none() && !self.refused {
+        if self.contexts.generator.is_none() && self.refused != Some((camera.render, flags)) {
             self.create(device, camera.render, flags);
         }
         if self.contexts.generator.is_none() {
@@ -746,6 +749,7 @@ impl Session {
         copy.settle(&inputs.depth, state);
         copy.settle(&inputs.motion, state);
         let command_list = copy.list.as_raw();
+        let history = (camera.dlss, camera.settings_generation);
         let prepare = PrepareV2 {
             header: Header::new(DISPATCH_PREPARE_V2),
             frame_id: self.frame,
@@ -761,7 +765,9 @@ impl Session {
                 y: camera.motion_scale[1],
             },
             frame_time_delta: camera.frame_ms,
-            reset: self.reset || camera.reset,
+            reset: self.reset || camera.reset || self.history != Some(history),
+            // FidelityFX accepts the title's original plane order with its
+            // inverted-depth flag. Validation checks the physical interval.
             camera_near: camera.near,
             camera_far: camera.far,
             camera_fov_angle_vertical: camera.fov,
@@ -789,6 +795,7 @@ impl Session {
             tracing::warn!(result, "FSR frame generation prepare failed");
             return self.configure(false, self.frame);
         }
+        self.history = Some(history);
         static FIRST: std::sync::Once = std::sync::Once::new();
         FIRST.call_once(|| tracing::info!("FSR frame generation prepared its first frame"));
         true
@@ -832,18 +839,19 @@ impl Session {
                 // SAFETY: creation has not made the context visible to a callback.
                 unsafe { (API.get().unwrap().destroy)(&mut *context, null()) };
             }
-            self.refused = true;
+            self.refused = Some((render, flags));
             tracing::warn!(result, "FSR frame generation context could not be created");
             return;
         }
         if !active_provider(API.get().unwrap(), &mut context, self.generator_id) {
             // SAFETY: the new context has no queued or recorded work.
             unsafe { (API.get().unwrap().destroy)(&mut *context, null()) };
-            self.refused = true;
+            self.refused = Some((render, flags));
             tracing::warn!("FidelityFX did not confirm the analytical frame-generation provider");
             return;
         }
         self.contexts.generator = Some(context);
+        self.refused = None;
         self.render = render;
         self.flags = flags;
         self.reset = true;

@@ -243,6 +243,9 @@ async function openSettings() {
       if (field.type === "checkbox") field.checked = options[field.name];
       else field.value = options[field.name];
     }
+    if (!options.frameGeneration && options.fsrFrameGeneration) {
+      settingsForm.elements.frameGeneration.value = "fsr";
+    }
     updateUpscalingOutputs();
     updateGpuWaitOptions();
     settingsDirty = false;

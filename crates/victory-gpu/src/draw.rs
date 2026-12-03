@@ -3304,14 +3304,18 @@ impl State {
     pub(crate) fn dispatch(&mut self, list: &HostList, x: u32, y: u32, z: u32, flags: u32) {
         // It may write the arguments a window holds clamped.
         self.window = None;
+        let builder = crate::pipeline::is_builder(self.pipeline as This);
         #[cfg(feature = "diagnostics")]
         if crate::pipeline::is_skipped(self.pipeline as This) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             crate::pipeline::note_drop(self.pipeline as This);
+            if builder {
+                crate::pipeline::builder_rests("one of its dispatches was skipped");
+            }
             return;
         }
         // The ray-tracing structure builder's stages run all or none.
-        if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
+        if builder && !crate::pipeline::builder_runs() {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
             {
@@ -3320,12 +3324,16 @@ impl State {
             }
             return;
         }
+        let generation = builder.then(crate::pipeline::builder_generation).flatten();
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
             once!(
                 pipeline = format_args!("{:#x}", self.pipeline),
                 "a dispatch without a host pipeline dropped"
             );
             DROPPED.fetch_add(1, Ordering::Relaxed);
+            if builder {
+                crate::pipeline::builder_rests("one of its dispatches had no host pipeline");
+            }
             #[cfg(feature = "diagnostics")]
             {
                 crate::pipeline::note_drop(self.pipeline as This);
@@ -3350,7 +3358,7 @@ impl State {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             // A stage of the structure builder that cannot be bound is a
             // dropped stage: the others stop too.
-            if crate::pipeline::is_builder(self.pipeline as This) {
+            if builder {
                 crate::pipeline::builder_rests("one of its dispatches could not be bound");
             }
             return;
@@ -3358,7 +3366,7 @@ impl State {
         #[cfg(feature = "diagnostics")]
         list.note_op(|| self.op_text(format!("dispatch {x}x{y}x{z}"), true));
         #[cfg(feature = "diagnostics")]
-        if crate::pipeline::is_builder(self.pipeline as This) {
+        if builder {
             crate::capture::op(list as *const _ as usize, || format!("builder {}", p.name));
             self.list_dropped_roots([x, y, z]);
         }
@@ -3371,7 +3379,7 @@ impl State {
         let threads = [x, y, z];
         let [x, y, z] = size.map_or(threads, |size| dispatch_groups(threads, size));
         if size.is_some() {
-            if !crate::pipeline::is_builder(self.pipeline as This) {
+            if !builder {
                 once!(pipeline = p.name, "a dispatch counted in threads that is not the structure builder's");
             }
             if let Some((param, word)) = compute_word(p, victory_shader::emit::USER_DISPATCH_THREADS_X) {
@@ -3381,6 +3389,11 @@ impl State {
         }
         // SAFETY: an open list with everything set.
         unsafe { list.list.Dispatch(x, y, z) };
+        if let Some(generation) = generation
+            && x != 0 && y != 0 && z != 0
+        {
+            list.bvh_stage_recorded(generation);
+        }
         self.buffers_written();
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
         if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
@@ -4487,6 +4500,31 @@ impl State {
     pub(crate) fn execute_indirect(
         &mut self,
         list: &HostList,
+        command: (u32, u32, u32),
+        arguments: u64,
+        count: Option<u64>,
+    ) -> bool {
+        let builder = crate::pipeline::is_builder(self.pipeline as This);
+        if builder && !crate::pipeline::builder_runs() {
+            return false;
+        }
+        let generation = builder.then(crate::pipeline::builder_generation).flatten();
+        let recorded = self.record_indirect(list, command, arguments, count);
+        if builder {
+            if recorded {
+                if let Some(generation) = generation {
+                    list.bvh_stage_recorded(generation);
+                }
+            } else {
+                crate::pipeline::builder_rests("one of its indirect dispatches could not be recorded");
+            }
+        }
+        recorded
+    }
+
+    fn record_indirect(
+        &mut self,
+        list: &HostList,
         (kind, stride, max): (u32, u32, u32),
         arguments: u64,
         count: Option<u64>,
@@ -4495,9 +4533,6 @@ impl State {
         #[cfg(feature = "diagnostics")]
         if crate::pipeline::is_skipped(self.pipeline as This) {
             crate::pipeline::note_drop(self.pipeline as This);
-            return false;
-        }
-        if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
             return false;
         }
         const DRAW: u32 = 0;

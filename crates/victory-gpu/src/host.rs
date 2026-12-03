@@ -2112,6 +2112,15 @@ fn card_budget() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_INDIRECT_CARD_BUDGET").is_none_or(|v| v != "0"))
 }
 
+/// Keep the bridge's indirect-work counters on the GPU. These counters have
+/// no title address and the CPU copy is used only for reporting.
+fn resident_indirect_budget() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_INDIRECT_GPU_ONLY_BUDGET"))
+}
+
+static RESIDENT_BUDGETS: AtomicU64 = AtomicU64::new(0);
+
 /// Whether each list of a submission runs and is timed on its own, slow
 /// ones logged with their commands (`VICTORY_GPU_TIMING`, diagnostics
 /// builds; the commands are noted with `VICTORY_D3D12_DRED` on).
@@ -2743,6 +2752,7 @@ enum Step {
 #[derive(Default)]
 struct Deferred {
     frame_generation: Option<crate::framegen::Inputs>,
+    bvh_generation: Option<u64>,
     /// Destination, source, bytes.
     copies: Vec<Step>,
     uploads: Vec<ID3D12Resource>,
@@ -6305,6 +6315,9 @@ impl Host {
         let frame_generation = crate::framegen::enabled()
             .then(|| runs.iter().rev().find_map(|list| list.deferred().frame_generation.clone()))
             .flatten();
+        let bvh_generation = crate::pipeline::builder_requested()
+            .then(|| runs.iter().filter_map(|list| list.deferred().bvh_generation).max())
+            .flatten();
         let compute_probe = compute_plan::enabled().then(|| compute_plan::Probe::new(kind, runs));
         let mut compute_uploads = false;
         // The ranges shaders write are counted for it (with the relay).
@@ -6526,6 +6539,9 @@ impl Host {
             if let Some(inputs) = frame_generation {
                 crate::framegen::submitted(inputs);
             }
+            if let Some(generation) = bvh_generation {
+                crate::pipeline::builder_submitted(generation);
+            }
             #[cfg(feature = "diagnostics")]
             split.part(5);
             let back = crate::picked::with(declared, &picked.written);
@@ -6642,6 +6658,9 @@ impl Host {
         FINISHED.store(this_submission, Ordering::Release);
         if let Some(inputs) = frame_generation {
             crate::framegen::submitted(inputs);
+        }
+        if let Some(generation) = bvh_generation {
+            crate::pipeline::builder_submitted(generation);
         }
         bury(this_submission);
         let gpu = prepared.elapsed();
@@ -7895,44 +7914,49 @@ impl HostList {
     /// The host address of the list's indirect-work budget, zeroed at each
     /// submission of the list from the first use after a reset on.
     pub(crate) fn budget(&self) -> Option<u64> {
-        let (buffer, data) = self
-            .budget
-            .get_or_init(|| {
-                let (b, d) = host()?.shared_buffer(256)?;
-                Some((b, d as usize))
-            })
-            .as_ref()?;
-        let card = self.card_budget.get_or_init(|| self.make_card_budget()).as_ref();
+        let gpu_only = resident_indirect_budget();
+        let card_budget = || self.card_budget.get_or_init(|| self.make_card_budget()).as_ref();
+        let card = if gpu_only { card_budget() } else { None };
+        let mapped = if gpu_only && card.is_some() {
+            None
+        } else {
+            Some(self.budget.get_or_init(|| {
+                let (buffer, data) = host()?.shared_buffer(256)?;
+                Some((buffer, data as usize))
+            }).as_ref()?)
+        };
+        let card = if gpu_only { card } else { card_budget() };
         let mut deferred = self.deferred();
         if !deferred.budget_zeroed {
             deferred.budget_zeroed = true;
-            let at = *data;
-            // SAFETY: the list's own mapped words, written before it runs.
-            // The words after the budget hold what the clamp noted about the
-            // list's last run (mesh dispatches: the largest group count
-            // asked for, the groups asked in all; the records refused, the
-            // largest cost; with the card's copy, as
-            // the list's end copied them here): taken, then zeroed.
-            let notes = Box::new(move || unsafe {
-                let words = at as *mut u32;
-                let (largest, all) = (words.add(1).read_volatile(), words.add(2).read_volatile());
-                MESH_GROUPS[0].fetch_max(u64::from(largest), Ordering::Relaxed);
-                MESH_GROUPS[1].fetch_add(u64::from(all), Ordering::Relaxed);
-                let (refused, biggest) = (words.add(3).read_volatile(), words.add(4).read_volatile());
-                BUDGET_NOTES[0].fetch_add(u64::from(refused), Ordering::Relaxed);
-                BUDGET_NOTES[1].fetch_max(u64::from(biggest), Ordering::Relaxed);
-                for k in 0..5 {
-                    words.add(k).write_volatile(0);
-                }
-            });
-            deferred.copies.push(Step::Host(notes, (0, 0)));
+            if let Some((_, at)) = mapped {
+                let at = *at;
+                // SAFETY: the list's own mapped words, written before it runs.
+                // The words after the budget hold the previous run's clamp
+                // statistics. Take them before clearing the buffer.
+                let notes = Box::new(move || unsafe {
+                    let words = at as *mut u32;
+                    let (largest, all) = (words.add(1).read_volatile(), words.add(2).read_volatile());
+                    MESH_GROUPS[0].fetch_max(u64::from(largest), Ordering::Relaxed);
+                    MESH_GROUPS[1].fetch_add(u64::from(all), Ordering::Relaxed);
+                    let (refused, biggest) = (words.add(3).read_volatile(), words.add(4).read_volatile());
+                    BUDGET_NOTES[0].fetch_add(u64::from(refused), Ordering::Relaxed);
+                    BUDGET_NOTES[1].fetch_max(u64::from(biggest), Ordering::Relaxed);
+                    for k in 0..5 {
+                        words.add(k).write_volatile(0);
+                    }
+                });
+                deferred.copies.push(Step::Host(notes, (0, 0)));
+            } else {
+                RESIDENT_BUDGETS.fetch_add(1, Ordering::Relaxed);
+            }
             drop(deferred);
             if let Some(card) = card {
                 self.zero_card_budget(card);
             }
         }
         // SAFETY: a live buffer.
-        Some(unsafe { card.unwrap_or(buffer).GetGPUVirtualAddress() })
+        Some(unsafe { card.or(mapped.map(|(buffer, _)| buffer))?.GetGPUVirtualAddress() })
     }
 
     /// The budget's words in the card's own memory ([`card_budget`]), if
@@ -7984,25 +8008,21 @@ impl HostList {
         if !self.deferred().budget_zeroed {
             return;
         }
-        let (Some(Some(card)), Some(Some((mapped, _)))) =
-            (self.card_budget.get(), self.budget.get())
-        else {
+        let Some(Some(card)) = self.card_budget.get() else {
             return;
         };
-        // SAFETY: an open list; both buffers are the list's own. The
-        // mapped one is promoted from common to the copy destination.
+        let mapped = self.budget.get().and_then(Option::as_ref);
+        // SAFETY: an open list with its live budget buffer in UAV state.
+        // If present, the mapped buffer is promoted from common to copy dest.
         unsafe {
-            self.list.ResourceBarrier(&[transition(
-                card,
-                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                D3D12_RESOURCE_STATE_COPY_SOURCE,
-            )]);
-            self.list.CopyBufferRegion(mapped, 4, card, 4, 16);
-            self.list.ResourceBarrier(&[transition(
-                card,
-                D3D12_RESOURCE_STATE_COPY_SOURCE,
-                D3D12_RESOURCE_STATE_COMMON,
-            )]);
+            let before = if let Some((mapped, _)) = mapped {
+                self.list.ResourceBarrier(&[transition(card, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                self.list.CopyBufferRegion(mapped, 4, card, 4, 16);
+                D3D12_RESOURCE_STATE_COPY_SOURCE
+            } else {
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+            };
+            self.list.ResourceBarrier(&[transition(card, before, D3D12_RESOURCE_STATE_COMMON)]);
         }
     }
 
@@ -8126,6 +8146,10 @@ impl HostList {
     /// about `key` (a texture to bring up to date).
     pub(crate) fn first_use(&self, key: usize) -> bool {
         self.deferred().textures.insert(key)
+    }
+
+    pub(crate) fn bvh_stage_recorded(&self, generation: u64) {
+        self.deferred().bvh_generation = Some(generation);
     }
 
     /// An attempted use recorded no upload. Leave it eligible for retry.
@@ -9955,6 +9979,10 @@ impl Meter {
             let mesh_groups = MESH_GROUPS[1].swap(0, Ordering::Relaxed) as f64 / frames;
             let refused = BUDGET_NOTES[0].swap(0, Ordering::Relaxed) as f64 / frames;
             let biggest = BUDGET_NOTES[1].swap(0, Ordering::Relaxed);
+            let resident_budgets = RESIDENT_BUDGETS.swap(0, Ordering::Relaxed);
+            if resident_budgets != 0 {
+                tracing::info!(lists = resident_budgets, "GPU-only indirect budgets recorded");
+            }
             tracing::info!(
                 "indirect mesh dispatches: the largest group count asked for {mesh_largest} (run: at most 65535), {mesh_groups:.0} groups asked per frame; {refused:.2} indirect records a frame ran empty for want of their list's budget (2^27), the largest cost of one {biggest} (0: under 2^22)"
             );
@@ -10259,6 +10287,20 @@ impl Host {
         overlay: Option<(&ID3D12Resource, u32)>,
         frame: u64,
     ) -> Option<bool> {
+        // Consume this frame's inputs even if DXGI refuses the present.
+        // An old upscaler dispatch must not generate a later frame.
+        let inputs = crate::framegen::enabled().then(crate::framegen::take).flatten();
+        self.present_with_inputs(texture, state, overlay, frame, inputs)
+    }
+
+    fn present_with_inputs(
+        &self,
+        texture: &ID3D12Resource,
+        state: u32,
+        overlay: Option<(&ID3D12Resource, u32)>,
+        frame: u64,
+        mut inputs: Option<crate::framegen::Inputs>,
+    ) -> Option<bool> {
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
         let planes = overlay.and_then(|(over, over_state)| {
@@ -10299,7 +10341,7 @@ impl Host {
                 Err(e) => {
                     tracing::warn!(error = %e, "two-plane composer not made; showing base plane only");
                     drop(presenter);
-                    return self.present_planes(texture, state_u32, None, frame);
+                    return self.present_with_inputs(texture, state_u32, None, frame, inputs);
                 }
             }
         }
@@ -10307,7 +10349,7 @@ impl Host {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             if let Some(session) = p.frame_generation.as_mut() {
-                crate::framegen::take();
+                inputs = None;
                 if !session.retire() {
                     return None;
                 }
@@ -10347,7 +10389,7 @@ impl Host {
                 Err(e) => {
                     tracing::warn!(error = %e, "two-plane composer not made after resize; showing base plane only");
                     drop(presenter);
-                    return self.present_planes(texture, state_u32, None, frame);
+                    return self.present_with_inputs(texture, state_u32, None, frame, inputs);
                 }
             }
         }
@@ -10408,7 +10450,7 @@ impl Host {
                         drop(back);
                         drop(presenter);
                         tracing::warn!(%err, "could not record display composite; presenting the base plane");
-                        return self.present_planes(texture, state_u32, None, frame);
+                        return self.present_with_inputs(texture, state_u32, None, frame, inputs);
                     }
                     static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                     if !ONCE.swap(true, Ordering::Relaxed) {
@@ -10509,7 +10551,7 @@ impl Host {
                 list.ResourceBarrier(&post);
             }
             let presentable = match p.frame_generation.as_mut() {
-                Some(session) => session.prepare(&self.device, copy, crate::framegen::take()),
+                Some(session) => session.prepare(&self.device, copy, inputs),
                 None => true,
             };
             copy.close();

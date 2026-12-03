@@ -516,6 +516,9 @@ impl Launcher {
             "VICTORY_UMEM_RESIDENCY",
             "VICTORY_UMEM_PREFETCH",
             "VICTORY_UMEM_OWNERSHIP",
+            "VICTORY_INDIRECT_GPU_ONLY_BUDGET",
+            "VICTORY_FRAMEGEN",
+            "VICTORY_BVH_BUILDER",
             "VICTORY_PRECISE_BARRIERS",
         ] {
             if let Some(value) = environment.get(key) {
@@ -1166,6 +1169,23 @@ mod tests {
         assert_eq!(enabled["VICTORY_FRAMEGEN"], "fsr");
         let safe = options.environment(Action::Play, true, base).unwrap();
         assert!(!safe.contains_key("VICTORY_FRAMEGEN"));
+        let mut options: Options = serde_json::from_str(r#"{"frameGeneration":"dlss","console":"series-x"}"#).unwrap();
+        assert!(options.validate().is_err());
+        options.fsr = "quality".into();
+        assert_eq!(options.environment(Action::MemoryTest, false, base).unwrap()["VICTORY_FRAMEGEN"], "dlss");
+        options.frame_generation = "fsr".into();
+        assert_eq!(options.environment(Action::MemoryTest, false, base).unwrap()["VICTORY_FRAMEGEN"], "fsr");
+    }
+
+    #[test]
+    fn gpu_only_indirect_budget_is_opt_in_and_safe_retry_clears_it() {
+        let base = Path::new(".");
+        let key = "VICTORY_INDIRECT_GPU_ONLY_BUDGET";
+        let defaults = Options::default().environment(Action::MemoryTest, false, base).unwrap();
+        assert!(!defaults.contains_key(key));
+        let options: Options = serde_json::from_str(r#"{"gpuOnlyIndirectBudget":true}"#).unwrap();
+        assert_eq!(options.environment(Action::MemoryTest, false, base).unwrap()[key], "1");
+        assert!(!options.environment(Action::Play, true, base).unwrap().contains_key(key));
     }
 
     #[test]

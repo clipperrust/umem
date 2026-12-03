@@ -297,6 +297,10 @@ struct Builder {
     off: usize,
     /// No stage runs before this frame.
     rests: u64,
+    /// Changes when a new pipeline or a failed stage invalidates earlier lists.
+    generation: u64,
+    /// The generation of the last builder dispatch sent to the host queue.
+    submitted: Option<u64>,
 }
 
 #[cfg(windows)]
@@ -305,6 +309,8 @@ static BUILDER: Mutex<Builder> = Mutex::new(Builder {
     whole: false,
     off: 0,
     rests: 0,
+    generation: 0,
+    submitted: None,
 });
 
 /// Whether `shaders` are a pipeline of the structure builder.
@@ -333,8 +339,13 @@ fn of_builder(shaders: &[Arc<Shader>]) -> bool {
 /// memory when the title writes them.
 #[cfg(windows)]
 pub(crate) fn builder_quarantined(this: This) -> bool {
+    is_builder(this) && quarantine_builder()
+}
+
+#[cfg(windows)]
+fn quarantine_builder() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    is_builder(this) && *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_QUARANTINE").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_QUARANTINE").is_some_and(|v| v == "1"))
 }
 
 /// Whether the title's pipeline `this` is one of the structure builder's.
@@ -349,18 +360,50 @@ pub(crate) fn is_builder(this: This) -> bool {
 pub(crate) fn builder_rests(why: &'static str) {
     let mut b = BUILDER.lock().unwrap_or_else(|e| e.into_inner());
     b.rests = crate::frame::current() + 2;
+    b.generation += 1;
+    b.submitted = None;
     static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     if SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 20 {
         tracing::warn!(why, "the ray-tracing structure builder rests for this frame and the next: its stages run all or none");
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn builder_requested() -> bool {
+    static ALLOWED: OnceLock<bool> = OnceLock::new();
+    *ALLOWED.get_or_init(|| std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1"))
+}
+
+#[cfg(windows)]
+pub(crate) fn builder_generation() -> Option<u64> {
+    let b = BUILDER.lock().unwrap_or_else(|e| e.into_inner());
+    (b.whole && crate::frame::current() >= b.rests).then_some(b.generation)
+}
+
+#[cfg(windows)]
+pub(crate) fn builder_submitted(generation: u64) {
+    let mut b = BUILDER.lock().unwrap_or_else(|e| e.into_inner());
+    if b.whole && b.generation == generation && crate::frame::current() >= b.rests {
+        b.submitted = Some(generation);
+    }
+}
+
+/// A known builder failure or incomplete pipeline group leaves ray tracing
+/// unavailable. Only an observed submission can make this generation usable.
+#[cfg(windows)]
+pub(crate) fn builder_usable() -> bool {
+    if !builder_requested() || quarantine_builder() {
+        return false;
+    }
+    let b = BUILDER.lock().unwrap_or_else(|e| e.into_inner());
+    b.whole && b.submitted == Some(b.generation) && crate::frame::current() >= b.rests
+}
+
 /// At a dispatch of a builder pipeline: whether the builder runs (see
 /// [`Builder`]).
 #[cfg(windows)]
 pub(crate) fn builder_runs() -> bool {
-    static ALLOWED: OnceLock<bool> = OnceLock::new();
-    if !*ALLOWED.get_or_init(|| std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1")) {
+    if !builder_requested() {
         return false;
     }
     let mut b = BUILDER.lock().unwrap_or_else(|e| e.into_inner());
@@ -613,6 +656,8 @@ fn hand_out(
         let mut b = BUILDER.lock().unwrap_or_else(|e| e.into_inner());
         b.pipelines.push(host.clone());
         b.whole = false;
+        b.generation += 1;
+        b.submitted = None;
     }
     let pipeline = Box::new(Pipeline {
         object: Object::new(&FUNCTIONS),

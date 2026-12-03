@@ -29,6 +29,8 @@ pub struct Options {
     pub fsr: String,
     pub upscaler: String,
     pub fsr_frame_generation: bool,
+    pub frame_generation: String,
+    pub gpu_only_indirect_budget: bool,
     pub fsr_dir: String,
     pub dlss_dir: String,
     pub adapter: String,
@@ -71,6 +73,8 @@ impl Default for Options {
             fsr: String::new(),
             upscaler: String::new(),
             fsr_frame_generation: false,
+            frame_generation: String::new(),
+            gpu_only_indirect_budget: false,
             fsr_dir: String::new(),
             dlss_dir: String::new(),
             adapter: String::new(),
@@ -147,6 +151,7 @@ impl Options {
                 &["", "quality", "balanced", "performance"],
             ),
             ("Starting upscaler", &self.upscaler, &["", "fsr", "dlss"]),
+            ("Frame generation", &self.frame_generation, &["", "fsr", "dlss"]),
         ] {
             ensure!(allowed.contains(&value.as_str()), "Invalid {name} option.");
         }
@@ -182,8 +187,8 @@ impl Options {
                     .is_ok_and(|value| value.is_finite() && value > 0.0),
             "Mouse sensitivity must be greater than zero."
         );
-        ensure!(!self.fsr_frame_generation || !self.fsr.is_empty(),
-            "Select a PC upscaling quality mode to use FSR frame generation.");
+        ensure!(self.frame_generation_mode().is_empty() || !self.fsr.is_empty(),
+            "Select a PC upscaling quality mode to use the frame generation options.");
         self.overrides()?;
         Ok(())
     }
@@ -283,6 +288,7 @@ impl Options {
             (self.umem_residency, "VICTORY_UMEM_RESIDENCY", "1"),
             (self.umem_prefetch, "VICTORY_UMEM_PREFETCH", "1"),
             (self.umem_ownership, "VICTORY_UMEM_OWNERSHIP", "1"),
+            (self.gpu_only_indirect_budget, "VICTORY_INDIRECT_GPU_ONLY_BUDGET", "1"),
         ] {
             if enabled {
                 environment.insert(switch.into(), value.into());
@@ -317,8 +323,9 @@ impl Options {
             }
         }
         environment.extend(self.overrides()?);
-        if self.fsr_frame_generation {
-            environment.entry("VICTORY_FRAMEGEN".into()).or_insert_with(|| "fsr".into());
+        let frame_generation = self.frame_generation_mode();
+        if !frame_generation.is_empty() {
+            environment.entry("VICTORY_FRAMEGEN".into()).or_insert_with(|| frame_generation.into());
         }
         for (mode, key) in [
             ("verify", "VICTORY_GPU_RO_CHECK"),
@@ -374,5 +381,13 @@ impl Options {
             }
         }
         Ok(())
+    }
+
+    fn frame_generation_mode(&self) -> &str {
+        if self.frame_generation.is_empty() && self.fsr_frame_generation {
+            "fsr"
+        } else {
+            &self.frame_generation
+        }
     }
 }

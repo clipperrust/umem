@@ -371,16 +371,17 @@ right change, F4 closes.
 | DLSS jitter | as the game gives it, or flipped (if DLSS shimmers or smears) |
 | Performance panel (F3) | the numbers in the corner, on or off |
 
-The launcher offers experimental **FSR frame generation** with Series X PC
+Under **Frame generation**, the launcher offers experimental **AMD FSR** with Series X PC
 upscaling in SDR. It uses the analytical frame-generation provider from AMD's
 FSR SDK, and works with either starting upscaler when the required frame data
 is available. It can also be enabled with `VICTORY_FRAMEGEN=fsr`. Fresh depth
-and motion inputs and ordered submission are required. The log reports
-preparation and generated dispatches.
+and motion inputs and ordered submission are required. Changing the upscaler
+or its history settings resets interpolation. The log reports preparation
+and generated dispatches.
 
 For a DLSS Frame Generation readiness check on Windows, run Series X with
-PC upscaling and add `VICTORY_FRAMEGEN=dlss` under **Extra engine switches**
-in the launcher's Advanced options. The session log records which Streamline features
+PC upscaling and select **NVIDIA DLSS capability check** (`VICTORY_FRAMEGEN=dlss`).
+The session log records which Streamline features
 the adapter and driver support, including a reason when a required feature
 is unavailable. NVIDIA interpolation still needs a Streamline swap chain
 and title-provided camera reprojection and HUD-free scene color.
@@ -427,6 +428,10 @@ is off by default and covers the console compute method at slot `0x218`.
 **Shorter pauses for new graphics effects** (`VICTORY_LIMIT_PIPELINE_STALLS=1`) uses TUFF's 25 ms ordinary pipeline wait budget per frame instead of the usual 500 ms. Full-screen passes and known opening-scene and bake producers keep their separate budget. A draw or dispatch can be skipped while the driver is still compiling its pipeline. Warm the shader and pipeline caches first. An explicit `VICTORY_PIPELINE_WAIT_MS` takes precedence. Both launcher options start off and the safer retry clears them.
 
 **Trace shared memory** (`VICTORY_UMEM_OWNERSHIP=1`, off by default) observes XMem physical backing separately from UMEM Learn or Apply. It follows section lifetimes, view aliases, and a limited sample of buffer ranges through host GPU completion. Use a separate play-test run. The `UMEM ownership census` lines report coverage and the full capacity of tracked sections pending completion. [Ownership details](docs/unified-memory.md#physical-backing-ownership)
+
+**Keep draw counters on the GPU** (`VICTORY_INDIRECT_GPU_ONLY_BUDGET=1`) tests a GPU-only budget for the bridge's indirect draws. On command lists that can clear it on the GPU, it skips the mapped statistics buffer and the copy of its diagnostic counters. Per-list clamp limits stay active and the log reports how many lists use the new path. The normal budget path handles other command lists.
+
+**Ray-traced lighting** (`VICTORY_BVH_BUILDER=1`) enables the experimental console BVH shaders. The known ray resolve and activation shaders wait for a viable BVH group and its first submission. If a builder stage fails, the lighting fallback stays available while the builder recovers. Validate interiors, scene changes, and performance on Windows before turning it on for a normal playthrough.
 
 ### Renderer patches (off by default while they are tested)
 

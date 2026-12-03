@@ -195,6 +195,7 @@ struct Context {
     // Serializes recording and destruction for this particular temporal history.
     live: Mutex<bool>,
     first_dispatch: std::sync::Once,
+    history: Mutex<Option<(u32, [u32; 2], [u32; 2])>>,
     // The FFX API requires pointers in the creation descriptor to remain
     // live through destroy, including our replacement backend.
     creation: CreateChain,
@@ -521,6 +522,7 @@ extern "C" fn ffxCreateContext(
         Arc::new(Context {
             live: Mutex::new(true),
             first_dispatch: std::sync::Once::new(),
+            history: Mutex::new(None),
             creation: CreateChain {
                 description: upscale,
                 _backend: backend,
@@ -695,7 +697,7 @@ fn record_dispatch(
     let output = dispatch.resources[6].resource.cast::<Object>();
     let depth = dispatch.resources[1].resource.cast::<Object>();
     let motion = dispatch.resources[2].resource.cast::<Object>();
-    let note_frame = |dispatch: &DispatchUpscale| {
+    let note_frame = |dispatch: &DispatchUpscale, dlss| {
         list.frame_generation_inputs(depth, motion, victory_gpu::framegen::Camera {
             render: dispatch.render_size,
             output: output_size,
@@ -708,6 +710,8 @@ fn record_dispatch(
             metres_per_unit: f32::from_bits(dispatch.settings[8]),
             flags: ctx.creation.description.flags,
             reset: dispatch.settings[RESET] & 1 != 0,
+            dlss,
+            settings_generation: victory_core::live::generation(),
         });
     };
     // Alive for the call (the list holds them too).
@@ -772,20 +776,23 @@ fn record_dispatch(
     if victory_core::live::upscaler() == victory_core::live::Upscaler::Dlss
         && by_dlss(list, ctx, dispatch, output_size, &by_index) == Some(OK)
     {
-        note_frame(dispatch);
+        *ctx.history.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        note_frame(dispatch, true);
         victory_gpu::external::output_written(output);
         return OK;
     }
     // Coming back from DLSS (or another setting): FSR's history starts again.
-    let generation = victory_core::live::generation();
-    if FSR_GENERATION.swap(generation, std::sync::atomic::Ordering::Relaxed) != generation {
+    let current = (victory_core::live::generation(), dispatch.render_size, output_size);
+    let mut history = ctx.history.lock().unwrap_or_else(|e| e.into_inner());
+    if history.take() != Some(current) {
         dispatch.settings[RESET] |= 1;
     }
     dispatch.list = list.commands().as_raw();
     // SAFETY: the PC dispatch on host objects. The context is live and locked.
     let code = unsafe { (host.dispatch)(context, &raw mut dispatch.header) };
     if code == OK {
-        note_frame(dispatch);
+        *history = Some(current);
+        note_frame(dispatch, false);
         victory_gpu::external::output_written(output);
         ctx.first_dispatch.call_once(|| {
             tracing::info!(render = ?dispatch.render_size, output = ?output_size, ?backing_extents,
@@ -801,9 +808,6 @@ fn record_dispatch(
     }
     code
 }
-
-/// The history generation FSR's last dispatch was for (`victory_core::live`).
-static FSR_GENERATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The title's upscaling done by DLSS (`super::dlss`): `None` if a texture
 /// it needs is missing, else DLSS's answer (`OK`, or the refusal, after which

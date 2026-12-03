@@ -55,6 +55,8 @@ pub mod dxgi;
 pub mod external;
 #[cfg(windows)]
 pub mod framegen;
+#[cfg(any(windows, test))]
+mod framegen_depth;
 pub mod fence;
 pub mod frame;
 #[cfg(any(windows, feature = "diagnostics", test))]
