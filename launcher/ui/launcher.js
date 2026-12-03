@@ -244,6 +244,7 @@ async function openSettings() {
       else field.value = options[field.name];
     }
     updateUpscalingOutputs();
+    updateGpuWaitOptions();
     settingsDirty = false;
     settingsError("");
     settings.showModal();
@@ -256,13 +257,18 @@ async function openSettings() {
 }
 
 settingsForm.addEventListener("input", markSettingsDirty);
-const { memoryPlan, waitForGpu, lowMemory, umemLargeBuffers, umemResidency } = settingsForm.elements;
+const { adaptiveSweep, memoryPlan, waitForGpu, lowMemory, umemLargeBuffers, umemResidency } = settingsForm.elements;
+function updateGpuWaitOptions() {
+  adaptiveSweep.disabled = waitForGpu.checked;
+}
 umemLargeBuffers.addEventListener("change", () => {
   if (umemLargeBuffers.checked) {
     memoryPlan.value = "place";
     waitForGpu.checked = true;
+    updateGpuWaitOptions();
   }
 });
+waitForGpu.addEventListener("change", updateGpuWaitOptions);
 for (const field of [memoryPlan, waitForGpu]) {
   field.addEventListener("change", () => {
     if (memoryPlan.value !== "place" || !waitForGpu.checked) umemLargeBuffers.checked = false;

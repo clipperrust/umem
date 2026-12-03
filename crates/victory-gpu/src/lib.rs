@@ -79,6 +79,8 @@ mod port_journal;
 mod land;
 pub mod list;
 pub mod object;
+#[cfg(windows)]
+mod ownership;
 pub mod pipeline;
 #[cfg(windows)]
 mod picked;
@@ -112,6 +114,8 @@ mod shadow;
 #[cfg(windows)]
 mod tiles;
 pub mod signature;
+#[cfg(any(windows, test))]
+mod sweep_policy;
 mod switch;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod ab;

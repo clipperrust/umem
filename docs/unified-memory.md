@@ -358,6 +358,14 @@ Look for `small GPU readbacks completed with the submission fence` in the
 session log. It reports the submissions and bytes read back. Compare
 median and p95 present intervals and the number of separate fetch waits.
 
+## Physical backing ownership
+
+**Trace shared memory** listens to the existing XMem section creation, close, view publication, and remap invalidation events. Each section lifetime gets its own ID. Two views of the same bytes resolve to that ID and byte offset. Remapping a view drops its old address association before surviving views or new backing are published. Closing a backing removes its address associations and keeps only its metadata until the highest observed submission using it has completed. The engine uses its existing contiguous completion watermark for this. Recording holds and CPU copy-back still need to be accounted for before using this model to release real resources.
+
+The monitor considers up to 32 distinct refresh ranges and 32 declared write ranges per submission. It skips a submission sample if the mapping guard is busy. Ranges with holes, scattered backing, more than 128 constituent views, or untracked backing count as unresolved. Aliased observations count matching backing ranges at different title addresses in the same sample. The tracker caps its metadata at 8,192 section records and 262,144 views and stops sampling if it hits either limit.
+
+The first slice covers physical XMem sections. Engine graphics heap creation in `resource::create_heap`, committed resources in `resource::create_committed`, and placed resources in `resource::create_placed` provide the next ownership hooks. Backing release follows `Memory::drop`, while resource objects release their reference separately in `Resource::drop`. To track allocator blocks that reuse bytes inside an open section and find when the CPU consumes GPU-written data, the implementation will need events at those boundaries.
+
 ## Offline placement replay
 
 ```sh

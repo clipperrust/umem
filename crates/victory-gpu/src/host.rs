@@ -551,8 +551,7 @@ pub(crate) fn references(object: &impl Interface) -> u32 {
 fn sweep(host: &Host) {
     // The in-place probe and census, if asked for (`VICTORY_INPLACE_PROBE`).
     crate::inplace::tick();
-    static ON: OnceLock<bool> = OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_SWEEP").is_none_or(|v| v != "0")) {
+    if !sweep_enabled() {
         return;
     }
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -603,6 +602,49 @@ fn sweep(host: &Host) {
         }
     }
     crate::resource::let_go_idle();
+}
+
+fn sweep_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SWEEP").is_none_or(|v| v != "0"))
+}
+
+/// Darner's pressure-sensitive sweep interval. Every sweep still runs at a
+/// safe point. With room to stream, we wait longer for a natural safe point
+/// before draining flights just to clean up idle resources.
+fn force_flight_sweep(host: &Host, now: u64, swept: u64) -> bool {
+    use crate::sweep_policy::{FORCED_SWEEP_MS, SweepPressure};
+
+    static ADAPTIVE: OnceLock<bool> = OnceLock::new();
+    let adaptive = *ADAPTIVE.get_or_init(|| {
+        let requested = crate::switch::on("VICTORY_ADAPTIVE_SWEEP");
+        let adaptive = requested && !upcheck::on() && crate::inplace::probe_level() == 0;
+        tracing::info!(adaptive, "GPU cleanup sweep timing enabled");
+        adaptive
+    });
+    let elapsed = now.saturating_sub(swept);
+    if elapsed <= FORCED_SWEEP_MS {
+        return false;
+    }
+    if !adaptive {
+        return true;
+    }
+    if !sweep_enabled() {
+        return false;
+    }
+
+    static PRESSURE: Mutex<SweepPressure> = Mutex::new(SweepPressure::new());
+    PRESSURE.lock().unwrap_or_else(|e| e.into_inner()).force_due(now, elapsed, || {
+        crate::residency::refresh();
+        crate::residency::pressured()
+            || crate::residency::headroom().is_none()
+            || crate::residency::upload_refused()
+            || crate::residency::low_memory_policy().is_some_and(|p| p.gpu_texture_spares.is_some())
+            || host.video_memory().is_none_or(|memory| {
+                let [budget, used, ..] = memory;
+                used >= budget - budget / 10 || !crate::resource::room(Some(memory))
+            })
+    })
 }
 
 /// The number of the newest submission begun, and of the newest of which all
@@ -657,6 +699,7 @@ fn bury_lag() -> u64 {
 /// numbers come in order, but for threads that overtake each other: one of
 /// those is dropped a little later than it could be.
 fn bury(finished: u64) {
+    crate::ownership::completed_through(finished);
     let finished = finished.saturating_sub(bury_lag());
     for part in &RETIRED {
         let done: Vec<(u64, Retired)> = {
@@ -2881,9 +2924,9 @@ fn late_exact() -> bool {
 ///
 /// What is left out with it: the look whether the presented frame is black
 /// (diagnostics; it reads the frame back at once). A frame that is saved
-/// or listed is presented the old way. Once every second and a half a
-/// submission settles the flights all the same, for the sweep that lets
-/// idle host objects go (it needs nothing in the air).
+/// or listed is presented the old way. A submission periodically settles
+/// the flights for the sweep that lets idle host objects go; see
+/// [`force_flight_sweep`].
 pub(crate) fn late_free_present() -> bool {
     late_stage() > 2
 }
@@ -4340,6 +4383,34 @@ fn declared_writes(
         }
     }
     back
+}
+
+fn sample_memory_ownership(submission: u64, runs: &[&HostList], writes: &[Declared]) {
+    use crate::ownership::RANGES_PER_KIND;
+
+    // The same refresh can be declared by many draws. Bound both the number
+    // of recording steps inspected and the number of ranges we resolve.
+    let mut reads = Vec::with_capacity(RANGES_PER_KIND);
+    let mut remaining = 256;
+    for list in runs {
+        for step in &list.deferred().copies {
+            if remaining == 0 || reads.len() == RANGES_PER_KIND {
+                break;
+            }
+            remaining -= 1;
+            if let Step::Refresh(_, at, len) = step
+                && *len != 0
+                && !reads.contains(&(*at, *len))
+            {
+                reads.push((*at, *len));
+            }
+        }
+        if remaining == 0 || reads.len() == RANGES_PER_KIND {
+            break;
+        }
+    }
+    let writes = writes.iter().flat_map(|(_, ranges)| ranges.iter().map(|&(at, end)| (at, end - at)));
+    crate::ownership::submitted(submission, &reads, writes);
 }
 
 /// The walls trace (`VICTORY_WALLS_TRACE=1` or `2`; off by default): log
@@ -6213,15 +6284,20 @@ impl Host {
             }
             sweep(self);
             SWEPT.store(now_ms(), Ordering::Relaxed);
-        } else if late_free_present() && now_ms() > SWEPT.load(Ordering::Relaxed) + 1500 {
+        } else if late_free_present() && force_flight_sweep(self, now_ms(), SWEPT.load(Ordering::Relaxed)) {
             // With the present sent ahead nothing else brings a moment
             // with nothing in the air: one is made for the sweep.
+            let drain = std::time::Instant::now();
             self.settle(&mut submitted, WHY_SYNC);
+            let cleanup = std::time::Instant::now();
             if upcheck::on() {
                 upcheck::at_rest(self);
             }
             sweep(self);
             SWEPT.store(now_ms(), Ordering::Relaxed);
+            let wait_us = (cleanup - drain).as_micros();
+            let cleanup_us = cleanup.elapsed().as_micros();
+            tracing::info!("forced GPU cleanup sweep: wait_us={wait_us} cleanup_us={cleanup_us}");
         }
         let behind = late && flying();
         stage.next("submit: gathering what to ask about");
@@ -6366,6 +6442,9 @@ impl Host {
             shadow.writing(*at, *len);
         }
         let declared = declared_writes(runs, batch.protection.as_ref());
+        if crate::ownership::on() {
+            sample_memory_ownership(this_submission, runs, &declared);
+        }
         let inline = !late && !relay() && inline_card_readback();
         #[cfg(feature = "diagnostics")]
         let inline = inline && !timing() && !crate::replay::record::on();
@@ -9959,6 +10038,7 @@ impl Meter {
             if !five {
                 return;
             }
+                crate::ownership::report();
                 tracing::info!(
                     "placed texture views: {} writes of another view of the texture a slot showed (it kept the old view until the new was made)",
                     crate::descriptor::host::KEPT_VIEWS.load(Ordering::Relaxed)

@@ -422,6 +422,12 @@ is off by default and covers the console compute method at slot `0x218`.
 
 **Read-only GPU memory** in the launcher starts Off. Verify (`VICTORY_GPU_RO_CHECK=1`) keeps normal write-back checks and logs eligible shader ranges and any byte differences in protected memory. Optimize (`VICTORY_GPU_RO_SKIP=1`) skips read-only portions of shader UAV write-back. Verify takes precedence if both switches are set. Compare the same save and route on Windows before using Optimize regularly.
 
+**Reduce graphics cleanup pauses** (`VICTORY_ADAPTIVE_SWEEP=1`) adapts Darner's pressure-sensitive cleanup cadence to the Windows relay. It runs cleanup at the usual idle points, but can wait up to 15 seconds before draining a continuously busy queue solely for cleanup. Under RAM or VRAM pressure or when memory readings are unavailable, the existing 1.5-second interval applies. Use it with `VICTORY_RESIDENCY=1` (set by the launcher) and leave **Wait for GPU submissions** off. GPU copy verification and the in-place diagnostics probe use the original cadence. `cargo xtask compare-runs` includes forced cleanup counts and waits.
+
+**Shorter pauses for new graphics effects** (`VICTORY_LIMIT_PIPELINE_STALLS=1`) uses TUFF's 25 ms ordinary pipeline wait budget per frame instead of the usual 500 ms. Full-screen passes and known opening-scene and bake producers keep their separate budget. A draw or dispatch can be skipped while the driver is still compiling its pipeline. Warm the shader and pipeline caches first. An explicit `VICTORY_PIPELINE_WAIT_MS` takes precedence. Both launcher options start off and the safer retry clears them.
+
+**Trace shared memory** (`VICTORY_UMEM_OWNERSHIP=1`, off by default) observes XMem physical backing separately from UMEM Learn or Apply. It follows section lifetimes, view aliases, and a limited sample of buffer ranges through host GPU completion. Use a separate play-test run. The `UMEM ownership census` lines report coverage and the full capacity of tracked sections pending completion. [Ownership details](docs/unified-memory.md#physical-backing-ownership)
+
 ### Renderer patches (off by default while they are tested)
 
 | Switch | What it does |

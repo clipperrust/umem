@@ -508,10 +508,14 @@ impl Launcher {
             "VICTORY_LOW_MEMORY",
             "VICTORY_LATE_WAIT",
             "VICTORY_CARD_INLINE_READBACK",
+            "VICTORY_ADAPTIVE_SWEEP",
+            "VICTORY_LIMIT_PIPELINE_STALLS",
+            "VICTORY_PIPELINE_WAIT_MS",
             "VICTORY_PORT_CONSTANTS",
             "VICTORY_UMEM_LARGE_BUFFERS",
             "VICTORY_UMEM_RESIDENCY",
             "VICTORY_UMEM_PREFETCH",
+            "VICTORY_UMEM_OWNERSHIP",
             "VICTORY_PRECISE_BARRIERS",
         ] {
             if let Some(value) = environment.get(key) {
@@ -987,6 +991,34 @@ mod tests {
     }
 
     #[test]
+    fn frame_pacing_options_are_opt_in_and_safe_retry_restores_the_baseline() {
+        let base = Path::new(".");
+        let cleanup = "VICTORY_ADAPTIVE_SWEEP";
+        let compiling = "VICTORY_LIMIT_PIPELINE_STALLS";
+        let defaults = Options::default().environment(Action::MemoryTest, false, base).unwrap();
+        assert!(!defaults.contains_key(cleanup));
+        assert!(!defaults.contains_key(compiling));
+
+        let mut options: Options = serde_json::from_str(
+            r#"{"adaptiveSweep":true,"limitPipelineStalls":true}"#,
+        ).unwrap();
+        let saved = serde_json::to_value(&options).unwrap();
+        assert_eq!(saved["adaptiveSweep"], true);
+        assert_eq!(saved["limitPipelineStalls"], true);
+        let enabled = options.environment(Action::MemoryTest, false, base).unwrap();
+        assert_eq!(enabled[cleanup], "1");
+        assert_eq!(enabled[compiling], "1");
+        let safe = options.environment(Action::Play, true, base).unwrap();
+        assert!(!safe.contains_key(cleanup));
+        assert!(!safe.contains_key(compiling));
+
+        options.wait_for_gpu = true;
+        let synchronous = options.environment(Action::MemoryTest, false, base).unwrap();
+        assert!(!synchronous.contains_key(cleanup));
+        assert_eq!(synchronous[compiling], "1");
+    }
+
+    #[test]
     fn barrier_replay_uses_the_capture_without_a_game_folder() {
         let capture = tempfile::tempdir().unwrap();
         let options = Options::default();
@@ -1023,6 +1055,7 @@ mod tests {
             "VICTORY_UMEM_LARGE_BUFFERS",
             "VICTORY_UMEM_RESIDENCY",
             "VICTORY_UMEM_PREFETCH",
+            "VICTORY_UMEM_OWNERSHIP",
         ];
         assert!(switches.iter().all(|key| !defaults.contains_key(*key)));
         assert!(!defaults.contains_key("VICTORY_LATE_WAIT"));
@@ -1032,6 +1065,7 @@ mod tests {
             umem_large_buffers: true,
             umem_residency: true,
             umem_prefetch: true,
+            umem_ownership: true,
             ..old
         };
         Launcher::new(base.into()).save_options(options).unwrap();

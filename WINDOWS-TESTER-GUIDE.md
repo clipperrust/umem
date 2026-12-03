@@ -28,8 +28,10 @@ Set these options before preparing graphics. Click **Save options** after any ch
 | Advanced | **Output resolution** | **Console default** |
 | Advanced | **PC upscaling**, **FSR frame generation**, **Ray-traced lighting**, **Allow up to 60 FPS** | **Off** |
 | Advanced | **Unified memory** | **Automatic** |
+| Advanced | **Trace shared memory** | **Off** for the first test |
 | Advanced | **Renderer patches**, **Texture cache**, **RTX residency preset**, **NVIDIA Wave64 shaders** | **Off** for the first test |
 | Advanced | **Wait for GPU submissions**, **Faster small GPU readbacks**, **Reduce GPU waits** | **Off** for the first test |
+| Advanced | **Reduce graphics cleanup pauses**, **Shorter pauses for new graphics effects** | **Off** for the first test |
 | Advanced | **Memory diagnostics**, **Graphics and allocator census**, **Allocator tracing**, **Detailed logs** | **Off**. The recorded play test already gathers the timings and memory data we need. |
 
 Keep **Extra engine switches** blank. Use the same game settings, save, and controls for each comparison run.
@@ -73,6 +75,7 @@ In builds that show the controls below, keep them off for the first recorded pla
 | **Share a large graphics buffer** | Turn **Renderer patches** off and select **Learn and apply** and **Wait for GPU submissions** for both runs. Record the first run with sharing off and the second with sharing on. |
 | **Adaptive memory cache** | Keep **Use less memory** on for both runs. Record one run with adaptive caching off and one with it on. |
 | **Prepare shader memory early** | Keep the same graphics settings and route. Record one run with preparation off and one with it on. |
+| **Trace shared memory** | Keep the Test 2 settings, leave **Wait for GPU submissions** off, and turn on only this option. Record the same route as a separate play test and save `10-shared-memory-trace.txt`. The report will show how much of the sampled GPU work could be matched to shared memory. |
 
 ## Optional comparisons
 
@@ -83,6 +86,8 @@ Run these after the baseline reaches the open world reliably. The first report i
 | Low-memory comparison | Restart Windows, turn **Use less memory** off, and repeat **Record a play test** with the same save and route. Keep the shader and pipeline cache. If the game starts freezing repeatedly, end the run and save the report. | `03-series-s-low-memory-off.txt` |
 | Renderer patch comparison | Restore the baseline settings. Turn **Renderer patches** on and save. Repeat **Test 1** with those settings, restart Windows, then record the same 10-minute play test. | `04-series-s-renderer-patches.txt` |
 | Detailed troubleshooting | If asked for extra diagnostics, click **Switch to Advanced → Record a detailed test** and repeat the route or reproduce the problem. This mode adds extra logging and memory settings, so use recorded play tests for performance comparisons. | `05-detailed-test.txt` |
+| Graphics cleanup | Restore the Test 2 settings. Under **Performance and memory**, turn on **Reduce graphics cleanup pauses** and save. Use **Record a play test** on the same route. Note any textures that appear late or pauses that repeat regularly. | `08-graphics-cleanup.txt` |
+| New graphics effects | Restore the Test 2 settings, then turn on **Shorter pauses for new graphics effects** and save. Keep the prepared shader and pipeline cache and record the same route. Note any missing objects, effects, lighting or menus, even if they appear later. | `09-graphics-effects.txt` |
 
 ## What to send back
 

@@ -14,6 +14,10 @@ struct Run {
     frame_windows: Vec<f64>,
     preparing_ms: Vec<f64>,
     gpu_ms: Vec<f64>,
+    forced_sweep_recording: bool,
+    forced_sweeps: u64,
+    forced_sweep_wait_ms: f64,
+    forced_sweep_peak_ms: f64,
     private_mb: Vec<f64>,
     dedicated_mb: Vec<f64>,
     shared_mb: Vec<f64>,
@@ -49,6 +53,33 @@ struct Run {
     backing_peaks: BTreeMap<String, [u64; 3]>,
     placement_refusals: BTreeMap<(String, String), u64>,
     largest_shared_trial: Option<f64>,
+    ownership: Option<OwnershipSample>,
+    ownership_stopped: bool,
+}
+
+struct OwnershipSample {
+    submissions: u64,
+    busy: u64,
+    reads: u64,
+    writes: u64,
+    aliases: u64,
+    unresolved: u64,
+    peak_pending: u64,
+}
+
+impl OwnershipSample {
+    fn parse(sample: &str) -> Option<Self> {
+        let count = |key| field_value(sample, key)?.parse().ok();
+        Some(Self {
+            submissions: count("submissions_sampled")?,
+            busy: count("mappings_busy")?,
+            reads: count("reads_resolved")?,
+            writes: count("writes_resolved")?,
+            aliases: count("aliased_ranges")?,
+            unresolved: count("unresolved")?,
+            peak_pending: count("peak_pending_section_capacity")?,
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -190,6 +221,16 @@ fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
                 run.gpu_ms.extend(number_before(line, " on the GPU;"));
             }
         }
+        if line.contains("GPU cleanup sweep timing enabled") {
+            run.forced_sweep_recording = true;
+        }
+        if let Some((_, sample)) = line.split_once("forced GPU cleanup sweep: ")
+            && let (Some(wait), Some(cleanup)) = (field(sample, "wait_us"), field(sample, "cleanup_us"))
+        {
+            run.forced_sweeps += 1;
+            run.forced_sweep_wait_ms += wait / 1_000.0;
+            run.forced_sweep_peak_ms = run.forced_sweep_peak_ms.max((wait + cleanup) / 1_000.0);
+        }
         if let Some((_, sample)) = line.split_once("memory test sample: ")
             && let Some(private) = field(sample, "private_mib")
         {
@@ -317,6 +358,14 @@ fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
         if let Some((_, sample)) = line.split_once("UMEM large title buffer shared") {
             record(&mut run.largest_shared_trial, field(sample, "bytes").map(|bytes| bytes / 1048576.0), f64::max);
         }
+        if let Some((_, sample)) = line.split_once("UMEM ownership census")
+            && let Some(ownership) = OwnershipSample::parse(sample)
+        {
+            run.ownership = Some(ownership);
+        }
+        if line.contains("UMEM ownership sampling stopped at metadata limit") {
+            run.ownership_stopped = true;
+        }
         if let Some((_, sample)) = line.split_once("unified memory actual placement") {
             record(
                 &mut run.umem_in_place_peak,
@@ -374,7 +423,9 @@ fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
             || run.placement.is_some()
             || !run.backing_peaks.is_empty()
             || !run.placement_refusals.is_empty()
-            || run.largest_shared_trial.is_some(),
+            || run.largest_shared_trial.is_some()
+            || run.ownership.is_some()
+            || run.ownership_stopped,
         "no frame, memory or placement measurements found"
     );
     run.intervals_ms.sort_unstable_by(f64::total_cmp);
@@ -410,7 +461,8 @@ fn percentile(sorted: &[f64], percent: usize) -> Option<f64> {
 }
 
 impl Run {
-    fn metrics(&self) -> [(&'static str, Option<f64>); 30] {
+    fn metrics(&self) -> [(&'static str, Option<f64>); 33] {
+        let sweep_recorded = self.forced_sweep_recording || self.forced_sweeps != 0;
         [
             (
                 "Present interval median (ms)",
@@ -427,6 +479,9 @@ impl Run {
             ("Frame window average (ms)", mean(&self.frame_windows)),
             ("Preparing, window average (ms)", mean(&self.preparing_ms)),
             ("GPU meter, window average (ms)", mean(&self.gpu_ms)),
+            ("Forced GPU cleanup sweeps", sweep_recorded.then_some(self.forced_sweeps as f64)),
+            ("Total forced GPU cleanup wait (ms)", sweep_recorded.then_some(self.forced_sweep_wait_ms)),
+            ("Longest forced GPU cleanup (ms)", (self.forced_sweeps != 0).then_some(self.forced_sweep_peak_ms)),
             ("Peak sampled private memory (MiB)", peak(&self.private_mb)),
             ("Peak sampled local VRAM (MiB)", peak(&self.dedicated_mb)),
             ("Peak sampled shared VRAM (MiB)", peak(&self.shared_mb)),
@@ -551,6 +606,16 @@ impl Run {
                 "{label} final placement counters: in place {placed}/{asked}, in BAR {bar}/{asked_bar}"
             );
         }
+        if let Some(sample) = &self.ownership {
+            let _ = writeln!(out,
+                "{label}: UMEM ownership sampled {} submissions ({} skipped during remaps). Resolved {} refresh ranges and {} declared write ranges, including {} aliased observations. {} ranges unresolved. Peak pending section capacity {:.2} MiB.",
+                sample.submissions, sample.busy, sample.reads, sample.writes, sample.aliases, sample.unresolved,
+                sample.peak_pending as f64 / 1048576.0,
+            );
+        }
+        if self.ownership_stopped {
+            let _ = writeln!(out, "{label}: UMEM ownership sampling reached its metadata limit before the session ended.");
+        }
     }
 }
 
@@ -589,7 +654,7 @@ pub fn report(baseline: &Path, candidate: Option<&Path>, skip_windows: usize) ->
     if skip_windows > 0 {
         let _ = writeln!(
             out,
-            "Skipped the first {skip_windows} frame windows per run for timing. Memory peaks cover the full logs."
+            "Skipped the first {skip_windows} frame windows per run for timing. Memory peaks and cleanup sweeps cover the full logs."
         );
     }
     let _ = writeln!(
@@ -626,6 +691,40 @@ mod tests {
         assert_eq!(run.texture_staging_peak, Some(75.0));
         assert_eq!(run.shadow, 1);
         assert_eq!(run.placement, Some([3, 5, 2, 4]));
+    }
+
+    #[test]
+    fn compares_cleanup_waits_and_distinguishes_zero_sweeps_from_missing_data() {
+        let frames = "INFO frame intervals (us): 10000\n";
+        let old = summarize(frames.as_bytes(), 0).unwrap();
+        let counts = |run: &Run| run.metrics().into_iter().find(|(name, _)| *name == "Forced GPU cleanup sweeps").unwrap().1;
+        assert_eq!(counts(&old), None);
+
+        let log = format!("{frames}INFO GPU cleanup sweep timing enabled adaptive=true\n");
+        let none = summarize(log.as_bytes(), 0).unwrap();
+        assert_eq!(counts(&none), Some(0.0));
+
+        let log = format!("{log}INFO forced GPU cleanup sweep: wait_us=25000 cleanup_us=5000\nINFO forced GPU cleanup sweep: wait_us=10000 cleanup_us=2000\n");
+        let run = summarize(log.as_bytes(), 0).unwrap();
+        assert_eq!(counts(&run), Some(2.0));
+        assert_eq!(run.forced_sweep_wait_ms, 35.0);
+        assert_eq!(run.forced_sweep_peak_ms, 30.0);
+    }
+
+    #[test]
+    fn ownership_summary_uses_the_latest_cumulative_census() {
+        let log = concat!(
+            "INFO UMEM ownership census submissions_sampled=1 mappings_busy=0 reads_resolved=3 writes_resolved=0 aliased_ranges=1 unresolved=4 peak_pending_section_capacity=0\n",
+            "INFO UMEM ownership census submissions_sampled=10 mappings_busy=2 reads_resolved=7 writes_resolved=3 aliased_ranges=2 unresolved=8 peak_pending_section_capacity=4194304\n",
+            "WARN UMEM ownership sampling stopped at metadata limit reason=views\n",
+        );
+        let run = summarize(log.as_bytes(), 0).unwrap();
+        let mut output = String::new();
+        run.counts(&mut output, "Candidate");
+        assert!(output.contains("sampled 10 submissions (2 skipped during remaps)"));
+        assert!(output.contains("including 2 aliased observations"));
+        assert!(output.contains("Peak pending section capacity 4.00 MiB"));
+        assert!(output.contains("reached its metadata limit"));
     }
 
     #[test]

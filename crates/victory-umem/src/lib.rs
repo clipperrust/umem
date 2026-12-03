@@ -33,6 +33,7 @@
 #![forbid(unsafe_code)]
 
 pub mod budget;
+pub mod ownership;
 pub mod pages;
 pub mod place;
 pub mod plan;
