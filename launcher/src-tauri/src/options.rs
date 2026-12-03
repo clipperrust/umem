@@ -102,6 +102,16 @@ struct Presets {
 }
 
 impl Options {
+    pub fn for_safe_retry(&self) -> Self {
+        Self {
+            low_memory: self.low_memory,
+            keyboard_mouse: self.keyboard_mouse,
+            invert_mouse: self.invert_mouse,
+            debug: self.debug,
+            ..Self::default()
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         for (name, value, allowed) in [
             (
@@ -215,12 +225,22 @@ impl Options {
     }
 
     pub fn environment(&self, action: Action, safe_mode: bool, base: &Path) -> Result<Environment> {
+        if safe_mode {
+            self.for_safe_retry().build_environment(action, true, base)
+        } else {
+            self.build_environment(action, false, base)
+        }
+    }
+
+    fn build_environment(&self, action: Action, safe_mode: bool, base: &Path) -> Result<Environment> {
         self.validate()?;
         let presets: Presets =
             serde_json::from_str(PRESETS).context("Could not load the launcher presets")?;
-        let mut environment = presets.default;
+        let mut environment = if safe_mode { presets.safe } else { presets.default };
         environment.extend(presets.diagnostics);
-        environment.extend(presets.fast);
+        if !safe_mode {
+            environment.extend(presets.fast);
+        }
         environment.insert("VICTORY_RESIDENCY".into(), "1".into());
         if self.rtx_residency {
             environment.extend(presets.rtx_residency);
@@ -232,11 +252,11 @@ impl Options {
             }
         }
 
-        if self.memory || action.diagnostics() {
+        if !safe_mode && (self.memory || action.diagnostics()) {
             environment.extend(presets.memory);
             environment.extend(presets.memory_diagnostics);
         }
-        if self.census || action.diagnostics() {
+        if !safe_mode && (self.census || action.diagnostics()) {
             environment.extend(presets.census);
         }
         for (enabled, switch, value) in [
@@ -259,7 +279,7 @@ impl Options {
                 environment.insert(switch.into(), value.into());
             }
         }
-        if self.renderer || action.memory_comparison().is_some() {
+        if !safe_mode && (self.renderer || action.memory_comparison().is_some()) {
             for name in ["CONSTANTS", "DESCRIPTORS", "CBV", "GUARD", "JOURNAL"] {
                 environment.insert(format!("VICTORY_PORT_{name}"), "1".into());
             }
@@ -301,7 +321,7 @@ impl Options {
         if safe_mode || self.low_memory {
             environment.insert(
                 "VICTORY_LOW_MEMORY".into(),
-                u8::from(!safe_mode).to_string(),
+                u8::from(self.low_memory).to_string(),
             );
         }
         if action.memory_recording() {
@@ -316,32 +336,7 @@ impl Options {
                     .or_insert_with(|| "1".into());
             }
         }
-        if safe_mode {
-            for key in [
-                "VICTORY_FRAMEGEN",
-                "VICTORY_THIN",
-                "VICTORY_JOIN_PARTS",
-                "VICTORY_UPLOAD_AHEAD",
-                "VICTORY_CALLERS",
-                "VICTORY_UMEM_LARGE_BUFFERS",
-                "VICTORY_UMEM_RESIDENCY",
-                "VICTORY_UMEM_PREFETCH",
-                "VICTORY_PRECISE_BARRIERS",
-                "VICTORY_CARD_INLINE_READBACK",
-            ] {
-                environment.remove(key);
-            }
-            if environment.get("VICTORY_AB").is_some_and(|value| {
-                value
-                    .split(',')
-                    .skip(1)
-                    .any(|switch| switch.trim() == "VICTORY_PRECISE_BARRIERS")
-            }) {
-                environment.remove("VICTORY_AB");
-            }
-            environment.extend(presets.safe);
-        }
-        if let Some(mode) = action.memory_comparison() {
+        if !safe_mode && let Some(mode) = action.memory_comparison() {
             environment.insert("VICTORY_UMEM".into(), mode.into());
         }
         Ok(environment)

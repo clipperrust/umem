@@ -639,7 +639,7 @@ pub(crate) mod tests {
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
     use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
     use windows::Win32::Graphics::Dxgi::*;
-    use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
     use windows::core::Interface;
 
     const WORKER_CS: &str = r#"
@@ -852,11 +852,22 @@ void main() {
                 self.fence
                     .SetEventOnCompletion(self.submitted, self.event)
                     .unwrap();
-                WaitForSingleObject(self.event, INFINITE);
+                crate::host::wait_for_fence_event(&self.fence, self.submitted, self.event).unwrap();
                 self.allocator.Reset().unwrap();
                 self.list.Reset(&self.allocator, None).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn warp_fence_event_must_reach_the_requested_submission() {
+        let Some(warp) = WarpHarness::new() else { return };
+        // SAFETY: these are the test's live fence and event. Register for
+        // an already-completed value to simulate a notification for an
+        // earlier submission.
+        unsafe { warp.fence.SetEventOnCompletion(0, warp.event).unwrap() };
+        let error = crate::host::wait_for_fence_event(&warp.fence, 1, warp.event).unwrap_err();
+        assert_eq!(error.code(), windows::Win32::Foundation::E_FAIL);
     }
 
     #[test]

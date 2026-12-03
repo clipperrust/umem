@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{E_FAIL, HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -315,9 +315,9 @@ pub(crate) fn mapped(device: &ID3D12Device) -> windows::core::Result<()> {
         a.queue.ExecuteCommandLists(&[Some(a.list.clone())]);
         a.value += 1;
         a.queue.Signal(&a.fence, a.value)?;
-        if a.fence.GetCompletedValue() < a.value {
+        if completed_fence_value(&a.fence)? < a.value {
             a.fence.SetEventOnCompletion(a.value, a.event)?;
-            WaitForSingleObject(a.event, INFINITE);
+            wait_for_fence_event(&a.fence, a.value, a.event)?;
         }
     }
     let us = started.elapsed().as_micros() as u64;
@@ -972,6 +972,31 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
         Some(report) => report(&text),
         None => std::process::abort(),
     }
+}
+
+pub(crate) fn completed_fence_value(fence: &ID3D12Fence) -> windows::core::Result<u64> {
+    // SAFETY: a plain query of a live fence.
+    let value = unsafe { fence.GetCompletedValue() };
+    if value == u64::MAX {
+        return Err(windows::core::Error::from(DXGI_ERROR_DEVICE_REMOVED));
+    }
+    Ok(value)
+}
+
+/// The caller already registered this event for the requested fence value.
+/// Device removal can wake successful waits without completing GPU work.
+pub(crate) fn wait_for_fence_event(fence: &ID3D12Fence, target: u64, event: HANDLE) -> windows::core::Result<()> {
+    // SAFETY: the caller owns the event through the wait.
+    match unsafe { WaitForSingleObject(event, INFINITE) } {
+        WAIT_FAILED => return Err(windows::core::Error::from_thread()),
+        WAIT_OBJECT_0 => {}
+        status => return Err(windows::core::Error::new(E_FAIL, format!("unexpected fence wait status {status:?}"))),
+    }
+    let completed = completed_fence_value(fence)?;
+    if completed < target {
+        return Err(windows::core::Error::new(E_FAIL, format!("fence woke at {completed} before {target}")));
+    }
+    Ok(())
 }
 
 static HOST: OnceLock<Option<Host>> = OnceLock::new();
@@ -3882,8 +3907,13 @@ fn relay_worker() {
                         _ => None,
                     })
                     .collect();
-                // SAFETY: a plain query.
-                let completed = unsafe { host.fence.GetCompletedValue() };
+                let completed = match completed_fence_value(&host.fence) {
+                    Ok(completed) => completed,
+                    Err(error) => {
+                        drop(line);
+                        fail(format_args!("GPU device lost before pending submissions could be landed ({error})"));
+                    }
+                };
                 let n = landable(&fences, completed);
                 if n == 0 {
                     // The first thing is a flight the card has not run.
@@ -3912,9 +3942,8 @@ fn relay_worker() {
                 let _card = crate::timeline::card_wait(Some(target));
                 // SAFETY: the host's fence and this thread's event.
                 let waited = unsafe {
-                    host.fence.SetEventOnCompletion(target, event).map(|()| {
-                        WaitForSingleObject(event, INFINITE);
-                    })
+                    host.fence.SetEventOnCompletion(target, event)
+                        .and_then(|()| wait_for_fence_event(&host.fence, target, event))
                 };
                 if waited.is_err() {
                     std::thread::sleep(std::time::Duration::from_millis(1));
@@ -5366,7 +5395,7 @@ impl Host {
                     fence.SetEventOnCompletion(sent, event)?;
                     #[cfg(feature = "diagnostics")]
                     let _card = crate::timeline::card_wait(None);
-                    WaitForSingleObject(event, INFINITE);
+                    wait_for_fence_event(&fence, sent, event)?;
                     return Ok(behind);
                 }
                 // In the order of the queue: the sends of title bytes so
@@ -5381,7 +5410,7 @@ impl Host {
                 fence.SetEventOnCompletion(sent, event)?;
                 #[cfg(feature = "diagnostics")]
                 let _card = crate::timeline::card_wait(None);
-                WaitForSingleObject(event, INFINITE);
+                wait_for_fence_event(&fence, sent, event)?;
                 Ok(after)
             })()
         };
@@ -5672,7 +5701,7 @@ impl Host {
                         self.queue.Signal(&self.fence, *submitted)?;
                         self.fence.SetEventOnCompletion(*submitted, self.event)?;
                         let was_working = working(false);
-                        WaitForSingleObject(self.event, INFINITE);
+                        wait_for_fence_event(&self.fence, *submitted, self.event)?;
                         stood(waiting);
                         working(was_working);
                         Ok(())
@@ -5952,11 +5981,13 @@ impl Host {
                             working(false);
                             #[cfg(feature = "diagnostics")]
                             let _card = crate::timeline::card_wait(Some(*submitted));
-                            WaitForSingleObject(self.event, INFINITE);
+                            if let Err(error) = wait_for_fence_event(&self.fence, *submitted, self.event) {
+                                fail(format_args!("GPU submissions sent ahead did not complete ({error})"));
+                            }
                             stood(waiting);
                             working(true);
                         }
-                        Err(e) => tracing::warn!(error = %e, "submissions sent ahead not waited for"),
+                        Err(error) => fail(format_args!("could not register the GPU fence for outstanding submissions ({error})")),
                     }
                 }
                 let gpu = waiting.elapsed();
@@ -6485,15 +6516,13 @@ impl Host {
                         working(false);
                         #[cfg(feature = "diagnostics")]
                         let _card = crate::timeline::card_wait(Some(*submitted));
-                        let waited = WaitForSingleObject(self.event, INFINITE);
-                        if readback.is_some() && waited != windows::Win32::Foundation::WAIT_OBJECT_0 {
-                            fail(format_args!("the small GPU readback fence wait failed ({waited:?})"));
+                        if let Err(error) = wait_for_fence_event(&self.fence, *submitted, self.event) {
+                            fail(format_args!("GPU submission did not complete ({error})"));
                         }
                         stood(started);
                         working(true);
                     }
-                    Err(e) if readback.is_some() => fail(format_args!("the small GPU readback fence could not be waited for ({e})")),
-                    Err(e) => tracing::warn!(error = %e, "host submission not waited for"),
+                    Err(error) => fail(format_args!("could not signal or register the GPU submission fence ({error})")),
                 }
             }
             // With timing on each group is one of `runs` (and the compare

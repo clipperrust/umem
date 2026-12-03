@@ -3,7 +3,7 @@
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+use windows::Win32::System::Threading::CreateEventW;
 use windows::core::{Interface, Result};
 
 use super::wire;
@@ -42,7 +42,7 @@ impl Worker {
     pub(super) fn send(&mut self, record: impl FnOnce(&ID3D12GraphicsCommandList)) -> Result<u64> {
         // SAFETY: lists and allocators of ours whose last run has finished.
         unsafe {
-            let done = self.fence.GetCompletedValue();
+            let done = crate::host::completed_fence_value(&self.fence)?;
             let i = match self.lists.iter().position(|l| l.2 <= done) {
                 Some(i) => i,
                 None => {
@@ -84,9 +84,9 @@ impl Worker {
     pub(super) fn wait(&self, value: u64) -> Result<()> {
         // SAFETY: our fence and event.
         unsafe {
-            if self.fence.GetCompletedValue() < value {
+            if crate::host::completed_fence_value(&self.fence)? < value {
                 self.fence.SetEventOnCompletion(value, self.event)?;
-                WaitForSingleObject(self.event, INFINITE);
+                crate::host::wait_for_fence_event(&self.fence, value, self.event)?;
             }
             self.device.GetDeviceRemovedReason()
         }

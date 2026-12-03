@@ -77,6 +77,10 @@ impl Action {
         }
     }
 
+    fn needs_shader_archive(self) -> bool {
+        matches!(self, Self::Play | Self::Prepare) || self.memory_recording()
+    }
+
     fn steps(
         self,
         game: Option<&Path>,
@@ -379,11 +383,8 @@ impl Launcher {
         } else {
             let game = state.game.clone().context("Choose your game folder first.")?;
             validate_game(&game)?;
-            if matches!(action, Action::Prepare) {
-                ensure!(
-                    game.join(SHADERS).is_file(),
-                    "Shader preparation needs shaders.rpf in your game folder."
-                );
+            if action.needs_shader_archive() {
+                validate_shader_archive(&game)?;
             }
             Some(game)
         };
@@ -399,6 +400,7 @@ impl Launcher {
             (state.options.clone(), safe_mode)
         };
         let environment = options.environment(action, safe_mode, &self.base)?;
+        let options = if safe_mode { options.for_safe_retry() } else { options };
         let steps = action.steps(game.as_deref(), &options, file, &environment)?;
         let runs = self.base.join("runs");
         victory_core::ensure_outside_repo(&runs)?;
@@ -632,6 +634,14 @@ fn validate_game(folder: &Path) -> Result<()> {
     ensure!(
         folder.join(GAME_EXE).is_file(),
         "That folder doesn't contain your game. Open the folder where you copied your game files and select it. Look for {GAME_EXE} inside."
+    );
+    Ok(())
+}
+
+fn validate_shader_archive(folder: &Path) -> Result<()> {
+    ensure!(
+        folder.join(SHADERS).metadata().is_ok_and(|file| file.is_file() && file.len() > 0),
+        "Your game folder needs a complete {SHADERS} file. Check that the external drive is connected and finish copying the game files."
     );
     Ok(())
 }
@@ -926,7 +936,7 @@ mod tests {
     }
 
     #[test]
-    fn low_memory_is_opt_in_and_safe_mode_disables_it() {
+    fn low_memory_is_opt_in_and_safe_mode_keeps_the_selected_memory_budget() {
         let base = Path::new(".");
         let mut options = Options::default();
         let baseline = options.environment(Action::MemoryTest, false, base).unwrap();
@@ -935,7 +945,7 @@ mod tests {
         let candidate = options.environment(Action::MemoryTest, false, base).unwrap();
         assert_eq!(candidate["VICTORY_LOW_MEMORY"], "1");
         let safe = options.environment(Action::MemoryTest, true, base).unwrap();
-        assert_eq!(safe["VICTORY_LOW_MEMORY"], "0");
+        assert_eq!(safe["VICTORY_LOW_MEMORY"], "1");
     }
 
     #[test]
@@ -1035,7 +1045,7 @@ mod tests {
         assert_eq!(test["VICTORY_LATE_WAIT"], "0");
         let safe = options.environment(Action::Play, true, base).unwrap();
         assert!(switches.iter().all(|key| !safe.contains_key(*key)));
-        assert!(!safe.contains_key("VICTORY_LATE_WAIT"));
+        assert_eq!(safe["VICTORY_LATE_WAIT"], "0");
 
         let legacy = Options {
             more: "VICTORY_UMEM_PREFETCH=1\nVICTORY_LATE_WAIT=0".into(),
@@ -1046,6 +1056,49 @@ mod tests {
         assert_eq!(play["VICTORY_LATE_WAIT"], "0");
         let safe = legacy.environment(Action::Play, true, base).unwrap();
         assert!(!safe.contains_key("VICTORY_UMEM_PREFETCH"));
+    }
+
+    #[test]
+    fn safer_play_ignores_experiments_and_missing_custom_upscalers() {
+        let folder = tempfile::tempdir().unwrap();
+        let base = folder.path();
+        let options = Options {
+            console: "series-x".into(),
+            fsr: "quality".into(),
+            fsr_dir: base.join("missing-fsr").display().to_string(),
+            renderer: true,
+            low_memory: true,
+            keyboard_mouse: true,
+            more: "VICTORY_DSTORAGE_BACKFILL=1\nVICTORY_REMAP_SPANS=1\nVICTORY_AB=10,VICTORY_PRECISE_BARRIERS".into(),
+            ..Options::default()
+        };
+        let ordinary = options.environment(Action::Play, false, base).unwrap();
+        assert!(Action::Play.steps(Some(base), &options, None, &ordinary).is_err());
+        let safer = options.environment(Action::Play, true, base).unwrap();
+        let steps = Action::Play.steps(Some(base), &options.for_safe_retry(), None, &safer).unwrap();
+        assert_eq!(steps[0].1[3], "series-s");
+        for key in [
+            "VICTORY_FSR_4K", "VICTORY_FIDELITYFX_DIR", "VICTORY_DSTORAGE_BACKFILL",
+            "VICTORY_REMAP_SPANS", "VICTORY_AB", "VICTORY_PORT_CONSTANTS",
+        ] {
+            assert!(!safer.contains_key(key), "{key}");
+        }
+        assert_eq!(safer["VICTORY_LATE_WAIT"], "0");
+        assert_eq!(safer["VICTORY_RELAY"], "0");
+        assert_eq!(safer["VICTORY_INDEX_HEAP_SPANS"], "0");
+        assert_eq!(safer["VICTORY_LOW_MEMORY"], "1");
+        assert_eq!(safer["VICTORY_KBM_GTA"], "1");
+    }
+
+    #[test]
+    fn shader_archive_preflight_rejects_missing_and_empty_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(SHADERS);
+        assert!(validate_shader_archive(folder.path()).is_err());
+        File::create(&path).unwrap();
+        assert!(validate_shader_archive(folder.path()).is_err());
+        fs::write(path, b"RPF").unwrap();
+        assert!(validate_shader_archive(folder.path()).is_ok());
     }
 
     #[test]

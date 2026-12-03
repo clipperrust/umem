@@ -1,10 +1,10 @@
 # VIctory Windows tester guide
 
-For the **Windows x64 GitHub build of commit `6f3a418`** on the RTX 4060 test PC. This build adds shared memory for some uploads and reduces work when the game changes memory mappings. The launcher’s version is **0.2.5**, so use the commit in the release notes to identify the build. Start with Tests 1 and 2. Then run Test 3 if the game reaches the open world reliably. [Commit](https://github.com/clipperrust/umem/commit/6f3a418590eb53f86b91272a41d0bd52003dd3dd)
+Use the **Windows x64 tester installer** on the RTX 4060 PC. Start with Tests 1 and 2. Run Test 3 once the game reaches the open world reliably. Record the installer’s checksum or the commit in its GitHub release notes so the reports can be matched to the build.
 
 ## Install and choose the game folder
 
-1. Sign in to GitHub and open **Releases**. Once the build finishes, open the Windows prerelease whose notes show commit `6f3a418`. Download **VIctory-Windows-x64-setup.exe** from **Assets**. GitHub uses the same filename for each build, so check the commit before downloading. [GitHub Releases](https://github.com/clipperrust/umem/releases) · [Build status](https://github.com/clipperrust/umem/actions/runs/46662163586)
+1. Use the setup file supplied for this test. If it was shared as a GitHub release, open that release and download **VIctory-Windows-x64-setup.exe** from **Assets**. Each release uses the same filename, so use the release link you were given. [GitHub Releases](https://github.com/clipperrust/umem/releases)
 2. Close any running copy of VIctory Launcher and run the downloaded installer. Keep the suggested install location, choose **Simple (recommended)**, and leave **Open VIctory Launcher** checked. If Setup needs Microsoft WebView2, let it finish installing.
 3. Plug in the external SSD with your game files and leave it connected while testing.
 4. If the launcher asks for the game folder, click **Choose game folder**. Pick the folder that contains both `game_scarlett_master.exe` and `shaders.rpf`. Leave the game archives in that folder too.
@@ -29,6 +29,7 @@ Set these options before preparing graphics. Click **Save options** after any ch
 | Advanced | **PC upscaling**, **FSR frame generation**, **Ray-traced lighting**, **Allow up to 60 FPS** | **Off** |
 | Advanced | **Unified memory** | **Automatic** |
 | Advanced | **Renderer patches**, **Texture cache**, **RTX residency preset**, **NVIDIA Wave64 shaders** | **Off** for the first test |
+| Advanced | **Wait for GPU submissions**, **Faster small GPU readbacks**, **Reduce GPU waits** | **Off** for the first test |
 | Advanced | **Memory diagnostics**, **Graphics and allocator census**, **Allocator tracing**, **Detailed logs** | **Off**. The recorded play test already gathers the timings and memory data we need. |
 
 Keep **Extra engine switches** blank. Use the same game settings, save, and controls for each comparison run.
@@ -41,7 +42,7 @@ Keep **Extra engine switches** blank. Use the same game settings, save, and cont
 
 **Yes, use precompiled shaders.** Prepare graphics builds a shader cache on this PC from your game files. With **This PC** selected, it also prepares graphics pipelines the launcher already knows about. The first time you see a new effect or enter a new area, the game can still pause briefly while it builds a pipeline it hasn’t seen yet.
 
-If preparation fails, click **Save report** and save `01-graphics-preparation.txt`. If the game fails to open or load the save, save `01-startup.txt` before retrying. For a launch crash or blank screen, **Help & tests → Try safer settings** is a one-time retry. Save that result separately as `01-safer-settings.txt`.
+If preparation fails, click **Save report** and save `01-graphics-preparation.txt`. If the game fails to open or load the save, save `01-startup.txt` before retrying. For a launch crash or blank screen, use **Help & tests → Try safer settings**. This one-time run uses Series S and conservative graphics settings. Save that result separately as `01-safer-settings.txt`.
 
 ## Test 2. Record the 16 GB baseline
 
@@ -57,11 +58,11 @@ If it crashes or freezes, save the report you can get and write down where it ha
 
 Run this test after the 16 GB baseline. Play the same route twice to compare learning mode with apply mode. Apply mode uses the learned memory plan and can share some upload memory between the game and GPU.
 
-1. Keep the Test 2 settings. In **Advanced → Performance and memory**, turn on **Wait for GPU submissions** if your build has that control. In the launcher from commit `6f3a418`, open **Advanced → Diagnostics** and paste `VICTORY_LATE_WAIT=0` into **Extra engine switches**. Click **Save options**. This lets the engine wait for the GPU before reusing shared upload memory. Use this setting for both runs.
+1. Keep the Test 2 settings. In **Advanced → Performance and memory**, turn on **Wait for GPU submissions** and click **Save options**. Use this setting for both runs so the engine can safely reuse shared upload memory.
 2. Open **Advanced** again, scroll to **Testing tools**, and click **Start memory learning run → Start learning**. Load the same save and follow the Test 2 route for 10 minutes. Quit through the game menu. Click **Save report** and save it as `06-umem-learn.txt`.
 3. Keep the launcher open, click **Start apply run** in the session panel, and confirm. Load the same save, follow the same route for 10 minutes, and quit normally. Click **Save report** and save it as `07-umem-apply.txt`.
 4. Send both reports. The apply report records `shared_arena_bytes` when the engine successfully shares upload memory. That value is the size of the arenas it shared. The timing and memory samples in both reports show how the runs compared.
-5. Turn **Wait for GPU submissions** off or clear the switch you entered under **Extra engine switches**. Save before running another comparison.
+5. Turn **Wait for GPU submissions** off and save before running another comparison.
 
 ### Test the new memory controls
 
@@ -85,7 +86,7 @@ Run these after the baseline reaches the open world reliably. The first report i
 
 ## What to send back
 
-- The saved `.txt` reports, the commit shown in the GitHub release notes, and the name or location of the save you used.
+- The saved `.txt` reports, the installer checksum or GitHub release commit, and the name or location of the save you used.
 - A sentence about the route and whether you completed all 10 minutes.
 - Any stutters, missing textures, flickering, freezes, or crashes. Include the location and time into the run if you remember.
 - The CPU model and amount of RAM if you know them. The logs include timing and memory counts, so there’s no need to write down FPS.

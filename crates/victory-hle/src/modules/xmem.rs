@@ -1211,6 +1211,13 @@ pub extern "system" fn XMemMapPhysicalPages(
     pages: *const usize,
 ) -> *mut c_void {
     let base = address as usize;
+    let Some(len) = n.checked_mul(PAGE).filter(|&len| base.checked_add(len).is_some()) else {
+        tracing::warn!(base, n, "XMemMapPhysicalPages: range overflows the address space");
+        return std::ptr::null_mut();
+    };
+    if len == 0 {
+        return address;
+    }
     // Read before any lock is taken: a fault in title memory may wait for
     // the mapping call that holds them.
     // SAFETY: the title passes `n` page numbers, or null.
@@ -1231,8 +1238,8 @@ pub extern "system" fn XMemMapPhysicalPages(
     // maps what stays of them again, and a mapped view is a reservation
     // until it is committed. A read of title memory in place must not fall
     // into that gap (`victory_gpu::title_memory_remapping`).
-    let _changing = remapping(&physical, [(base, n * PAGE)]);
-    unmap(&mut physical, base, n * PAGE);
+    let _changing = remapping(&physical, [(base, len)]);
+    unmap(&mut physical, base, len);
     let Some(pages) = pages else {
         return address;
     };
@@ -1262,6 +1269,14 @@ pub extern "system" fn XMemMapPhysicalPages(
         i += run;
     }
     address
+}
+
+#[cfg(test)]
+#[test]
+fn physical_mapping_rejects_overflow_before_reading_page_numbers() {
+    let pages = std::ptr::dangling();
+    assert!(XMemMapPhysicalPages(std::ptr::null_mut(), usize::MAX / PAGE + 1, pages).is_null());
+    assert!(XMemMapPhysicalPages((usize::MAX - PAGE + 1) as *mut c_void, 1, pages).is_null());
 }
 
 /// One page at each address; null `pages`, or a page number 0, unmaps

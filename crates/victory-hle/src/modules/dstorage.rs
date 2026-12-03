@@ -1471,6 +1471,11 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
     if request.source.is_null() || request.destination.is_null() {
         return Err(fail(E_INVALIDARG, "no source or destination"));
     }
+    if options & MEMORY_SOURCE == 0
+        && request.offset.checked_add(u64::from(request.source_size)).is_none()
+    {
+        return Err(fail(E_INVALIDARG, "file range exceeds the offset limit"));
+    }
     let bc = ((options & BCPACK) >> 1) as u8;
     let size = request.destination_size as usize;
     if options & (ZLIB | BCPACK) == 0 {
@@ -1485,8 +1490,9 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
     // A BCPack chunk unpacked before (`VICTORY_BCPACK_CACHE`).
     let store = if bc != 0 { bcpack_cache(request) } else { None };
     let key = victory_core::chunk_store::Key { offset: request.offset, bc, len: request.destination_size };
-    if let Some(store) = store {
-        let mut kept = vec![0; size];
+    // Cache reads are optional. If their scratch allocation fails, the
+    // regular decoder can still write directly into title memory.
+    if let Some(store) = store && let Ok(mut kept) = scratch(size) {
         if store.get(key, &mut kept) {
             STORE_HITS.fetch_add(1, Ordering::Relaxed);
             return into_destination(request, size, |out| {
@@ -1500,7 +1506,8 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
     let source = read_source(request).map_err(|hr| fail(hr, "reading the source"))?;
     // The console's order: zlib first, then BCPack.
     let source = if bc != 0 && options & ZLIB != 0 {
-        let mut packed = vec![0; request.intermediate_size as usize];
+        let mut packed = scratch(request.intermediate_size as usize)
+            .map_err(|hr| fail(hr, "allocating decompression scratch"))?;
         let n = inflate(&source, &mut packed).map_err(|hr| fail(hr, "zlib"))?;
         packed.truncate(n);
         Cow::Owned(packed)
@@ -1518,7 +1525,7 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
             Ok(out.len())
         }
         None => inflate(&source, out).map_err(|hr| fail(hr, "zlib")),
-    })?;
+    }).map_err(|hr| fail(hr, "writing decompressed data"))?;
     tracing::trace!(
         options = format_args!("{options:#x}"),
         offset = request.offset,
@@ -1526,6 +1533,13 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
         "dstorage: request done"
     );
     Ok(())
+}
+
+fn scratch(size: usize) -> Result<Vec<u8>, HRESULT> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(size).map_err(|_| E_OUTOFMEMORY)?;
+    bytes.resize(size, 0);
+    Ok(bytes)
 }
 
 /// Inflates a zlib stream into `out`, returning the bytes written. A stream
@@ -1670,7 +1684,7 @@ fn read_source(request: &Request) -> Result<Cow<'static, [u8]>, HRESULT> {
         let bytes = unsafe { std::slice::from_raw_parts(request.source.cast(), size) };
         return Ok(Cow::Borrowed(bytes));
     }
-    let mut bytes = vec![0; size];
+    let mut bytes = scratch(size)?;
     read_into(request, &mut bytes)?;
     Ok(Cow::Owned(bytes))
 }
@@ -1794,11 +1808,13 @@ fn into_pages(
     // Consecutive pages of one allocation (the usual case): written in
     // place through one view.
     if let Some(mut window) = super::xmem::page_window(pages, offset, len) {
-        let filled = fill(window.bytes()).map(drop);
-        super::xmem::pages_written(pages, offset, len);
-        return filled;
+        let filled = fill(window.bytes());
+        // The decoder can have written bytes before returning an error.
+        // On success only mark the range it actually wrote.
+        super::xmem::pages_written(pages, offset, filled.unwrap_or(len));
+        return filled.map(drop);
     }
-    let mut data = vec![0; len];
+    let mut data = scratch(len)?;
     let n = fill(&mut data)?;
     // A page the title has just made, or a view the host refuses for a moment (commit
     // or address space short while a load maps many at once), can come right a little
@@ -1987,6 +2003,23 @@ mod tests {
             tag: 0,
             name: std::ptr::null(),
         }
+    }
+
+    #[test]
+    fn storage_request_rejects_wrapping_file_offsets_and_unallocatable_scratch() {
+        let mut output = [0u8; 4];
+        let read = request(
+            0,
+            output.as_mut_ptr().cast(),
+            output.len(),
+            std::ptr::dangling::<u8>().cast(),
+            u64::MAX - 1,
+            output.len(),
+        );
+        assert_eq!(execute(&read), Err(E_INVALIDARG));
+        assert_eq!(output, [0; 4]);
+        assert_eq!(scratch(usize::MAX), Err(E_OUTOFMEMORY));
+        assert_eq!(scratch(4), Ok(vec![0; 4]));
     }
 
     fn enqueue(queue: *mut c_void, request: &Request) {
