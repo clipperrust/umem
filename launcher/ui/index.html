@@ -52,6 +52,7 @@
 
       <p class="notice" id="error" role="alert" hidden></p>
       <p class="notice" id="feedback" role="status" hidden></p>
+      <p class="notice update-notice" id="update-notice" role="status" hidden></p>
 
       <section class="technical-tools" id="technical-tools" aria-labelledby="technical-title" hidden>
         <h2 id="technical-title">Testing tools</h2>
@@ -89,6 +90,23 @@
         <div class="help-option"><button class="quiet" id="prepare" type="button" disabled>Prepare graphics</button><p id="prepare-note">Do this before playing if the game stutters while loading new areas. It may take several minutes.</p></div>
         <div class="help-option"><button class="quiet" id="memory-test" type="button" disabled>Record a play test</button><p>Play for about ten minutes and quit from the game menu. The report includes memory use and frame timing.</p></div>
         <div class="help-option"><button class="quiet" id="help-report" type="button" disabled>Save latest report</button><p>Save one text file to send to whoever is helping you. It may contain local file paths.</p></div>
+        <section class="help-option" aria-labelledby="updates-title">
+          <h3 id="updates-title">Updates <small id="launcher-version"></small></h3>
+          <p id="update-status" role="status">Checking update settings…</p>
+          <div id="update-controls" hidden>
+            <p>VIctory updates the launcher and engine when you’re done playing.</p>
+            <form id="update-access" class="update-access" autocomplete="off">
+              <label for="update-token">Update token from the project maintainer</label>
+              <input type="password" id="update-token" autocomplete="new-password" required maxlength="2560">
+              <button class="quiet" type="submit">Save update access</button>
+            </form>
+            <div id="update-actions" class="update-actions" hidden>
+              <button class="quiet" id="check-update" type="button">Check for updates</button>
+              <button class="quiet" id="clear-update-access" type="button">Turn off updates</button>
+            </div>
+            <p id="update-error" role="alert" hidden></p>
+          </div>
+        </section>
       </div>
       <div class="settings-footer dialog-actions"><button class="quiet" id="help-close" type="button">Close</button></div>
     </dialog>

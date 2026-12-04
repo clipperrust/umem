@@ -21,6 +21,8 @@ let viewOverride;
 let pending = false;
 let readVersion = 0;
 let settingsDirty = false;
+let update;
+let updatePending = false;
 
 function error(message) {
   const notice = byId("error");
@@ -40,7 +42,7 @@ function render() {
   const active = Boolean(snapshot?.run && !snapshot.run.outcome);
   const stopping = active && snapshot.run.stage === "Stopping…";
   const available = Boolean(snapshot?.windows);
-  const engineAvailable = available && snapshot.engineReady && !active && !pending;
+  const engineAvailable = available && snapshot.engineReady && !active && !pending && !update?.installing;
   const canRun = engineAvailable && gameReady;
   const canChoose = Boolean(snapshot) && !active && !pending;
   const advancedView = (viewOverride ?? snapshot?.launcherMode) === "advanced";
@@ -182,13 +184,51 @@ async function refresh() {
   }
   const version = ++readVersion;
   try {
-    const next = await invoke("status");
+    const [next, nextUpdate] = await Promise.all([invoke("status"), invoke("update_status")]);
     if (version !== readVersion) return;
     snapshot = next;
+    update = nextUpdate;
     render();
+    renderUpdate();
     await refreshLog();
   } catch (failure) {
     error(String(failure));
+  }
+}
+
+function renderUpdate() {
+  if (!update) return;
+  const busy = update.busy || updatePending;
+  byId("launcher-version").textContent = `v${update.version}`;
+  const status = byId("update-status");
+  if (status.textContent !== update.message) status.textContent = update.message;
+  byId("update-controls").hidden = !update.enabled;
+  byId("update-access").hidden = update.has_access;
+  byId("update-access").querySelector("button").disabled = busy;
+  byId("update-actions").hidden = !update.has_access;
+  byId("check-update").disabled = busy;
+  byId("clear-update-access").disabled = busy;
+  const notice = byId("update-notice");
+  notice.hidden = !update.installing;
+  if (notice.textContent !== status.textContent) notice.textContent = status.textContent;
+}
+
+async function changeUpdateAccess(token) {
+  if (updatePending || update?.busy) return;
+  const notice = byId("update-error");
+  notice.hidden = true;
+  updatePending = true;
+  renderUpdate();
+  try {
+    await invoke("save_update_access", { token });
+    await refresh();
+    if (token) await invoke("check_for_update");
+  } catch (failure) {
+    notice.textContent = String(failure);
+    notice.hidden = false;
+  } finally {
+    updatePending = false;
+    await refresh();
   }
 }
 
@@ -370,6 +410,31 @@ byId("advanced").addEventListener("click", openSettings);
 byId("settings-cancel").addEventListener("click", () => settings.close());
 byId("help").addEventListener("click", () => help.showModal());
 byId("help-close").addEventListener("click", () => help.close());
+help.addEventListener("close", () => { byId("update-token").value = ""; });
+byId("update-access").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const field = byId("update-token");
+  const token = field.value;
+  field.value = "";
+  changeUpdateAccess(token);
+});
+byId("clear-update-access").addEventListener("click", () => changeUpdateAccess(null));
+byId("check-update").addEventListener("click", async () => {
+  if (updatePending || update?.busy) return;
+  const notice = byId("update-error");
+  notice.hidden = true;
+  updatePending = true;
+  renderUpdate();
+  try {
+    await invoke("check_for_update");
+  } catch (failure) {
+    notice.textContent = String(failure);
+    notice.hidden = false;
+  } finally {
+    updatePending = false;
+    await refresh();
+  }
+});
 settings.addEventListener("close", () => { settingsDirty = false; render(); });
 for (const toggle of [quickMemory, quickInput]) {
   toggle.addEventListener("change", () => perform("save_quick_options", {

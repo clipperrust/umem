@@ -162,6 +162,13 @@ h2 { font-size: 18px; font-weight: 680; letter-spacing: -0.025em; }
 .help-option { padding-block: 12px; border-top: 1px solid var(--line); }
 .help-option .quiet, #save-report { border-color: var(--line); }
 .help-option p { margin: 7px 0 0; font-size: 13px; }
+.help-option h3 { margin: 0; font-size: 15px; }
+#launcher-version { margin-inline-start: 8px; color: var(--muted); font-weight: normal; }
+.update-access { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; margin-top: 12px; }
+.update-access label { grid-column: 1 / -1; font-size: 13px; }
+.update-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+#update-error { color: var(--error); }
+.update-notice { color: #e5f5d8; border-color: #526348; background: #252e21; }
 #session-error { margin: 10px 0 5px; color: var(--error); }
 .notice, .session { margin-top: 16px; }
 .technical-tools { margin-top: 16px; padding: 16px 19px; background: var(--panel); }
@@ -211,7 +218,7 @@ dialog p { margin: 12px 0 22px; color: var(--muted); font-size: 14px; line-heigh
 .setting { display: grid; align-content: start; gap: 5px; min-width: 0; font-size: 13px; }
 .setting strong { font-weight: 650; }
 .setting small { display: block; color: var(--muted); font-size: 12px; line-height: 1.45; }
-.setting input:not([type="checkbox"]), .setting select, .setting textarea {
+.setting input:not([type="checkbox"]), .setting select, .setting textarea, .update-access input {
   min-width: 0; width: 100%; padding: 7px 8px; font: inherit; color: inherit;
   border: 1px solid var(--line); border-radius: 6px; background: #111314;
 }

@@ -22,9 +22,14 @@ tempfile = "3"
 victory-core = { path = "../../crates/victory-core" }
 
 [target.'cfg(windows)'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
+semver = "1"
+tauri-plugin-updater = { version = "2.14", default-features = false, features = ["native-tls"] }
+tokio = { version = "1", features = ["sync", "time"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Credentials",
     "Win32_System_JobObjects",
     "Win32_System_Threading",
 ] }

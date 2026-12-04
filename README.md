@@ -187,10 +187,68 @@ The setup executable is under
 `launcher/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`.
 The **Windows launcher installer** workflow runs on pushes to `main` and can
 also be started from Actions. Each successful build gets its own GitHub
-prerelease tagged `windows-build-<run-id>-<attempt>` with the unsigned x64
+prerelease tagged `windows-build-<run-id>-<attempt>` with the x64
 installer and its SHA-256 checksum. The installer includes the engine,
 launcher, and pinned AMD and NVIDIA runtimes. It can download WebView2 if
 the PC needs it.
+
+#### Automatic updates for Windows testers
+
+Install the first update-enabled Windows build manually. In either launcher
+view, open **Help & tests → Updates** and save a GitHub token with read access
+to the private release repository. Use a fine-grained token restricted to
+`clipperrust/umem` with **Contents: Read-only**. Windows Credential Manager
+stores it for your account. VIctory then checks on startup and about once an
+hour while open. You can also click **Check for updates** or remove the saved
+token with **Turn off updates**.
+
+When a newer signed build is available, VIctory waits for any launcher session
+to finish. It verifies the installer and its version before running setup and
+reopening the launcher. Setup replaces the launcher, engine, and bundled GPU
+runtimes. Your game folder, launcher view, and settings carry over.
+
+#### Publishing a signed update locally
+
+Use the Windows build tools above and Python 3. From `launcher/`, run `npm ci`
+and generate a signing key pair once. Keep a secure backup and use the same
+keys for future releases.
+
+```powershell
+npx tauri signer generate --write-keys "$env:USERPROFILE\victory-updater.key"
+```
+
+Choose a version higher than the last signed release, then build the update.
+The command includes the engine and stages the pinned AMD and NVIDIA runtimes.
+
+```powershell
+$env:VICTORY_LAUNCHER_VERSION = '0.3.42'
+$env:VICTORY_UPDATER_PUBLIC_KEY = (Get-Content -Raw "$env:USERPROFILE\victory-updater.key.pub").Trim()
+$env:TAURI_SIGNING_PRIVATE_KEY = "$env:USERPROFILE\victory-updater.key"
+$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = [Net.NetworkCredential]::new('', (Read-Host 'Updater key password' -AsSecureString)).Password
+npm run build:update
+Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY, Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+```
+
+The command prints the upload folder and its release tag, such as
+`windows-build-manual-0.3.42`. On the repository's **Releases** page, create
+a release with that tag, mark it as a **pre-release**, and upload all three
+files from the printed folder. Publish the release when the files are in
+place. The launcher discovers it through the same update check.
+
+On Mac, set the same version and signing variables in your shell and run
+`npm run build:update -- --cross` with `cargo-xwin`, LLVM, and NSIS installed.
+
+#### Publishing signed updates with GitHub Actions
+
+Set the GitHub Actions repository variable
+`VICTORY_UPDATER_PUBLIC_KEY` to the public key contents and the repository
+secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
+to the private key contents and its password. The workflow publishes a
+`launcher-update-<version>.sig` asset beside the installer on `main` when
+signing is configured. If switching between manual and workflow releases,
+ensure that each published update's version exceeds the previous one's.
+Tauri update signatures protect automatic updates. Windows Authenticode
+signing is a separate step. [Tauri signing documentation](https://v2.tauri.app/plugin/updater/#signing-updates)
 
 ### Running from source
 

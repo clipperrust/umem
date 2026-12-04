@@ -251,6 +251,8 @@ pub struct Snapshot {
 struct State {
     game: Option<PathBuf>,
     run: Option<Run>,
+    #[cfg(windows)]
+    updating: bool,
     options: Options,
     comparison: Option<(Options, bool)>,
     latest_report: Option<PathBuf>,
@@ -366,6 +368,16 @@ impl Launcher {
         is_running(&self.state.lock().unwrap())
     }
 
+    #[cfg(windows)]
+    pub(crate) fn reserve_update(&self) -> Option<UpdateReservation<'_>> {
+        let mut state = self.state.lock().unwrap();
+        if is_running(&state) || state.updating {
+            return None;
+        }
+        state.updating = true;
+        Some(UpdateReservation(self))
+    }
+
     pub fn start(
         self: &Arc<Self>,
         action: Action,
@@ -374,6 +386,8 @@ impl Launcher {
     ) -> Result<()> {
         ensure!(cfg!(windows), "Playing requires a Windows 10 or 11 PC.");
         let mut state = self.state.lock().unwrap();
+        #[cfg(windows)]
+        ensure!(!state.updating, "Wait for the launcher update to finish.");
         ensure!(
             !is_running(&state),
             "Wait for the current session to finish."
@@ -498,7 +512,7 @@ impl Launcher {
         let report = folder.join("session.txt");
         let mut header = format!(
             "VIctory Launcher {}\nAction: {}\nConsole profile: {}\nSafe mode: {}\n",
-            env!("CARGO_PKG_VERSION"),
+            option_env!("VICTORY_LAUNCHER_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
             action.name(),
             options.console,
             safe_mode,
@@ -627,6 +641,16 @@ impl Launcher {
             }
         }
         Ok(Outcome::Complete)
+    }
+}
+
+#[cfg(windows)]
+pub(crate) struct UpdateReservation<'a>(&'a Launcher);
+
+#[cfg(windows)]
+impl Drop for UpdateReservation<'_> {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().updating = false;
     }
 }
 

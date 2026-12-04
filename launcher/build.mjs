@@ -1,7 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { packageRelease } from "./package-release.mjs";
 
 const launcher = fileURLToPath(new URL(".", import.meta.url));
 const repository = resolve(launcher, "..");
@@ -13,12 +15,25 @@ const binaries = resolve(launcher, "src-tauri", "binaries");
 const args = process.argv.slice(2);
 const cross = args.includes("--cross");
 const crossover = args.includes("--crossover");
-if (args.some((arg) => arg !== "--cross" && arg !== "--crossover")) {
-  throw new Error("Usage: node build.mjs [--cross] [--crossover]");
+const updateRelease = args.includes("--update-release");
+const version = process.env.VICTORY_LAUNCHER_VERSION;
+const updaterKey = crossover ? "" : process.env.VICTORY_UPDATER_PUBLIC_KEY?.trim();
+if (args.some((arg) => !["--cross", "--crossover", "--update-release"].includes(arg)) || (crossover && updateRelease)) {
+  throw new Error("Usage: node build.mjs [--cross] [--crossover | --update-release]");
 }
 
 if (process.platform !== "win32" && !cross) {
   throw new Error("Build this installer on Windows, or use --cross with cargo-xwin, LLVM and NSIS installed.");
+}
+
+if (version && (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) || version.split(".").some((part) => Number(part) > 65535))) {
+  throw new Error("VICTORY_LAUNCHER_VERSION must be a Windows installer version with three components from 0 to 65535.");
+}
+if (!crossover && Boolean(updaterKey) !== Boolean(process.env.TAURI_SIGNING_PRIVATE_KEY)) {
+  throw new Error("Set both VICTORY_UPDATER_PUBLIC_KEY and TAURI_SIGNING_PRIVATE_KEY to enable signed updates.");
+}
+if (updateRelease && (!version || !updaterKey)) {
+  throw new Error("Set VICTORY_LAUNCHER_VERSION and both signing keys before packaging a local update release.");
 }
 
 function run(program, args, cwd, env = process.env) {
@@ -32,7 +47,6 @@ const engineEnv = {
 };
 
 // Official Windows redistributables staged by the builder, outside the source tree.
-const runtimeDir = process.env["VICTORY_UPSCALER_SDK_DIR"];
 const runtimeFiles = {
   amd: ["amd_fidelityfx_upscaler_dx12.dll", "amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_framegeneration_dx12.dll", "LICENSE.txt", "THIRD-PARTY-NOTICES.txt"],
   nvidia: [
@@ -41,8 +55,9 @@ const runtimeFiles = {
     "LICENSE.txt", "DLSS-LICENSE.txt", "REFLEX-LICENSE.txt", "THIRD-PARTY-NOTICES.txt",
   ],
 };
-const resources = {};
-if (runtimeDir) {
+function bundleResources(runtimeDir) {
+  const resources = {};
+  if (!runtimeDir) return resources;
   for (const [vendor, files] of Object.entries(runtimeFiles)) {
     for (const file of files) {
       const source = resolve(runtimeDir, vendor, file);
@@ -50,6 +65,7 @@ if (runtimeDir) {
       resources[source] = `upscalers/${vendor}/${file}`;
     }
   }
+  return resources;
 }
 
 run("cargo", [
@@ -63,23 +79,49 @@ copyFileSync(
   resolve(binaries, `victory-${target}.exe`),
 );
 
-run(process.execPath, [tauri, "icon", "icon.svg", "--output", "src-tauri/icons"], launcher);
-run(process.execPath, [
-  tauri, "build", "--ci", "--target", target, "--config", "windows-bundle.json",
-  ...(runtimeDir ? ["--config", JSON.stringify({ bundle: { resources } })] : []),
-  ...(crossover ? ["--config", JSON.stringify({
-    productName: "VIctory Launcher CrossOver",
-    bundle: { windows: { webviewInstallMode: { type: "skip" } } },
-  })] : []),
-  ...(cross ? ["--runner", "cargo-xwin"] : []),
-  "--", "--locked",
-], launcher, { ...process.env, CARGO_TARGET_DIR: launcherTarget });
+let runtimeDir = process.env.VICTORY_UPSCALER_SDK_DIR;
+let temporaryRuntimes;
+try {
+  if (updateRelease && !runtimeDir) {
+    temporaryRuntimes = mkdtempSync(resolve(tmpdir(), "victory-upscalers-"));
+    runtimeDir = temporaryRuntimes;
+    run(process.platform === "win32" ? "python" : "python3", ["stage-upscalers.py"], launcher, {
+      ...process.env, VICTORY_UPSCALER_SDK_DIR: runtimeDir,
+    });
+  }
+  const resources = bundleResources(runtimeDir);
+  run(process.execPath, [tauri, "icon", "icon.svg", "--output", "src-tauri/icons"], launcher);
+  run(process.execPath, [
+    tauri, "build", "--ci", "--target", target, "--config", "windows-bundle.json",
+    ...(version ? ["--config", JSON.stringify({ version })] : []),
+    ...(updaterKey ? ["--config", JSON.stringify({
+      bundle: { createUpdaterArtifacts: true, windows: { allowDowngrades: false } },
+      plugins: { updater: { pubkey: updaterKey, requireSignedVersion: true, windows: { installMode: "passive" } } },
+    })] : []),
+    ...(runtimeDir ? ["--config", JSON.stringify({ bundle: { resources } })] : []),
+    ...(crossover ? ["--config", JSON.stringify({
+      productName: "VIctory Launcher CrossOver",
+      bundle: { windows: { webviewInstallMode: { type: "skip" } } },
+    })] : []),
+    ...(cross ? ["--runner", "cargo-xwin"] : []),
+    "--", "--locked",
+  ], launcher, { ...process.env, CARGO_TARGET_DIR: launcherTarget });
+} finally {
+  if (temporaryRuntimes) rmSync(temporaryRuntimes, { recursive: true, force: true });
+}
 
+const installerDir = resolve(launcherTarget, target, "release", "bundle", "nsis");
 if (crossover) {
   const config = JSON.parse(readFileSync(resolve(launcher, "src-tauri", "tauri.conf.json"), "utf8"));
-  const setup = resolve(launcherTarget, target, "release", "bundle", "nsis",
-    `VIctory Launcher CrossOver_${config.version}_x64-setup.exe`);
+  const setup = resolve(installerDir, `VIctory Launcher CrossOver_${version ?? config.version}_x64-setup.exe`);
   const output = resolve(repository, "VIctory-CrossOver-Windows-x64-setup.exe");
   copyFileSync(setup, output);
   process.stdout.write(`CrossOver installer: ${output}\n`);
+}
+if (updateRelease) {
+  const setup = resolve(installerDir, `VIctory Launcher_${version}_x64-setup.exe`);
+  const output = resolve(installerDir, "upload", version);
+  await packageRelease(setup, output, version, updaterKey);
+  process.stdout.write(`GitHub release files: ${output}\n`);
+  process.stdout.write(`Upload all three files to a prerelease tagged windows-build-manual-${version}.\n`);
 }

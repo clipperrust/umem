@@ -1,104 +1,201 @@
 # VIctory Windows tester guide
 
-Use the **Windows x64 tester installer** on the RTX 4060 PC. Start with Tests 1 and 2. Run Test 3 once the game reaches the open world reliably. Record the installer’s checksum or the commit in its GitHub release notes so the reports can be matched to the build.
+This guide is for the tester running VIctory on a Windows PC. The main test PC is the RTX 4060 with 16 GB of RAM. Do the tests in order:
+
+- **Tests 1 and 2** are essential.
+- **Tests 3 and 4** measure the changes that could make frames faster.
+- **Test 5** and the optional runs are worth doing if you have time.
+
+Every run is recorded and saved as a report. You don't need to write down FPS: the reports contain the timings.
+
+Before you start, note the installer's checksum or the commit named in its GitHub release notes, so each report can be matched to its build.
+
+## Rules for every comparison
+
+- **Same conditions:** use the same save, the same 10-minute route, the same console profile and the same game settings.
+- **One change per run:** change only what the test says, then put it back before the next test.
+- **Fresh start:** restart Windows before each recorded run, and close other games and heavy apps.
+- **Save each report:** click **Save report** before starting another run.
+- **Extra engine switches:** some tests use the **Extra engine switches** box at the bottom of Advanced. Type each switch on its own line, click **Save options**, and remove it again after that test.
 
 ## Install and choose the game folder
 
-1. Use the setup file supplied for this test. If it was shared as a GitHub release, open that release and download **VIctory-Windows-x64-setup.exe** from **Assets**. Each release uses the same filename, so use the release link you were given. [GitHub Releases](https://github.com/clipperrust/umem/releases)
-2. Close any running copy of VIctory Launcher and run the downloaded installer. Keep the suggested install location, choose **Simple (recommended)**, and leave **Open VIctory Launcher** checked. If Setup needs Microsoft WebView2, let it finish installing.
-3. Plug in the external SSD with your game files and leave it connected while testing.
-4. If the launcher asks for the game folder, click **Choose game folder**. Pick the folder that contains both `game_scarlett_master.exe` and `shaders.rpf`. Leave the game archives in that folder too.
+1. Use the setup file supplied for this test. If it was shared as a GitHub release, download **VIctory-Windows-x64-setup.exe** from that release's **Assets** ([GitHub Releases](https://github.com/clipperrust/umem/releases)). Every release uses the same filename, so use the release link you were given.
+2. Close any running VIctory Launcher and run the installer:
+   - Keep the suggested location.
+   - Choose **Simple (recommended)**.
+   - Leave **Open VIctory Launcher** checked.
+   - If Setup installs Microsoft WebView2, let it finish.
+3. Connect the external SSD that holds the game and leave it connected while testing.
+4. When asked, click **Choose game folder** and pick the folder that contains `game_scarlett_master.exe` and `shaders.rpf`. Keep the game archives in that folder.
 
-**Advanced** on the Simple home screen opens all settings. If you use the Advanced view, that button is called **Engine settings**. The steps below use the Simple view.
+**Advanced** on the Simple home screen opens every setting. In the Advanced view the same button is called **Engine settings**, and **Switch to Simple** goes back. This guide uses the Simple view.
 
-## Check a PlayStation controller
+## Check a controller
 
-Plug a DualShock 4 or DualSense into a USB data port with a data cable, or pair it in Windows Bluetooth settings. Start the game and press **Cross** for an on-screen **A** prompt. **Circle** is B, **Square** is X, and **Triangle** is Y. Try the D-pad, both sticks, L1/R1, and a light press on L2/R2. **Options** opens the Xbox Menu action and **Share/Create** activates View. If a control behaves differently, send the controller model, USB or Bluetooth, the button pressed, and what happened.
+An Xbox controller works as usual.
 
-## Set up the first run
+For a DualShock 4 or DualSense, connect it with a USB data cable or pair it in Windows Bluetooth settings. Steam Input and DS4Windows also present the pad as an Xbox controller, which doubles every press, so close them first. The buttons map like this:
 
-Set these options before preparing graphics. Click **Save options** after any changes in Advanced.
+| PlayStation | Acts as |
+| --- | --- |
+| Cross | A |
+| Circle | B |
+| Square | X |
+| Triangle | Y |
+| Options | Menu |
+| Share/Create | View |
 
-| Where | Setting | What to choose |
+Also try the D-pad, both sticks and stick clicks, L1/R1, and a light press on L2/R2.
+
+If anything behaves differently, send the controller model, whether it was USB or Bluetooth, the button pressed, and what happened.
+
+## Baseline settings
+
+Set these before Test 1 and come back to them after each test. Click **Save options** after any change in Advanced.
+
+| Where | Setting | Choose |
 | --- | --- | --- |
-| Home screen | **Use less memory** | **On** for the 16 GB test |
-| Home screen | **Keyboard and mouse** | Your choice. Keep it the same for repeat runs. |
-| Advanced | **Console profile** | **Series S** |
-| Advanced | **Prepare shaders for** | **This PC** so it uses the RTX 4060’s shader profile |
-| Advanced | **Output resolution** | **Console default** |
-| Advanced | **PC upscaling**, **Frame generation**, **Ray-traced lighting**, **Allow up to 60 FPS** | **Off** |
-| Advanced | **Unified memory** | **Automatic** |
-| Advanced | **Trace shared memory** | **Off** for the first test |
-| Advanced | **Renderer patches**, **Texture cache**, **RTX residency preset**, **NVIDIA Wave64 shaders** | **Off** for the first test |
-| Advanced | **Wait for GPU submissions**, **Faster small GPU readbacks**, **Reduce GPU waits** | **Off** for the first test |
-| Advanced | **Reduce graphics cleanup pauses**, **Shorter pauses for new graphics effects** | **Off** for the first test |
-| Advanced | **Memory diagnostics**, **Graphics and allocator census**, **Allocator tracing**, **Detailed logs** | **Off**. The recorded play test already gathers the timings and memory data we need. |
-
-Keep **Extra engine switches** blank. Use the same game settings, save, and controls for each comparison run.
+| Home screen | **Use less memory** | **On** (this is the 16 GB test) |
+| Home screen | **Keyboard and mouse** | Your choice, kept the same for every run |
+| Advanced → Graphics | **Console profile** | **Series S** |
+| Advanced → Graphics | **Prepare shaders for** | **This PC** |
+| Advanced → Graphics | **Output resolution** | **Console default** |
+| Advanced → Graphics | **PC upscaling**, **Frame generation** | **Off** |
+| Advanced → Graphics | **Ray-traced lighting**, **NVIDIA Wave64 shaders**, **Allow up to 60 FPS** | **Off** |
+| Advanced → Graphics | **Performance overlay** | Optional; it doesn't change the results |
+| Advanced → Performance and memory | **Game threads** | **Game default** |
+| Advanced → Performance and memory | **Unified memory** | **Automatic** |
+| Advanced → Performance and memory | **Read-only GPU memory** | **Off** |
+| Advanced → Performance and memory | Every other checkbox (**Renderer patches**, **Reduce GPU waits**, **Wait for GPU submissions**, **Faster small GPU readbacks**, the memory sharing and cache options, **Trace shared memory**, **Keep draw counters on the GPU**, **Texture cache**, **RTX residency preset**, **Reduce graphics cleanup pauses**, **Shorter pauses for new graphics effects**) | **Off** |
+| Advanced → Diagnostics | **Memory diagnostics**, **Graphics and allocator census**, **Allocator tracing**, **Detailed logs** | **Off** |
+| Advanced | **Extra engine switches** | Empty |
 
 ## Test 1. Prepare graphics and check the game opens
 
-1. Open **Help & tests → Prepare graphics**. In the Advanced view, use **Prepare shaders**. Leave the launcher open until it reports **Shaders are ready**.
-2. Click **Play**. Load the save you’ll use for testing and spend a few minutes in the open world. Check whether you can move around and whether the scene looks right. Quit through the game menu.
-3. Run **Prepare graphics** one more time after that short play session. This gives the launcher a chance to prepare graphics pipelines it saw during play.
+1. Open **Help & tests → Prepare graphics** (**Prepare shaders** in the Advanced view). Leave the launcher open until it says **Shaders are ready**. The launcher picks how many shaders to prepare at once from your CPU and free memory, so the PC may be busy for a while.
+2. Click **Play**. Load the save you'll use for testing and spend a few minutes in the open world. Check that you can move around and that the scene looks right. Quit through the game menu.
+3. Run **Prepare graphics** once more. This builds the graphics pipelines the game used during that session.
 
-**Yes, use precompiled shaders.** Prepare graphics builds a shader cache on this PC from your game files. With **This PC** selected, it also prepares graphics pipelines the launcher already knows about. The first time you see a new effect or enter a new area, the game can still pause briefly while it builds a pipeline it hasn’t seen yet.
+The first time you see a new effect or area, the game can still pause briefly while it builds something new. That is expected.
 
-If preparation fails, click **Save report** and save `01-graphics-preparation.txt`. If the game fails to open or load the save, save `01-startup.txt` before retrying. For a launch crash or blank screen, use **Help & tests → Try safer settings**. This one-time run uses Series S and conservative graphics settings. Save that result separately as `01-safer-settings.txt`.
+**If something goes wrong:**
+- **Preparation fails:** click **Save report** and save `01-graphics-preparation.txt`.
+- **The game won't open or load the save:** save `01-startup.txt`.
+- **Crash or black screen at launch:** run **Help & tests → Try safer settings** once and save `01-safer-settings.txt`.
 
-## Test 2. Record the 16 GB baseline
+## Test 2. Baseline play test
 
-1. Restart Windows after the warm-up and leave the external SSD connected. Close other games and heavy apps.
-2. Open the launcher and confirm **Use less memory** is on.
-3. Select **Help & tests → Record a play test → Start play test**. **Record a memory test** on the Advanced home screen starts the same test.
-4. Load your save. Once you can control the character in the open world, start a timer and play for **10 minutes**. Pick a route you can repeat from the same save and write down the start and end points.
-5. Quit through the game menu. In the launcher, click **Save report** and save it as `02-series-s-low-memory-on.txt`. Save each report before starting another run.
+This run is the reference for every comparison that follows.
 
-If it crashes or freezes, save the report you can get and write down where it happened and how long you had been playing. If the game stays frozen, use **Stop session** in the launcher.
+1. Restart Windows and confirm **Use less memory** is on.
+2. Select **Help & tests → Record a play test → Start play test**. **Record a memory test** on the Advanced home screen starts the same test.
+3. Load your save. Once you can control the character in the open world, start a timer and play for **10 minutes**. Use a route you can repeat, and write down where it starts and ends.
+4. Quit through the game menu, click **Save report**, and save `02-baseline.txt`.
 
-## Test 3. Check shared upload memory
+**If it crashes or freezes,** save whatever report you can get and note where it happened and how long you had been playing. If the game stays frozen, use **Stop session** in the launcher.
 
-Run this test after the 16 GB baseline. Play the same route twice to compare learning mode with apply mode. Apply mode uses the learned memory plan and can share some upload memory between the game and GPU.
+## Test 3. Faster frames
 
-1. Keep the Test 2 settings. In **Advanced → Performance and memory**, turn on **Wait for GPU submissions** and click **Save options**. Use this setting for both runs so the engine can safely reuse shared upload memory.
-2. Open **Advanced** again, scroll to **Testing tools**, and click **Start memory learning run → Start learning**. Load the same save and follow the Test 2 route for 10 minutes. Quit through the game menu. Click **Save report** and save it as `06-umem-learn.txt`.
-3. Keep the launcher open, click **Start apply run** in the session panel, and confirm. Load the same save, follow the same route for 10 minutes, and quit normally. Click **Save report** and save it as `07-umem-apply.txt`.
-4. Send both reports. The apply report records `shared_arena_bytes` when the engine successfully shares upload memory. That value is the size of the arenas it shared. The timing and memory samples in both reports show how the runs compared.
-5. Turn **Wait for GPU submissions** off and save before running another comparison.
+Each row is one recorded run of the Test 2 route with **one** change from the baseline. Start with the first three rows; they are the most likely to help.
 
-### Test the new memory controls
-
-In builds that show the controls below, keep them off for the first recorded play test. Turn on one at a time for comparison runs from the same save. Save each report before starting the next run.
-
-| Advanced setting | How to test it |
-| --- | --- |
-| **Share a large graphics buffer** | Turn **Renderer patches** off and select **Learn and apply** and **Wait for GPU submissions** for both runs. Record the first run with sharing off and the second with sharing on. |
-| **Adaptive memory cache** | Keep **Use less memory** on for both runs. Record one run with adaptive caching off and one with it on. |
-| **Prepare shader memory early** | Keep the same graphics settings and route. Record one run with preparation off and one with it on. |
-| **Trace shared memory** | Keep the Test 2 settings, leave **Wait for GPU submissions** off, and turn on only this option. Record the same route as a separate play test and save `10-shared-memory-trace.txt`. The report will show how much of the sampled GPU work could be matched to shared memory. |
-| **Keep draw counters on the GPU** | Keep the Test 2 settings and enable only this option. Repeat the route and check that geometry and characters look the same. Save `11-gpu-draw-counters.txt`. The log should say `GPU-only indirect budgets recorded` when the experiment runs. |
-
-### Frame generation and ray tracing
-
-Use separate comparisons after the Series S baseline. For frame generation, choose Series X, 1080p output and a PC upscaling quality mode. Prepare graphics and record a run with **Frame generation** off first. Then select **AMD FSR (experimental)**. Repeat the route, open and close the map and pause menu, and change between FSR and DLSS upscaling with F4. Save the report and note any smearing, missing frames, or flicker. **NVIDIA DLSS capability check** records adapter and driver support in a separate run.
-
-For ray tracing, keep frame generation off. Record the same interior and outdoor route with **Ray-traced lighting** off and then on. Save both reports and note any changes to lighting, geometry, or stability. Check the logs for the BVH builder's status before interpreting the screenshot or FPS difference.
-
-## Optional comparisons
-
-Run these after the baseline reaches the open world reliably. The first report is enough if time is limited.
-
-| Test | Change from the baseline | Report name |
+| # | Change from the baseline | Report |
 | --- | --- | --- |
-| Low-memory comparison | Restart Windows, turn **Use less memory** off, and repeat **Record a play test** with the same save and route. Keep the shader and pipeline cache. If the game starts freezing repeatedly, end the run and save the report. | `03-series-s-low-memory-off.txt` |
-| Renderer patch comparison | Restore the baseline settings. Turn **Renderer patches** on and save. Repeat **Test 1** with those settings, restart Windows, then record the same 10-minute play test. | `04-series-s-renderer-patches.txt` |
-| Detailed troubleshooting | If asked for extra diagnostics, click **Switch to Advanced → Record a detailed test** and repeat the route or reproduce the problem. This mode adds extra logging and memory settings, so use recorded play tests for performance comparisons. | `05-detailed-test.txt` |
-| Graphics cleanup | Restore the Test 2 settings. Under **Performance and memory**, turn on **Reduce graphics cleanup pauses** and save. Use **Record a play test** on the same route. Note any textures that appear late or pauses that repeat regularly. | `08-graphics-cleanup.txt` |
-| New graphics effects | Restore the Test 2 settings, then turn on **Shorter pauses for new graphics effects** and save. Keep the prepared shader and pipeline cache and record the same route. Note any missing objects, effects, lighting or menus, even if they appear later. | `09-graphics-effects.txt` |
+| 3a | **Game threads → Spread across CPU cores** | `03a-threads-spread.txt` |
+| 3b | **Game threads → Let Windows place threads** | `03b-threads-free.txt` |
+| 3c | **Reduce GPU waits (experimental)** on | `03c-gpu-waits.txt` |
+| 3d | **Renderer patches** on. Repeat Test 1's **Prepare graphics** first | `03d-renderer-patches.txt` |
+| 3e | **Read-only GPU memory → Verify (first test)** | `03e-readonly-verify.txt` |
+| 3f | Only if 3e's report shows no mismatches: **Read-only GPU memory → Optimize (experimental)** | `03f-readonly-optimize.txt` |
+| 3g | **Keep draw counters on the GPU** on. Check that geometry and characters look the same | `03g-gpu-draw-counters.txt` |
+| 3h | **Extra engine switches:** `VICTORY_INDEX_HEAP_SPANS=0`. This turns *off* a CPU saving that is normally on, so the two runs can be compared | `03h-heap-spans-off.txt` |
+
+Note any visual difference from the baseline, even a small one.
+
+## Test 4. Upscaling and frame generation
+
+These runs use **Series X** at a lower output resolution, so they aren't compared with the Series S baseline. Start with 4a, and compare each run with it.
+
+1. Set **Console profile → Series X** and **Output resolution → 1920 × 1080**, then run **Prepare graphics**.
+2. Record each row on the same route.
+
+| # | Settings | Report |
+| --- | --- | --- |
+| 4a | **PC upscaling** off | `04a-seriesx-1080p.txt` |
+| 4b | **PC upscaling → Quality**, **Starting upscaler → DLSS** | `04b-dlss-quality.txt` |
+| 4c | **PC upscaling → Quality**, **Starting upscaler → FSR** | `04c-fsr-quality.txt` |
+| 4d | As 4c, but **Output resolution → 2560 × 1440** | `04d-fsr-1440p.txt` |
+| 4e | As 4c, plus **Frame generation → AMD FSR (experimental)**. Open and close the map and the pause menu, and switch between FSR and DLSS with **F4** | `04e-fsr-frame-generation.txt` |
+| 4f | **Frame generation → NVIDIA DLSS capability check**. A short run is enough; it records driver support | `04f-dlss-check.txt` |
+
+Note any smearing, ghosting, flicker, missing frames or blurry HUD. Afterwards, set everything back to the baseline settings and run **Prepare graphics** again.
+
+## Test 5. Memory sharing
+
+These options let the game and the graphics card share memory instead of copying it. They need **Wait for GPU submissions**, which changes frame pacing, so this test has its own reference run (5a).
+
+1. Starting from the baseline, turn on **Wait for GPU submissions** and save.
+2. Record a normal play test and save `05a-wait-reference.txt`.
+3. Learn the memory plan: in **Testing tools**, click **Start memory learning run → Start learning**. Play the route and save `05b-umem-learn.txt`.
+4. Apply the plan: click **Start apply run** in the session panel and confirm. Play the same route and save `05c-umem-apply.txt`.
+5. Set **Unified memory → Learn and apply** and record these runs, turning on one option per run:
+
+| # | Option turned on | Report |
+| --- | --- | --- |
+| 5d | **Share a large graphics buffer (experimental)**. Keep **Renderer patches** off | `05d-large-buffer.txt` |
+| 5e | **Faster small GPU readbacks (experimental)** | `05e-small-readbacks.txt` |
+
+When finished, turn **Wait for GPU submissions** off, set **Unified memory** back to **Automatic**, and save.
+
+## Optional runs
+
+Each optional run is one change from the Test 2 baseline:
+
+| Test | Change from the baseline | Report |
+| --- | --- | --- |
+| Low memory off | Turn **Use less memory** off. If the game keeps freezing, end the run and save the report | `06-low-memory-off.txt` |
+| Adaptive memory cache | **Adaptive memory cache (experimental)** on | `07-adaptive-cache.txt` |
+| Shader memory early | **Prepare shader memory early (experimental)** on | `08-shader-memory-early.txt` |
+| Graphics cleanup | **Reduce graphics cleanup pauses (experimental)** on. Note textures that appear late or pauses that repeat | `09-graphics-cleanup.txt` |
+| New effects | **Shorter pauses for new graphics effects (experimental)** on. Note missing objects, effects, lighting or menus, even if they appear later | `10-graphics-effects.txt` |
+| Shared memory trace | **Trace shared memory (test only)** on. Measurement only, so it is slower | `11-shared-memory-trace.txt` |
+| Allocator run | **Allocator tracing** on. Play at least 10 minutes. Measurement only, so it is slower | `12-allocator.txt` |
+| Ray tracing | **Ray-traced lighting (experimental)** on. Play a route with indoor and outdoor parts, and note lighting or geometry changes | `13-ray-tracing.txt` |
+
+### Engine switches the developer may ask for
+
+Run these only when asked. Each one goes in **Extra engine switches**, alone, for one recorded run of the Test 2 route:
+
+| Switch | What it tries |
+| --- | --- |
+| `VICTORY_DESCRIPTOR_BITMAP=1` | Faster search for free graphics descriptor slots |
+| `VICTORY_DIRECT_INDEX_RANGES=1` | Uploads only the part of each index buffer a draw uses |
+| `VICTORY_CARD_COMPARE_RUNS=1` | Fewer GPU passes for checking what shaders changed |
+| `VICTORY_SKIP_EMPTY_DISPATCH=1` | Skips compute work that has nothing to do |
+| `VICTORY_REMAP_SPANS=1` | Lets texture loading continue while the game rearranges unrelated memory |
+| `VICTORY_VRAM_BUDGET_EVENTS=1` | Reacts sooner when graphics memory runs low |
+| `VICTORY_DSTORAGE_BACKFILL=1` | Fills idle game-file loading slots sooner |
+| `VICTORY_PIPELINE_PIECES=compute` | A different way of creating some compute effects. Note anything missing |
+
+For a GPU cost breakdown, the developer may ask for one run with these two lines together:
+
+```text
+VICTORY_ASYNC_QUEUE=plan
+VICTORY_CARD_SPANS=1
+```
+
+This run is slower than normal, so it is only used for the breakdown.
+
+### Sharing pipelines and comparing GPU waits
+
+- **Pipeline list:** **Testing tools → Export pipeline list** saves the effects your sessions used. Send the file if asked. **Import pipeline list** loads one from another tester; run **Prepare graphics** afterwards.
+- **Compare GPU waits:** the developer will send separate steps for capturing a frame. Recording a frame in the open world can currently end the game, so don't try it without those steps. With a captured frame, **Testing tools → Compare GPU waits** replays it both ways and writes a report and two images to the capture folder. Save the report as `14-compare-gpu-waits.txt` and send the images too.
 
 ## What to send back
 
-- The saved `.txt` reports, the installer checksum or GitHub release commit, and the name or location of the save you used.
-- A sentence about the route and whether you completed all 10 minutes.
-- Any stutters, missing textures, flickering, freezes, or crashes. Include the location and time into the run if you remember.
-- The CPU model and amount of RAM if you know them. The logs include timing and memory counts, so there’s no need to write down FPS.
+- All saved `.txt` reports, with their names unchanged.
+- The installer checksum or release commit.
+- The save you used and a sentence about the route, including whether each run lasted the full 10 minutes.
+- Any stutters, late textures, flicker, missing objects, freezes or crashes, with the place and roughly how far into the run they happened.
+- The PC's CPU, GPU, RAM, and Windows page-file setting if you know it.
+- The reports can contain folder paths from your PC. Look through them before sharing if that matters to you.

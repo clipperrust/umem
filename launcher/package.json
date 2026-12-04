@@ -3,6 +3,7 @@
   "private": true,
   "scripts": {
     "build": "node build.mjs",
+    "build:update": "node build.mjs --update-release",
     "icons": "tauri icon icon.svg --output src-tauri/icons"
   },
   "devDependencies": {

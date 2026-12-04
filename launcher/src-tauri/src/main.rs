@@ -3,6 +3,7 @@
 mod options;
 mod process;
 mod session;
+mod updates;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -238,6 +239,8 @@ fn main() {
                 None => app.path().app_local_data_dir()?,
             };
             app.manage(Arc::new(Launcher::new(base)));
+            #[cfg(windows)]
+            updates::setup(app.handle())?;
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -261,7 +264,10 @@ fn main() {
             start_action,
             stop_action,
             recent_log,
-            open_logs
+            open_logs,
+            updates::update_status,
+            updates::save_update_access,
+            updates::check_for_update
         ])
         .run(tauri::generate_context!())
         .expect("could not open VIctory Launcher");

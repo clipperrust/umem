@@ -8,6 +8,9 @@ Var AdvancedLauncherOption
 
 Function ChooseLauncherMode
   Call SkipIfPassive
+  ${If} $UpdateMode = 1
+    Abort
+  ${EndIf}
   !insertmacro MUI_HEADER_TEXT "Choose your launcher" "Choose the view VIctory opens with."
 
   nsDialogs::Create 1018
