@@ -693,6 +693,7 @@ extern "system" fn close(this: This) -> HRESULT {
     let _called = crate::timeline::span("the title's Close");
     #[cfg(windows)]
     if let Some(host) = host_list(this) {
+        crate::callers::boundary(crate::callers::Boundary::ListClose);
         host.close();
     }
     S_OK

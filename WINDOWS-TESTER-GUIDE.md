@@ -149,6 +149,16 @@ When finished, turn **Wait for GPU submissions** off, set **Unified memory** bac
 
 ## Optional runs
 
+### Map graphics calls for the native port
+
+After Test 2 succeeds, return to its settings and turn on **Advanced →
+Diagnostics → Graphics and allocator census**. Use **Record a play test**
+from the same warmed save and play for at least two minutes in the open world.
+Quit through the game menu and use **Save report** to save `native-callers.txt`.
+Turn the census back off afterward and use the plain baseline for timing.
+Send the full report so the developer has both the title build hash and the
+caller samples. The report is sufficient for this test.
+
 Each optional run is one change from the Test 2 baseline:
 
 | Test | Change from the baseline | Report |

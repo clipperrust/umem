@@ -7,6 +7,7 @@
 mod alloc_hook;
 #[cfg(windows)]
 mod allocators;
+mod caller_map;
 mod census;
 mod inspect;
 #[cfg(windows)]
@@ -63,6 +64,13 @@ enum Command {
         /// List every missing `dll!function`, most used first.
         #[arg(long)]
         missing: bool,
+    },
+    /// Map graphics caller samples onto the exact title executable used in a run.
+    MapCallers {
+        /// The original title executable used by the tester.
+        executable: PathBuf,
+        /// A saved VIctory report or a session folder.
+        report: PathBuf,
     },
     /// List the `dll!export` pairs an import library describes.
     LibExports {
@@ -273,6 +281,7 @@ fn main() -> Result<()> {
             strict,
             missing,
         } => census::run(paths, strict, missing),
+        Command::MapCallers { executable, report } => caller_map::run(&executable, &report),
         Command::LibExports { lib, list } => inspect::lib_exports(&lib, list),
         Command::ShaderInfo {
             paths,

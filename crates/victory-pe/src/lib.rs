@@ -8,11 +8,13 @@
 mod image;
 pub mod implib;
 pub mod layout;
+mod unwind;
 
 pub use image::{
     CodeViewInfo, ExportInfo, ImageInfo, ImportEntry, ImportModule, ImportSymbol, SectionInfo,
     TlsInfo,
 };
+pub use unwind::{FunctionRange, FunctionTable};
 
 /// Errors produced while parsing an image or import library.
 #[derive(Debug, thiserror::Error)]

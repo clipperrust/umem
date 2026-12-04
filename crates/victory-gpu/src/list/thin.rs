@@ -100,7 +100,9 @@ impl Front {
         if self.closed || self.recording.is_none() {
             return;
         }
-        crate::callers::note(op, op_name);
+        if op != CLOSE {
+            crate::callers::note(op);
+        }
         self.words.push(op | (args.len() as u64) << 16);
         self.words.extend_from_slice(args);
         if self.words.len() >= CHUNK {
@@ -113,7 +115,7 @@ impl Front {
         if self.closed || self.recording.is_none() {
             return;
         }
-        crate::callers::note(op, op_name);
+        crate::callers::note(op);
         let at = self.words.len();
         self.words.push(0);
         self.words.extend_from_slice(args);
@@ -511,7 +513,7 @@ const AFTER_NAMES: [&str; 17] = [
 ];
 
 /// An operation's name, for the caller census (`crate::callers`).
-fn op_name(op: u64) -> &'static str {
+pub(crate) fn op_name(op: u64) -> &'static str {
     let end = Plain::END as u64;
     let at = |names: &[&'static str], i: u64| usize::try_from(i).ok().and_then(|i| names.get(i).copied());
     if op < end { at(PLAIN_NAMES, op) } else { at(&AFTER_NAMES, op - end) }.unwrap_or("?")
@@ -552,7 +554,11 @@ fn record(handle: u64) -> [u64; RECORD] {
 const RECORD: usize = size_of::<RtvRecord>().div_ceil(8);
 
 extern "system" fn list_close(this: This) -> HRESULT {
-    front(this).close();
+    let front = front(this);
+    if !front.closed && front.recording.is_some() {
+        crate::callers::boundary(crate::callers::Boundary::ListClose);
+    }
+    front.close();
     S_OK
 }
 extern "system" fn list_reset(this: This, allocator: This, pipeline: This) -> HRESULT {
