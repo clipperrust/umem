@@ -238,9 +238,11 @@ fn main() {
                 Some(path) => PathBuf::from(path).join("VIctory"),
                 None => app.path().app_local_data_dir()?,
             };
+            #[cfg(windows)]
+            let update_preference = base.join("automatic-updates-disabled");
             app.manage(Arc::new(Launcher::new(base)));
             #[cfg(windows)]
-            updates::setup(app.handle())?;
+            updates::setup(app.handle(), update_preference)?;
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -266,7 +268,7 @@ fn main() {
             recent_log,
             open_logs,
             updates::update_status,
-            updates::save_update_access,
+            updates::set_automatic_updates,
             updates::check_for_update
         ])
         .run(tauri::generate_context!())

@@ -203,26 +203,23 @@ function renderUpdate() {
   const status = byId("update-status");
   if (status.textContent !== update.message) status.textContent = update.message;
   byId("update-controls").hidden = !update.enabled;
-  byId("update-access").hidden = update.has_access;
-  byId("update-access").querySelector("button").disabled = busy;
-  byId("update-actions").hidden = !update.has_access;
   byId("check-update").disabled = busy;
-  byId("clear-update-access").disabled = busy;
+  const toggle = byId("toggle-automatic-updates");
+  toggle.disabled = busy;
+  toggle.textContent = update.automatic ? "Turn off automatic updates" : "Turn on automatic updates";
   const notice = byId("update-notice");
   notice.hidden = !update.installing;
   if (notice.textContent !== status.textContent) notice.textContent = status.textContent;
 }
 
-async function changeUpdateAccess(token) {
-  if (updatePending || update?.busy) return;
+async function runUpdateAction(action) {
+  if (updatePending || !update?.enabled || update.busy) return;
   const notice = byId("update-error");
   notice.hidden = true;
   updatePending = true;
   renderUpdate();
   try {
-    await invoke("save_update_access", { token });
-    await refresh();
-    if (token) await invoke("check_for_update");
+    await action();
   } catch (failure) {
     notice.textContent = String(failure);
     notice.hidden = false;
@@ -410,31 +407,12 @@ byId("advanced").addEventListener("click", openSettings);
 byId("settings-cancel").addEventListener("click", () => settings.close());
 byId("help").addEventListener("click", () => help.showModal());
 byId("help-close").addEventListener("click", () => help.close());
-help.addEventListener("close", () => { byId("update-token").value = ""; });
-byId("update-access").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const field = byId("update-token");
-  const token = field.value;
-  field.value = "";
-  changeUpdateAccess(token);
-});
-byId("clear-update-access").addEventListener("click", () => changeUpdateAccess(null));
-byId("check-update").addEventListener("click", async () => {
-  if (updatePending || update?.busy) return;
-  const notice = byId("update-error");
-  notice.hidden = true;
-  updatePending = true;
-  renderUpdate();
-  try {
-    await invoke("check_for_update");
-  } catch (failure) {
-    notice.textContent = String(failure);
-    notice.hidden = false;
-  } finally {
-    updatePending = false;
-    await refresh();
-  }
-});
+byId("toggle-automatic-updates").addEventListener("click", () => runUpdateAction(async () => {
+  const enabled = !update.automatic;
+  await invoke("set_automatic_updates", { enabled });
+  if (enabled) await invoke("check_for_update");
+}));
+byId("check-update").addEventListener("click", () => runUpdateAction(() => invoke("check_for_update")));
 settings.addEventListener("close", () => { settingsDirty = false; render(); });
 for (const toggle of [quickMemory, quickInput]) {
   toggle.addEventListener("change", () => perform("save_quick_options", {

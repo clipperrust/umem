@@ -150,7 +150,11 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
     let launcher_source = matches!(
         path,
-        "launcher/build.mjs" | "launcher/icon.svg" | "launcher/src-tauri/setup.nsh"
+        "launcher/build.mjs"
+            | "launcher/package-release.mjs"
+            | "launcher/stage-upscalers.py"
+            | "launcher/icon.svg"
+            | "launcher/src-tauri/setup.nsh"
     )
         || (path.starts_with("launcher/ui/")
             && matches!(ext.as_deref(), Some("html" | "css" | "js")));

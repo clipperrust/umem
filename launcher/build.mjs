@@ -16,8 +16,8 @@ const args = process.argv.slice(2);
 const cross = args.includes("--cross");
 const crossover = args.includes("--crossover");
 const updateRelease = args.includes("--update-release");
-const version = process.env.VICTORY_LAUNCHER_VERSION;
-const updaterKey = crossover ? "" : process.env.VICTORY_UPDATER_PUBLIC_KEY?.trim();
+const version = process.env["VICTORY_LAUNCHER_VERSION"];
+const updaterKey = crossover ? "" : process.env["VICTORY_UPDATER_PUBLIC_KEY"]?.trim();
 if (args.some((arg) => !["--cross", "--crossover", "--update-release"].includes(arg)) || (crossover && updateRelease)) {
   throw new Error("Usage: node build.mjs [--cross] [--crossover | --update-release]");
 }
@@ -79,7 +79,7 @@ copyFileSync(
   resolve(binaries, `victory-${target}.exe`),
 );
 
-let runtimeDir = process.env.VICTORY_UPSCALER_SDK_DIR;
+let runtimeDir = process.env["VICTORY_UPSCALER_SDK_DIR"];
 let temporaryRuntimes;
 try {
   if (updateRelease && !runtimeDir) {

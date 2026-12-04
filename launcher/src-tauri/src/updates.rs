@@ -12,7 +12,7 @@ pub(crate) use windows::setup;
 pub(crate) struct UpdateStatus {
     version: String,
     enabled: bool,
-    has_access: bool,
+    automatic: bool,
     busy: bool,
     installing: bool,
     message: String,
@@ -27,7 +27,7 @@ pub(crate) fn update_status(app: AppHandle) -> UpdateStatus {
     UpdateStatus {
         version: app.package_info().version.to_string(),
         enabled: false,
-        has_access: false,
+        automatic: false,
         busy: false,
         installing: false,
         message: "Automatic updates are available in signed Windows releases.".into(),
@@ -35,20 +35,20 @@ pub(crate) fn update_status(app: AppHandle) -> UpdateStatus {
 }
 
 #[tauri::command]
-pub(crate) fn save_update_access(app: AppHandle, token: Option<String>) -> Result<(), String> {
+pub(crate) fn set_automatic_updates(app: AppHandle, enabled: bool) -> Result<(), String> {
     #[cfg(windows)]
-    return windows::save_access(&app, token);
+    return windows::set_automatic(&app, enabled);
     #[cfg(not(windows))]
     {
-        let _ = (app, token);
-        Err("Update access is available in signed Windows releases.".into())
+        let _ = (app, enabled);
+        Err("Automatic updates are available in signed Windows releases.".into())
     }
 }
 
 #[tauri::command]
 pub(crate) async fn check_for_update(app: AppHandle) {
     #[cfg(windows)]
-    windows::check(&app).await;
+    windows::check(&app, false).await;
     #[cfg(not(windows))]
     let _ = app;
 }

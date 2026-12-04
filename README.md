@@ -194,13 +194,11 @@ the PC needs it.
 
 #### Automatic updates for Windows testers
 
-Install the first update-enabled Windows build manually. In either launcher
-view, open **Help & tests → Updates** and save a GitHub token with read access
-to the private release repository. Use a fine-grained token restricted to
-`clipperrust/umem` with **Contents: Read-only**. Windows Credential Manager
-stores it for your account. VIctory then checks on startup and about once an
-hour while open. You can also click **Check for updates** or remove the saved
-token with **Turn off updates**.
+Install the first public-update Windows build manually. VIctory checks the
+public GitHub releases on startup and about once an hour while open. In either
+launcher view, open **Help & tests → Updates** to **Check for updates** or turn
+automatic updates on or off. The launcher can check public releases without
+a GitHub account.
 
 When a newer signed build is available, VIctory waits for any launcher session
 to finish. It verifies the installer and its version before running setup and
