@@ -91,6 +91,8 @@
 //!   It binds nothing.
 
 mod bitcode;
+pub(crate) mod by_hash;
+pub use by_hash::rules_for;
 mod container;
 #[cfg(all(test, windows))]
 mod cube_lod_tests;
@@ -102,12 +104,14 @@ pub mod gpu;
 #[cfg(all(windows, any(test, feature = "host")))]
 pub mod host;
 mod lower;
+mod made;
 mod own_bits;
 #[cfg(all(test, windows))]
 mod permlane_tests;
 mod rect;
 mod sampler;
 mod shader;
+pub mod sites;
 mod threading;
 #[cfg(windows)]
 pub mod validator;
@@ -423,6 +427,22 @@ pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
 /// one for pipelines with a geometry stage (`crate::merged`): the vertex
 /// shader of such a pipeline is the translation of that one.
 pub fn translate_stage(container: &[u8], stage: Option<HwStage>) -> Result<HostShader, ShaderError> {
+    let first = translate_retried(container, stage);
+    // On an AMD RDNA host (64-lane waves, 32 too): a program that does not
+    // translate for 64 lanes is translated once more with the forms for 32
+    // lanes, the ones tested on NVIDIA (from larp-amd). Every program that
+    // translates stays as it was.
+    if matches!(first, Err(ShaderError::Unsupported { .. }))
+        && lower::retry_at_wave32()
+        && let Ok(shader) = lower::with_wave32(|| translate_retried(container, stage))
+    {
+        return Ok(shader);
+    }
+    first
+}
+
+/// [`translate_stage`] at the worker's wave width.
+fn translate_retried(container: &[u8], stage: Option<HwStage>) -> Result<HostShader, ShaderError> {
     match translate_plain(container, stage) {
         Err(ShaderError::Unsupported { what, .. }) if what == lower::FIRST_HALF => {
             lower::with_first_half_pairs(|| translate_plain(container, stage))
@@ -454,13 +474,26 @@ fn translate_plain(container: &[u8], stage: Option<HwStage>) -> Result<HostShade
             what: "a container without a vertex, pixel, compute, mesh or geometry program",
         })?;
     let p = crate::spill::build(&native)?;
+    // Host ray queries in place of listed structure walks ([`sites`],
+    // `VICTORY_HOST_RT=1`); as before if that form does not translate.
+    if let Some(q) = sites::substituted(&c, &native, &p) {
+        match translate_program(&c, &native, &q) {
+            Ok(shader) => return Ok(shader),
+            Err(e) => sites::note(by_hash::hash(&c), &format!("translated with its walks: {e}")),
+        }
+    }
+    translate_program(&c, &native, &p)
+}
+
+/// The stages after the IR of [`translate_plain`], for the program `p`.
+fn translate_program(c: &Container, native: &NativeProgram, p: &ir::Program) -> Result<HostShader, ShaderError> {
     // Structurisation first: tracing per-lane descriptors needs it (its
     // failure is reported after the earlier stages').
-    let st = structure::structure(&p);
-    let res = resource::track(&p, &native.layout, native.stage, st.as_ref().ok())?;
-    let io = io::raise(&p, &native)?;
+    let st = structure::structure(p);
+    let res = resource::track(p, &native.layout, native.stage, st.as_ref().ok())?;
+    let io = io::raise(p, native)?;
     let st = st?;
-    emit(&c, &native, &p, &st, &io, &res)
+    emit(c, native, p, &st, &io, &res)
 }
 
 /// [`emit`] with the same second tries as [`translate`] (first halves of

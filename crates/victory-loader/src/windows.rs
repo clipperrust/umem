@@ -275,6 +275,36 @@ impl LoadedImage {
         }
     }
 
+    /// The IAT slot (RVA) of the import of a DLL whose name holds `dll`
+    /// (any case) and whose symbol name holds `symbol`, and the address it
+    /// was bound to; None if the image has no such import (from Larp).
+    pub fn bound_import(&self, dll: &str, symbol: &str) -> Option<(u32, usize)> {
+        let dll = dll.to_ascii_lowercase();
+        let entry = self
+            .info
+            .imports
+            .iter()
+            .filter(|m| m.dll.to_ascii_lowercase().contains(&dll))
+            .flat_map(|m| &m.entries)
+            .find(|e| matches!(&e.symbol, ImportSymbol::Name { name, .. } if name.contains(symbol)))?;
+        let slot = (self.base() + entry.iat_slot_rva as usize) as *const u64;
+        // SAFETY: the parser only yields slots inside the image, which are
+        // readable once mapped.
+        Some((entry.iat_slot_rva, unsafe { slot.read_volatile() } as usize))
+    }
+
+    /// Puts `hook` in the IAT slot [`Self::bound_import`] finds, once
+    /// imports are bound; returns what the slot held (the function to call
+    /// on). None if the image has no such import. The title must not run
+    /// yet.
+    pub fn hook_import(&self, dll: &str, symbol: &str, hook: usize) -> Result<Option<usize>> {
+        let Some((rva, original)) = self.bound_import(dll, symbol) else {
+            return Ok(None);
+        };
+        self.write_slots(&[(rva, hook)])?;
+        Ok(Some(original))
+    }
+
     /// Fills every IAT slot of the image.
     ///
     /// Each import goes to `resolver`; whatever it cannot resolve gets an

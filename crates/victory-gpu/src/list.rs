@@ -162,6 +162,31 @@ pub(crate) fn with_state(this: This, f: impl FnOnce(&crate::host::HostList, &mut
     crate::copystat::recorded(started);
 }
 
+/// Runs `f` on the host list and draw state of the title's list `this`, if it is one of
+/// ours with a host list (its function table is ours; not a list whose calls are written
+/// down, `VICTORY_THIN=1`): for work of the layer's that a hooked call of the title
+/// records in the middle of the list (`crate::rt`, from Larp).
+#[cfg(windows)]
+pub(crate) fn with_recording<R>(
+    this: This,
+    f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State) -> R,
+) -> Option<R> {
+    if this.is_null() {
+        return None;
+    }
+    // SAFETY: the title passes a command list, ours or not: an object whose first field is
+    // its function table.
+    let table = unsafe { this.cast::<*const ()>().read() };
+    if table != LIST_FUNCTIONS.0.as_ptr().cast() && table != NEWER_LIST_FUNCTIONS.0.as_ptr().cast() {
+        return None;
+    }
+    // SAFETY: one of our lists, by its table.
+    let list = unsafe { &*this.cast::<List>() };
+    let host = list.host.as_ref()?;
+    let mut state = list.state.lock().unwrap_or_else(|e| e.into_inner());
+    Some(f(host, &mut state))
+}
+
 /// The submission of `lists` has run: each gives its descriptor tables'
 /// slots back ([`crate::draw::State::tables_done`]). A list cut at waits
 /// keeps them: its state goes with its last part.
@@ -966,6 +991,9 @@ extern "system" fn copy_buffer_region(
     if let Some(list) = host_list(this)
         && let Some(to) = buffer_range(dst, dst_offset, len)
         && let Some(from) = buffer_range(src, src_offset, len)
+        // A compacted size the host answered (`crate::rt`): stored at `to`
+        // when the list has run, in place of the copy.
+        && !crate::rt::size_copied(list, to as usize, from as usize, len)
     {
         buffer_copy(this, list, to, from, len as usize);
     }

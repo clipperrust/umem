@@ -2772,6 +2772,10 @@ struct Deferred {
     /// descriptor heaps): the title may release its objects before it
     /// submits the list.
     kept: Vec<windows::core::IUnknown>,
+    /// Anything else kept until the list is reset ([`HostList::hold`]), and
+    /// the ids of what was held once ([`HostList::first`]).
+    held: Vec<Box<dyn std::any::Any + Send>>,
+    kept_ids: std::collections::HashSet<usize>,
     /// The pipelines [`HostList::bind_pipeline`] kept, by address.
     bound: std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHash>>,
     /// Buffer ranges refreshed since the last title copy (host copy,
@@ -4228,6 +4232,8 @@ fn late_line(frames: f64) {
     crate::port::log(frames);
     crate::port_cbv::log(frames);
     crate::finals::log(frames);
+    #[cfg(feature = "diagnostics")]
+    crate::rt::report(frames);
     if let Some(report) = crate::ON_EVERY_REPORT.get() {
         report();
     }
@@ -8257,6 +8263,18 @@ impl HostList {
         }
     }
 
+    /// Whether this is the first time since the reset that the list is
+    /// asked to keep `id` (`crate::rt`: hold a thing once per list).
+    pub(crate) fn first(&self, id: usize) -> bool {
+        self.deferred().kept_ids.insert(id)
+    }
+
+    /// Keeps `thing` until the list is reset (after it has run, or without
+    /// running).
+    pub(crate) fn hold(&self, thing: Box<dyn std::any::Any + Send>) {
+        self.deferred().held.push(thing);
+    }
+
     /// Whether this is the first time since the reset that the list asks
     /// about `key` (a texture to bring up to date).
     pub(crate) fn first_use(&self, key: usize) -> bool {
@@ -10761,6 +10779,7 @@ impl Host {
                 Some((chain, session)) => (chain, Some(session)),
                 None => (factory.CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?.cast::<IDXGISwapChain3>()?, None),
             };
+            crate::window::shown(hwnd, &swap_chain);
             let copy = self.new_list()?;
             copy.close();
             tracing::info!(width, height, format = format.0, "presenting to a window");
@@ -12277,3 +12296,48 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
     }
 }
 
+/// A root parameter of `num_32bit_values` constants at `b<shader_register>`.
+pub(crate) fn root_param_constants(shader_register: u32, num_32bit_values: u32) -> D3D12_ROOT_PARAMETER {
+    D3D12_ROOT_PARAMETER {
+        ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+        Anonymous: D3D12_ROOT_PARAMETER_0 {
+            Constants: D3D12_ROOT_CONSTANTS { ShaderRegister: shader_register, RegisterSpace: 0, Num32BitValues: num_32bit_values },
+        },
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+    }
+}
+
+/// A root descriptor parameter of `parameter_type` at register `shader_register`.
+pub(crate) fn root_param_descriptor(parameter_type: D3D12_ROOT_PARAMETER_TYPE, shader_register: u32) -> D3D12_ROOT_PARAMETER {
+    D3D12_ROOT_PARAMETER {
+        ParameterType: parameter_type,
+        Anonymous: D3D12_ROOT_PARAMETER_0 {
+            Descriptor: D3D12_ROOT_DESCRIPTOR { ShaderRegister: shader_register, RegisterSpace: 0 },
+        },
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+    }
+}
+
+/// Serializes and creates a root signature from `params` (from Larp, for
+/// `crate::rt`'s passes).
+pub(crate) fn root_signature_from_params(
+    device: &ID3D12Device,
+    params: &[D3D12_ROOT_PARAMETER],
+) -> windows::core::Result<ID3D12RootSignature> {
+    let desc = D3D12_ROOT_SIGNATURE_DESC {
+        NumParameters: params.len() as u32,
+        pParameters: params.as_ptr(),
+        NumStaticSamplers: 0,
+        pStaticSamplers: std::ptr::null(),
+        Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
+    };
+    // SAFETY: `desc` points at the live `params` slice and the serialized
+    // blob bytes are consumed completely before `blob` is dropped.
+    unsafe {
+        let mut blob: Option<windows::Win32::Graphics::Direct3D::ID3DBlob> = None;
+        D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, None)?;
+        let blob = blob.ok_or_else(windows::core::Error::empty)?;
+        let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
+        device.CreateRootSignature(0, bytes)
+    }
+}

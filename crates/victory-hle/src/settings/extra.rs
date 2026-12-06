@@ -57,6 +57,12 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("VICTORY_PROMPTS"),
     },
     Start { key: "ds_triggers", store: Store::Menu, values: OFF_ON, first: Some("VICTORY_DS_TRIGGERS") },
+    Start {
+        key: "display_mode",
+        store: Store::Menu,
+        values: &[("windowed", "look.display.windowed"), ("borderless", "look.display.borderless")],
+        first: Some("VICTORY_BORDERLESS"),
+    },
     Start { key: "perf_overlay", store: Store::Menu, values: OFF_ON, first: Some("VICTORY_PERF_OVERLAY") },
 
 ];
@@ -162,6 +168,12 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
                 println!("settings       menu: controls.ini not written ({e})");
             }
         }
+    }
+    if o.key == "display_mode" {
+        // Also at once, as Alt+Enter does.
+        let now = victory_gpu::window::set_borderless(value == "borderless");
+        println!("settings       menu: display_mode -> {}{}", name(o.values[to].1), if now { "" } else { " at the next start" });
+        return;
     }
     println!("settings       menu: {} at the next start -> {}", o.key, name(o.values[to].1));
 }

@@ -89,6 +89,14 @@ pub mod object;
 mod ownership;
 #[cfg(windows)]
 pub mod overlay;
+#[cfg(windows)]
+pub mod window;
+#[cfg(windows)]
+pub mod bvh;
+#[cfg(windows)]
+mod rt;
+#[cfg(windows)]
+mod sparse;
 pub mod pipeline;
 #[cfg(windows)]
 mod picked;

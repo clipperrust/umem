@@ -6,6 +6,8 @@
 //! emitter cannot express is `Missing` with a reason, and only fails the
 //! program when something with an effect (an export, a branch) needs it.
 
+#[path = "rayquery.rs"]
+mod rayquery;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::UserData;
@@ -271,6 +273,8 @@ struct Lower<'a> {
     /// DXIL block per IR block (unreachable: none).
     block: Vec<Option<usize>>,
     cur: usize,
+    /// The host ray queries open, by site ([`rayquery::OpenQuery`]).
+    ray_queries: HashMap<u32, rayquery::OpenQuery>,
     bools: HashMap<(usize, Bool), V>,
     lane_bits: HashMap<Value, V>,
     /// IR phi location by value.
@@ -1562,6 +1566,28 @@ pub fn host_settings() -> [u32; 4] {
 
 static HOST_RDNA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether a heap index not marked non-uniform is read as one value for the
+/// wave (`WaveReadLaneFirst`) before its handle is made
+/// ([`super::shader::Shader::heap_handle_at`]): on by default on AMD RDNA
+/// hosts ([`set_host_rdna`]), else off; `VICTORY_HEAP_FIRST_LANE=0|1`
+/// overrides (the translation cache keys on it).
+///
+/// Why (from larp-amd, measured by a tester on an RX 6750 XT): AMD's Windows
+/// driver for RDNA 2 makes a wrong address from `createHandleFromHeap` with
+/// an index loaded per lane inside a pixel program's divergent code; the
+/// card faults inside the view heap's range although the index is clamped
+/// ("device removed" seconds into the world). RX 7000/9000 cards lost the
+/// device the same way in a few programs. An index without the non-uniform
+/// mark is the same in every lane by D3D12's rules, so this changes no
+/// result where the rules hold.
+pub fn heap_first_lane() -> bool {
+    match std::env::var("VICTORY_HEAP_FIRST_LANE").ok().as_deref().map(str::trim) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => host_rdna() != 0,
+    }
+}
+
 /// Tells the translator that the host's shaders run on AMD RDNA hardware
 /// ([`super::rdna_float`]).
 pub fn set_host_rdna(on: bool) {
@@ -1673,6 +1699,26 @@ pub(super) use THREAD_MAX_WAVE as TEST_HOST_WAVE;
 /// `None` follows the host, including an adapter first opened by that worker.
 pub fn set_thread_max_wave(lanes: Option<u32>) {
     THREAD_MAX_WAVE.set(lanes);
+}
+
+/// Runs `translate` with the forms for 32-lane waves on an AMD RDNA host
+/// (whose widest waves are 64 lanes and which runs waves of 32 too): the
+/// worker's override as it was is put back after.
+pub(super) fn with_wave32<R>(translate: impl FnOnce() -> R) -> R {
+    let before = THREAD_MAX_WAVE.replace(Some(32));
+    let r = translate();
+    THREAD_MAX_WAVE.set(before);
+    r
+}
+
+/// Whether a program refused at 64 lanes is tried again at 32
+/// ([`with_wave32`]): on an RDNA host translating for 64 lanes, unless
+/// `VICTORY_WAVE32_RETRY=0`.
+pub(super) fn retry_at_wave32() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    host_rdna() != 0
+        && host_max_wave() == 64
+        && *ON.get_or_init(|| std::env::var_os("VICTORY_WAVE32_RETRY").is_none_or(|v| v != "0"))
 }
 
 pub(super) fn reads_mask_as_data(st: &Structured, i: &Inst) -> bool {
@@ -2132,6 +2178,7 @@ impl<'a> Lower<'a> {
             x,
             bad,
             lane_fail: HashMap::new(),
+            ray_queries: HashMap::new(),
             vals: HashMap::new(),
             floats: HashMap::new(),
             block: vec![None; p.blocks.len()],
@@ -6131,6 +6178,10 @@ impl<'a> Lower<'a> {
             // the two host waves of a console wave meet before each LDS access: what the other
             // half wrote is visible, and what it still reads is not overwritten
             self.lds_meeting().map_err(|why| unsupported(offset, why))?;
+        }
+        // A host ray query in place of a structure walk (`super::sites`).
+        if let Some(s) = super::sites::Synthetic::of(&inst.machine) {
+            return self.synthetic(inst, b, i, s).map_err(|why| unsupported(offset, why));
         }
         // The structure builder's threads take turns through atomics (a tree
         // built from its leaves up): what one wrote before its atomic is

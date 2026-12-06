@@ -243,6 +243,7 @@ fn streamed_final(hooks: &victory_game::hooks::Hooks, base: usize) -> bool {
     for (slot, rva) in WINDOW_GLOBALS.iter().zip([chunks.window_a, chunks.window_size, chunks.window_b]) {
         slot.store(base + rva, Ordering::Relaxed);
     }
+    victory_hle::streamed::window_globals(base + chunks.window_a, base + chunks.window_size, base + chunks.window_b);
     let detours = [
         ("xmem_stream_free_single_chunk_q", &chunks.release, chunk_released as *const () as usize, &RELEASE),
         ("xmem_resource_map_release_q", &chunks.release_map, map_released as *const () as usize, &RELEASE_MAP),
@@ -452,4 +453,67 @@ pub fn first_person(blake3_hex: &str, base: usize) {
         Ok(()) => tracing::debug!("hook: the camera selector at title+{:#x} (first-person view, F7 or the menu)", f.rva),
         Err(e) => tracing::warn!("hook: the camera selector at title+{:#x} not placed: {e}; the first-person option does nothing", f.rva),
     }
+}
+
+/// `xmem_alloc_wc_256_or_break` and `xmem_free_bvh` as they were.
+static BVH_ALLOC: AtomicUsize = AtomicUsize::new(0);
+static BVH_FREE: AtomicUsize = AtomicUsize::new(0);
+
+/// In place of `xmem_alloc_wc_256_or_break(size)`: a host buffer's card
+/// address (`victory_gpu::bvh::structure_block`), or what the function as it
+/// was makes, a block of the write-combined heap.
+extern "system" fn bvh_alloc(size: u64) -> u64 {
+    victory_hle::bvh::structure_block(size, |size| {
+        // SAFETY: the function as it was, which takes the size and returns the address.
+        let original: extern "system" fn(u64) -> u64 = unsafe { std::mem::transmute(BVH_ALLOC.load(Ordering::Acquire)) };
+        original(size)
+    })
+}
+
+/// In place of `xmem_free_bvh(memory)`: the layer ends what it holds at the
+/// address (`victory_gpu::bvh::structure_freed`), then the function as it
+/// was gives the memory back unless it was a buffer of the layer's (0 stands
+/// for its result then: its callers read none).
+extern "system" fn bvh_freed(memory: u64) -> u64 {
+    if !victory_hle::bvh::structure_freed(memory) {
+        return 0;
+    }
+    // SAFETY: the function as it was, which takes the address.
+    let original: extern "system" fn(u64) -> u64 = unsafe { std::mem::transmute(BVH_FREE.load(Ordering::Acquire)) };
+    original(memory)
+}
+
+/// Detours `xmem_alloc_wc_256_or_break` and `xmem_free_bvh`, both or
+/// neither (both entries compared first), and gives `victory_gpu::bvh` the
+/// structure arena's global. True when both are in place: only then may the
+/// builder's imports be hooked (`run.rs` `bvh_builder`). Until they are, the
+/// detours run the functions as they were.
+pub fn bvh_memory(blake3_hex: &str, base: usize) -> bool {
+    let Some(hooks) = victory_game::hooks::for_build(blake3_hex) else {
+        tracing::warn!("hook: none for this build (xmem_alloc_wc_256_or_break, xmem_free_bvh)");
+        return false;
+    };
+    let m = &hooks.bvh;
+    // SAFETY: the image is mapped at `base`; each entry's bytes are read.
+    let differs = [("xmem_alloc_wc_256_or_break", &m.alloc), ("xmem_free_bvh", &m.free)]
+        .into_iter()
+        .find(|(_, f)| unsafe { std::slice::from_raw_parts((base + f.rva) as *const u8, f.entry.len()) } != f.entry);
+    if let Some((name, f)) = differs {
+        tracing::warn!("hook: {name} at title+{:#x} is not the code the table names", f.rva);
+        return false;
+    }
+    victory_hle::bvh::arena_at(base + m.arena, Some(base + m.alloc_fail));
+    let placed = [
+        ("xmem_alloc_wc_256_or_break", &m.alloc, bvh_alloc as *const () as usize, &BVH_ALLOC),
+        ("xmem_free_bvh", &m.free, bvh_freed as *const () as usize, &BVH_FREE),
+    ];
+    for (name, f, hook, original) in placed {
+        // SAFETY: the table is for this exact image (its hash), mapped at
+        // `base`, and no title code runs yet.
+        if let Err(e) = unsafe { victory_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
+            tracing::warn!("hook: {name} at title+{:#x} not placed: {e}", f.rva);
+            return false;
+        }
+    }
+    true
 }

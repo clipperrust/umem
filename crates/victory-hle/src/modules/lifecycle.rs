@@ -261,6 +261,11 @@ extern "system" fn window_proc(
     if message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_KEYMENU as usize {
         return 0;
     }
+    // Alt+Enter and the menu's display mode: borderless over the monitor or
+    // back (`victory_gpu::window`).
+    if victory_gpu::window::alt_enter(hwnd, message, wparam, lparam) {
+        return 0;
+    }
     // Mouse and keyboard (Darner's, through Larp): raw mouse motion, the
     // cursor's lock and the keys it maps (`gameinput::mouse`).
     if super::gameinput::mouse::handle_window_message(hwnd, message, wparam, lparam) {

@@ -151,6 +151,10 @@ pub(crate) struct Translated {
     /// Whether it stores through a view it picks from the heap by an index,
     /// once asked (`crate::picked`).
     pub(crate) picks: std::sync::atomic::AtomicU8,
+    /// Whether its code walks the console's ray-tracing structures itself
+    /// (a node test the translator did not make a host ray query of): with
+    /// host structures (`crate::rt`) there is no console structure to walk.
+    pub(crate) walks: bool,
 }
 
 #[cfg(windows)]
@@ -239,6 +243,8 @@ fn translate(container: &[u8], es: bool) -> Result<Translated, String> {
         _ => None,
     });
     let stores_by_address = programs.is_empty() || programs.iter().any(stores_by_address);
+    let walks = programs.iter().any(walks_structures)
+        && !host.root_srvs.iter().any(|&slot| victory_shader::emit::sites::is_rtas_slot(slot));
     let used = programs
         .into_iter()
         .find(|p| {
@@ -262,6 +268,7 @@ fn translate(container: &[u8], es: bool) -> Result<Translated, String> {
         stores,
         stores_by_address,
         picks: Default::default(),
+        walks,
     })
 }
 
@@ -477,6 +484,14 @@ fn stores_by_address(program: &victory_shader::NativeProgram) -> bool {
             && i.name()
                 .is_none_or(|n| (n.contains("store") || n.contains("atomic")) && !n.contains("scratch"))
     })
+}
+
+/// Whether a console program tests ray-tracing structure nodes itself
+/// (`image_bvh_intersect_ray`, `image_bvh64_intersect_ray`).
+#[cfg(windows)]
+fn walks_structures(program: &victory_shader::NativeProgram) -> bool {
+    use victory_shader::gfx10::decode;
+    decode(&program.code).is_ok_and(|code| code.iter().any(|i| i.name().is_some_and(|n| n.starts_with("image_bvh"))))
 }
 
 #[repr(C)]

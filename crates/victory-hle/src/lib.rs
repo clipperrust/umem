@@ -24,6 +24,8 @@ pub use victory_gpu::frame_phase;
 pub use victory_gpu::wait_until_pipelines_made;
 pub use victory_gpu::streamed;
 #[cfg(windows)]
+pub use victory_gpu::bvh;
+#[cfg(windows)]
 pub use victory_gpu::nvprofile;
 pub use victory_gpu::frames_begun;
 pub use victory_gpu::dxgi::use_display_mode;

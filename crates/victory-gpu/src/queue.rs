@@ -840,6 +840,10 @@ pub(crate) enum Written {
     GpuTimestamp,
     /// The CPU's performance counter.
     SystemTimestamp,
+    /// The qword at this address of a mapped host buffer the list keeps,
+    /// as the list's work left it (a host structure's compacted size,
+    /// `crate::rt`).
+    Mapped(usize),
 }
 
 impl Written {
@@ -856,6 +860,8 @@ impl Written {
                 as_loaded(now, at as usize, gpu_load())
             }
             Written::SystemTimestamp => system_timestamp(),
+            // SAFETY: a qword of a mapped buffer the list held until now.
+            Written::Mapped(from) => unsafe { std::ptr::read_volatile(from as *const u64) },
         };
         #[cfg(all(windows, feature = "diagnostics"))]
         crate::timeline::told("written when its list had run", at as usize, value);

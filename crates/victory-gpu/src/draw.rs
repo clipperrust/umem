@@ -1200,6 +1200,15 @@ impl State {
         self.pipeline = pipeline as usize;
     }
 
+    /// Work of the layer's recorded on the host list set its own compute root
+    /// signature and pipeline (`crate::rt`): the next dispatch sets the
+    /// title's again.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn host_compute_lost(&mut self) {
+        self.host_pipeline = 0;
+        self.host_roots[1] = 0;
+    }
+
     /// A host compute library bound its own pipeline, root signature and heaps.
     pub(crate) fn external_compute(&mut self) {
         self.host_pipeline = 0;
@@ -1476,6 +1485,16 @@ impl State {
         }
     }
 
+    /// The title address of the top level a structure view names, at dword
+    /// `dword` of the table bound at root parameter `slot` (`crate::rt`).
+    #[cfg(windows)]
+    fn structure_view_address(&self, compute: bool, slot: u8, dword: u32) -> Option<u64> {
+        let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(slot)) else {
+            return None;
+        };
+        crate::descriptor::view(table + u64::from(dword) * 4).as_ref().and_then(crate::bvh::structure_view)
+    }
+
     /// A user-data dword the host computes for a translated shader
     /// (`victory_shader::emit::USER_MEMORY_BASE`, `USER_VIEW_ADDRESS`).
     fn host_word(
@@ -1513,6 +1532,11 @@ impl State {
                 }),
                 _ => 0,
             };
+        }
+        if kind.wrapping_sub(victory_shader::emit::sites::USER_RTAS) < u32::from(victory_shader::emit::sites::RTAS_VIEWS) {
+            // The host structure view a ray query traces (`bind` binds it as
+            // a root view); the shader does not read the dword.
+            return 0;
         }
         if kind != USER_VIEW_ADDRESS && kind != USER_VIEW_ADDRESS + 1 {
             once!(kind, "a shader reads a host value this build does not know");
@@ -1854,6 +1878,15 @@ impl State {
             // copied back into title memory afterwards.
             let writes = (t.stores || !write_skip())
                 && !crate::pipeline::builder_quarantined(self.pipeline as This);
+            // With host ray-tracing structures (`VICTORY_HOST_RT=1`) a program
+            // that still walks the console's structures would read host
+            // structures as console nodes: its dispatch is dropped (counted;
+            // its replacement shader, stage 4 of the port, will trace them).
+            #[cfg(windows)]
+            if t.walks && crate::bvh::hooked() {
+                crate::rt::walks_unbuilt(&stage.shader.hash);
+                return false;
+            }
             // Title memory by address: what the shader finds it by.
             let memory = if t.host.root_srvs.contains(&victory_shader::emit::SLOT_MEMORY) {
                 // Only through a store by address: what it stores through
@@ -1912,6 +1945,30 @@ impl State {
             }
             for (views, srv) in [(&stage.root_cbvs, false), (&stage.root_srvs, true)] {
                 for &(slot, param) in views {
+                    #[cfg(windows)]
+                    if srv && victory_shader::emit::sites::is_rtas_slot(slot) {
+                        // Ours: the host top level of the structure view the
+                        // shader's query traces (`crate::rt`, from Larp).
+                        let k = u32::from(slot - victory_shader::emit::sites::SLOT_RTAS);
+                        let title = t
+                            .host
+                            .user_data
+                            .iter()
+                            .find(|u| u.root == RootType::Other(victory_shader::emit::sites::USER_RTAS + k))
+                            .and_then(|u| self.structure_view_address(compute, u.slot, u.dword));
+                        let Some((gpu, _array)) = crate::rt::structure(list, title, &stage.shader.hash, k) else {
+                            return false;
+                        };
+                        // SAFETY: an open list; the structure lives while the list holds it.
+                        unsafe {
+                            if compute {
+                                l.SetComputeRootShaderResourceView(param, gpu);
+                            } else {
+                                l.SetGraphicsRootShaderResourceView(param, gpu);
+                            }
+                        }
+                        continue;
+                    }
                     if srv && slot == victory_shader::emit::SLOT_MEMORY {
                         // Ours: the directory of title memory by address.
                         if let Some(m) = &memory {

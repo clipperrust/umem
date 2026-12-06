@@ -274,6 +274,11 @@ pub fn run(
         victory_hle::settings::load(settings_file.clone());
         crate::hooks::place(&hash, image.base());
         crate::hooks::input(&hash, image.base());
+        // Hardware ray tracing (`VICTORY_HOST_RT=1`, from Larp): the title's
+        // structures are host DXR structures.
+        if victory_shader::emit::sites::host_rt() {
+            bvh_builder(&image, &hash)?;
+        }
     }
     if execute {
         let size = image.info().size_of_image as usize;
@@ -756,13 +761,53 @@ mod cpu_check_tests {
     }
 }
 
+/// The title's calls into the console's ray-tracing structure builder
+/// (`XboxBvhBuilder.dll`) go to `victory_gpu::bvh` (from Larp), which answers
+/// the prebuild with the host's sizes and the build, rehydrate and copy calls
+/// with host structures alone, and the title's structure memory is the
+/// layer's buffers (`crate::hooks::bvh_memory`). Only if all four imports are
+/// there and both memory functions are detoured; else no import is touched,
+/// and the title builds its structures as before (the console builder's
+/// programs, `VICTORY_BVH_BUILDER=1`).
+#[cfg(windows)]
+fn bvh_builder(image: &victory_loader::LoadedImage, hash: &str) -> Result<()> {
+    use victory_hle::bvh;
+    const DLL: &str = "xboxbvhbuilder";
+    const PREBUILD: &str = "?GetRaytracingAccelerationStructurePrebuildInfo@XboxBvhBuilder@@";
+    let imports = [
+        (PREBUILD, bvh::prebuild as *const () as usize),
+        ("?BuildRaytracingAccelerationStructureBatched2X@XboxBvhBuilder@@", bvh::build as *const () as usize),
+        ("?RehydrateRaytracingAccelerationStructureBatched2X@XboxBvhBuilder@@", bvh::rehydrate as *const () as usize),
+        ("?CopyRaytracingAccelerationStructure@XboxBvhBuilder@@", bvh::copy as *const () as usize),
+    ];
+    let bound = |symbol: &str| image.bound_import(DLL, symbol).is_some_and(|(_, at)| at != 0);
+    if let Some((missing, _)) = imports.iter().find(|(symbol, _)| !bound(symbol)) {
+        println!("ray tracing    host RT not on: no bound import {missing}");
+        return Ok(());
+    }
+    if !crate::hooks::bvh_memory(hash, image.base()) {
+        println!("ray tracing    host RT not on: the structure memory's functions are not detoured");
+        return Ok(());
+    }
+    let mut console_prebuild = 0;
+    for (symbol, entry) in imports {
+        let original = image.hook_import(DLL, symbol, entry)?;
+        if symbol == PREBUILD {
+            console_prebuild = original.unwrap_or(0);
+        }
+    }
+    bvh::now_hooked(console_prebuild);
+    println!("ray tracing    host DXR structures (VICTORY_HOST_RT=1)");
+    Ok(())
+}
+
 /// The start options chosen in the settings menu (its own file beside the
 /// title's settings file, `victory_hle::settings`): each variable the
 /// environment does not set is set from it. Run before anything reads them.
 #[cfg(windows)]
 fn menu_choices(settings: &Path) {
     let value = |key: &str| victory_hle::settings::menu_value(settings, key);
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 3] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 4] = [
         ("prompts", "VICTORY_PROMPTS", |v| match v {
             "xbox" => Some("xbox"),
             "playstation" => Some("playstation"),
@@ -771,6 +816,7 @@ fn menu_choices(settings: &Path) {
         }),
         ("ds_triggers", "VICTORY_DS_TRIGGERS", |v| (v == "1").then_some("1")),
         ("perf_overlay", "VICTORY_PERF_OVERLAY", |v| (v == "1").then_some("1")),
+        ("display_mode", "VICTORY_BORDERLESS", |v| (v == "borderless").then_some("1")),
     ];
     for (key, var, to) in vars {
         if std::env::var_os(var).is_some() {

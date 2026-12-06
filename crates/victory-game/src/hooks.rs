@@ -132,6 +132,28 @@ pub struct Hooks {
     pub streamed: StreamedChunks,
     pub settings: SettingsManager,
     pub first_person: FirstPerson,
+    pub bvh: BvhMemory,
+}
+
+/// The two title functions every block of ray-tracing structure memory
+/// comes from and goes back through, and the structure arena (from Larp):
+/// with host ray tracing that memory is the layer's buffers
+/// (`victory_gpu::bvh`).
+#[derive(Debug, Clone, Copy)]
+pub struct BvhMemory {
+    /// `xmem_alloc_wc_256_or_break(size)`: a block of the write-combined
+    /// heap on 256 bytes, or a break. Its callers: the structure arena's
+    /// block, each top level's, the cube's and the quad's.
+    pub alloc: Function,
+    /// `xmem_free_bvh(memory)`: gives a structure's memory back (to the
+    /// arena when it holds it, else to the write-combined heap); every
+    /// caller delays it past the GPU's last use.
+    pub free: Function,
+    /// Offset in the image of `g_mem_bvh_arena_q`, the structure arena (an
+    /// allocator object; its vtable entry +0x48 gives the size of a range it
+    /// handed out), and of `g_mem_bvh_alloc_fail_count_q` (two qwords).
+    pub arena: usize,
+    pub alloc_fail: usize,
 }
 
 const HOOKS: Hooks = Hooks {
@@ -179,6 +201,14 @@ const HOOKS: Hooks = Hooks {
         select: Function { rva: 0x83_17A0, entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53], rip_relative: &[] },
         view_state: 0x507_3C20,
         view_mode_at: 0x98,
+    },
+    bvh: BvhMemory {
+        // The frame's allocation; mov dl, 1.
+        alloc: Function { rva: 0x56A_BF90, entry: &[0x48, 0x83, 0xEC, 0x28, 0xB2, 0x01], rip_relative: &[] },
+        // A push and the frame's allocation.
+        free: Function { rva: 0xBF_AFB0, entry: &[0x56, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
+        arena: 0x842_0808,
+        alloc_fail: 0x840_DB20,
     },
 };
 

@@ -65,6 +65,34 @@ fn note_windows(w: Windows) {
     );
 }
 
+/// Where the title keeps the pager's windows (window A's base, the size,
+/// window B's base: eight bytes each), told before the title runs.
+static GLOBALS: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+
+/// The title's globals of the pager's windows are at these addresses
+/// (`apps/victory` `hooks`).
+pub fn window_globals(cpu: usize, size: usize, gpu: usize) {
+    for (slot, at) in GLOBALS.iter().zip([cpu, size, gpu]) {
+        slot.store(at, Relaxed);
+    }
+}
+
+/// Whether any of `[at, at + len)` lies in either of the pager's windows as
+/// the title's globals hold them now (false while they are unknown or
+/// unset): `crate::rt` keeps the card ranges of its structure buffers out of
+/// them, so a structure's card address is never a title address of streamed
+/// memory (a prebuilt structure's name).
+pub(crate) fn meets_window(at: u64, len: u64) -> bool {
+    let read = |i: usize| match GLOBALS[i].load(Relaxed) {
+        0 => 0,
+        // SAFETY: an eight-byte global of the title's mapped image.
+        g => unsafe { (g as *const u64).read_volatile() },
+    };
+    let (cpu, size, gpu) = (read(0), read(1), read(2));
+    let end = at.saturating_add(len.max(1));
+    size != 0 && [cpu, gpu].iter().any(|&base| base != 0 && at < base + size && base < end)
+}
+
 /// The window-B address of title address `at` if it lies in window A.
 pub(crate) fn alias(at: usize) -> Option<usize> {
     let w = Windows { cpu: WINDOWS[0].load(Relaxed), size: WINDOWS[1].load(Relaxed), gpu: WINDOWS[2].load(Relaxed) };
@@ -97,6 +125,13 @@ pub fn placed(windows: Windows, chunks: &[(usize, usize)]) {
 pub fn released(windows: Windows, title: usize, size: usize) {
     note_windows(windows);
     let start = windows.bound(title);
+    // The prebuilt structures named in it end (`crate::rt`), at either of
+    // its addresses (the title names a structure by the address the card is
+    // given, window B's; window A's too, in case).
+    #[cfg(windows)]
+    for at in [title, start] {
+        crate::rt::released(at, size.max(1));
+    }
     crate::finals::end(start, start.saturating_add(size.max(1)));
 }
 
