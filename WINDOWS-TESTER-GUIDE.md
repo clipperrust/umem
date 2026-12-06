@@ -28,6 +28,7 @@ Before you start, note the installer's checksum or the commit named in its GitHu
    - If Setup installs Microsoft WebView2, let it finish.
 3. Connect the external SSD that holds the game and leave it connected while testing.
 4. When asked, click **Choose game folder** and pick the folder that contains `game_scarlett_master.exe` and `shaders.rpf`. Keep the game archives in that folder.
+5. NVIDIA cards only, once: open the Start menu, type **PowerShell**, choose **Run as administrator**, then run `cd "<the folder VIctory was installed in>"` and `.\victory.exe nvprofile`. It should print `the shader heap setting written` or `is set`. This driver setting is needed by the game on NVIDIA; the game also tries it at each start, but without administrator rights it can only report that it is missing.
 
 **Advanced** on the Simple home screen opens every setting. In the Advanced view the same button is called **Engine settings**, and **Switch to Simple** goes back. This guide uses the Simple view.
 
@@ -145,7 +146,13 @@ These options let the game and the graphics card share memory instead of copying
 | 5d | **Share a large graphics buffer (experimental)**. Keep **Renderer patches** off | `05d-large-buffer.txt` |
 | 5e | **Faster small GPU readbacks (experimental)** | `05e-small-readbacks.txt` |
 
-When finished, turn **Wait for GPU submissions** off, set **Unified memory** back to **Automatic**, and save.
+6. Sharing without waiting: turn **Wait for GPU submissions** off, keep **Unified memory → Learn and apply**, and turn on **Share memory without waiting**. Play the same route and save `05f-share-async.txt`. Compare it with the plain baseline (`02-baseline.txt`), not with 5a: it keeps the CPU and GPU overlapping. If the picture breaks or the game stops, note when and send the report.
+
+When finished, turn **Wait for GPU submissions** and **Share memory without waiting** off, set **Unified memory** back to **Automatic**, and save.
+
+7. Title hooks: in the log, check the line that starts `title hooks:` (it should say 6 of 6 constant uploads, one writer, held for pipelines yes, streamed chunks final yes), the frame lines `final ranges per frame` and, on the frame lines, `tables' constant buffers per frame bound where they lie`. The first start may pause at the loading screen while shaders are made; that is expected. If the picture shows wrong colours or flickering objects, play once more with `VICTORY_CBV_ALIGNED=0` under **Extra engine switches**, then once with `VICTORY_FINALS=0` instead, and send all three logs.
+
+8. Recording threads: the game now records on eight threads, which Windows places freely. In the log, look for the line that starts `recording threads: 8` (a line saying `the title keeps its 5` means the patch was refused: send the log). To compare, set **Game threads → Console layout**, add `VICTORY_SUBRENDER_WORKERS=5` under **Extra engine switches**, play the same route and save `05g-five-threads.txt`. Compare it with `02-baseline.txt`, then remove the setting and set **Game threads** back to the default.
 
 ## Optional runs
 

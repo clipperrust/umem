@@ -844,7 +844,7 @@ pub mod known;
 #[cfg(windows)]
 mod library;
 #[cfg(windows)]
-mod make;
+pub(crate) mod make;
 #[cfg(any(windows, test))]
 mod reuse;
 
@@ -875,6 +875,14 @@ pub fn save_pipeline_cache() {
     make::report_ready_reuse();
     library::save(true);
     known::flush();
+}
+
+/// Host pipelines made, loaded from the cache, and queued to be made (the
+/// performance panel, `crate::overlay::perf`).
+#[cfg(windows)]
+pub(crate) fn host_counts() -> [u64; 3] {
+    use std::sync::atomic::Ordering::Relaxed;
+    [library::MADE.load(Relaxed), library::LOADED.load(Relaxed), make::waiting()]
 }
 
 #[cfg(test)]

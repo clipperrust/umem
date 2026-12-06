@@ -88,7 +88,7 @@ pub(crate) fn reserve(len: usize) -> Option<usize> {
 fn register_arena(at: usize, bytes: usize, arenas: &[Arena]) -> bool {
     if crate::umem::applying() {
         let held: usize = arenas.iter().filter(|a| a.shared).map(|a| a.taken.len() * BLOCK).sum();
-        let admission = victory_umem::place::admit_upload_arena(bytes as u64, held as u64, crate::inplace::remaining_bytes(), crate::host::late());
+        let admission = victory_umem::place::admit_upload_arena(bytes as u64, held as u64, crate::inplace::remaining_bytes(), crate::umem::async_blocks_sharing());
         let reason = if let Err(reason) = admission {
             reason
         } else if let Some(host) = crate::host::made_host() {

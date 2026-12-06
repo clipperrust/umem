@@ -52,7 +52,8 @@ Everything here is off by default or only measures, until a run says it helps.
 | Which title functions record, close, and submit lists, and what the allocator table holds | `VICTORY_CALLERS`, `VICTORY_ALLOCATORS` | measure only, in `-Census` |
 | The allocator hook: every block the title's heaps hand out and take back, counted per allocator | `VICTORY_ALLOC_HOOK`, `play.ps1 -AllocHook` | off; observation only; its stubs tested by running them (Rosetta), not yet in the title |
 | The BCPack cache: texture chunks the console's hardware unpacks are unpacked once ahead (`victory textures`) instead of on the CPU while streaming | `VICTORY_BCPACK_CACHE`, `play.ps1 -Textures` | off; tested on the title's files on a Mac (all 3,675 chunks of one file), not yet in a run |
-| The title's threads placed on the PC's processors, not on the console's numbers | `VICTORY_AFFINITY`, `play.ps1 -Affinity free` or `spread` | off (`title`); found in the title's thread code, not yet in a run |
+| The title's threads placed on the PC's processors, not on the console's numbers | `VICTORY_AFFINITY`, `play.ps1 -Affinity title` or `spread` | on (`free`, as Larp runs); `title` keeps the console's pinning; not yet measured in a run of ours |
+| Eight list-recording threads in place of the title's five (Larp's patch, same build) | `VICTORY_SUBRENDER_WORKERS` (6 to 8; 5 keeps the title's) | on (8); not yet measured in a run of ours |
 | Launchers, a menu and a window, with a test run that saves its log | `VIctory.cmd`, `VIctory-GUI.cmd` | new |
 
 ### RX 7900 XTX (Belobug's `a-publier`, 2026-11-26)
@@ -544,7 +545,7 @@ is off by default and covers the console compute method at slot `0x218`.
 | `VICTORY_COMMIT_RESERVE_MB=<n>` | Holds that much commit from the start (committed, never touched: no physical memory). When Windows refuses memory at its commit limit, the reserve is given up and the allocation tried again, the title's (it traps on the null it would get) and our own (Rust would abort); idle scratch storage goes too, and the reserve is taken again 30 s later once there is room. **Not measured yet**: off by default, 512 in `-Memory` |
 | `VICTORY_BCPACK_CACHE=1` | BCPack texture chunks read already unpacked from the cache folder's `bcpack` (`victory_core::chunk_store`), and those unpacked in a run added. The title's texture files hold 10 GB of BCPack (BC1 and BC7) among 33 GB of zlib; the console's DirectStorage hardware unpacks it, our decoder manages 20-60 MB/s a core (`bcpack_workers` in the DirectStorage debug line says how many cores it takes). Unpacked it is 5-35% larger. `victory textures` (or `play.ps1 -Prepare -Textures`) unpacks all of it ahead, once per copy: about 10 GB on disk. The debug line's `store_hits` and `store_misses` say whether the title asks for the chunks as stored |
 | `VICTORY_DSTORAGE_BACKFILL=1` | Experimental. When a DirectStorage queue head is waiting for staging space, run up to four requests from other queues that fit. The waiting head gets the next available space that can hold it. The DirectStorage debug summary reports `staging_backfills`. |
-| `VICTORY_AFFINITY=free` or `spread` | The title pins every thread it makes (`SetThreadGroupAffinity`, from its thread wrapper at +0x1ad0fd0) to console processor numbers, which Windows took as the PC's: its five list-recording threads ("Subrender:00"-"04", made at +0x43c38a0) all on processors 8-12, two and a half cores of a 24-thread PC sharing their second threads, and nothing of the title above processor 13. `free`: the masks are not applied, Windows places the threads; `spread`: console processor *b* becomes the PC's *b·n/16* up to *(b+1)·n/16* (the subrender threads on 12-18 of 24). `title` (the default): as given |
+| `VICTORY_AFFINITY=free` or `spread` | The title pins every thread it makes (`SetThreadGroupAffinity`, from its thread wrapper at +0x1ad0fd0) to console processor numbers, which Windows took as the PC's: its five list-recording threads ("Subrender:00"-"04", made at +0x43c38a0) all on processors 8-12, two and a half cores of a 24-thread PC sharing their second threads, and nothing of the title above processor 13. `free` (the default): the masks are not applied, Windows places the threads; `spread`: console processor *b* becomes the PC's *b·n/16* up to *(b+1)·n/16* (the subrender threads on 12-18 of 24). `title`: as given. The launcher's safe retry uses `title` |
 
 ### Mapping the title's code (nothing changed, for the port)
 
@@ -566,8 +567,9 @@ chunks (BC1 9.2 GB, BC7 1.0 GB).
 The title records its frame's lists on five threads of its own
 ("Subrender:00"-"04", +0x43c38a0 in 1.0.2.1): its render thread takes the
 frame's draw lists from a ring of 128 and hands them out through a queue of
-128; the table of those threads has room for five. Its threads are pinned
-to console processor numbers (`VICTORY_AFFINITY`).
+128; the table of those threads has room for five. We give it eight
+(`VICTORY_SUBRENDER_WORKERS`), and its masks pinning them to console
+processor numbers are not applied (`VICTORY_AFFINITY`).
 
 | Switch | What it does |
 |---|---|
@@ -588,7 +590,15 @@ to console processor numbers (`VICTORY_AFFINITY`).
 | `VICTORY_PREPARE_WORKERS=<n>` | Caps workers for the `shaders`, `warm` and `textures` commands |
 | `VICTORY_READY_PIPELINES=measure` or `reuse` | Count exact matches for live, ready pipelines or reuse them during Play |
 | `VICTORY_BATCH_LIST_RECYCLE=1` | Returns completed and reset host lists to the existing idle pool in a batch, under the same limits |
-| `VICTORY_CACHE_HEAP_BINDINGS=1` | Reuses successful stride-table lookups scoped to the current host list epoch and view heap |
+| `VICTORY_CACHE_HEAP_BINDINGS=1` | Reuses successful stride-table lookups scoped to the current host list epoch and view heap (launcher: on by default) |
+| `VICTORY_STRIDE_SHADOW=0` | Turns off the stride-table shadow, which skips unchanged writes to the GPU-visible stride table (on by default; ported from Larp's view mirror) |
+| `VICTORY_FAST_HEAP=0` | Turns off the fast heap: mimalloc, with arenas above the title's address space, in place of the system heap for the layer's own memory (on by default in release builds; ported from VIctory-xmem's port heap). The launcher's safe retry turns it off |
+| `VICTORY_SUBRENDER_WORKERS=5` (or 6, 7) | The title records its lists on eight threads by default (ported from Larp, for this exact build only, by BLAKE3): its per-thread arrays are moved where they have room for more elements and every instruction that addresses them is aimed there, its setters of "every slot" run again for the added ones, and its count becomes 8. Async compute is turned off by the title's own switch (each thread would need a second context). A step that fails leaves the title its five. 5 keeps the title as it is; the launcher's safe retry does |
+| `VICTORY_TITLE_HOOKS=0` | Leaves the title's code without Larp's hooks for this build (on by default): its constant buffer uploads allocate on 256 bytes of its transient pool; the two binds of a global block's shared table let one thread rewrite it in a frame while the others wait (without it a draw on one thread could read an entry another thread was rewriting as a null view); and `frame_render_phases_create` holds the title until the host pipelines it queued are made (at most two minutes), so the world does not start while they are. The log line "title hooks:" says what was placed. The launcher's safe retry turns them off |
+| `VICTORY_NVPROFILE=0` | Leaves NVIDIA's driver settings alone. By default (ported from Larp), before the device is made, the driver profile for this program gets bit 0x40000000 of setting 0x001ABC0F (a larger shader heap; without it the title is reported to crash on NVIDIA's driver): the program's own profile if it has one, else a profile "VIctory" it is added to. Writing needs administrator rights once: run `victory nvprofile` as administrator (exit code 2 says it is needed). Nothing is done without NVIDIA's driver or under Wine |
+| `VICTORY_FINALS=0` | Copies streamed resources' memory as before. By default (ported from Larp) the title's streaming pager is hooked (`xmem_pager_writeback_ranges_if_unaliased_q`, replaced, and the two chunk releases, detoured: part of the title hooks): a physical chunk is final from its placement to its release, so a host copy takes its bytes once per placement and then neither asks the write watch about them nor copies them again. A write of ours into such a range (a storage read, a title copy, what shaders wrote put back, memory freed or remapped) ends it first. The frame line "final ranges per frame" counts what was made final, taken once and passed over. The launcher's safe retry turns it off |
+| `VICTORY_CBV_ALIGNED=0` | Copies every table's constant buffer at submission as before. By default one that lies on 256 bytes of its host copy (most, with the title hooks) is bound there, as root constant views are: about 23,000 copies a frame of the city were measured before. The frame line "tables' constant buffers per frame bound where they lie" counts them. The launcher's safe retry turns it off |
+| `VICTORY_UMEM_ASYNC=1` | With `VICTORY_UMEM=place`, shares title memory in place (planned buffers, shared upload arenas, the large-buffer trial) while submissions are not waited for. What shaders write in place is held as in the air until its submission has run, and its pages count as written then, so other copies refresh them. Launcher: **Share memory without waiting**. Off by default |
 | `VICTORY_PLANES=0` | The second presented plane (the interface, Series S) is not composed over the first (on by default) |
 
 ### Other switches
@@ -599,7 +609,19 @@ to console processor numbers (`VICTORY_AFFINITY`).
 | `VICTORY_OUTPUT=1920x1080` | The title renders to that output size itself (Series X profile; about 16 ms less card time) |
 | `VICTORY_FRAME_INTERVAL_MS=16.667` | Lets the title go above 30 fps (menus and videos reach 60; the game's clock stays right) |
 | `VICTORY_AMBIENT_SETTLE` | How fast light settles after walking indoors (on by default, `250,3`; `0` turns it off) |
-| `VICTORY_KBM_GTA=1` | Optional GTA V PC-style keyboard and mouse mapping on the stand-in pad: `F2` or `` ` `` (`~`) toggles mouse-look and auto-hides the cursor while locked (`Esc`/`P`/focus loss unlocks and restores it), LMB/RMB = RT/LT, MMB/`C` = R3, `Shift` = A, `Space` = X, `R` = B, `F` = Y, `Tab` = LB, `Q` = RB, `Ctrl` = L3, `E` = D-pad Right, `V` = View. Tune with `VICTORY_MOUSE_SENS` (default `1.0`) and `VICTORY_MOUSE_INVERT_Y=1` (or pass via `scripts\play.ps1 -More @{VICTORY_KBM_GTA='1'}`) |
+| `F10` | The settings menu over the game (from Larp): resolution, frame-rate cap, language, first-person view, the title's own options, mouse and pad options, button prompts. Kept in `settings.ini` and `menu_style.ini` beside the saves |
+| `F9` | The performance panel: frame rate, frame time, lows, GPU busy, RAM and VRAM, pipelines (`VICTORY_PERF_OVERLAY=1` shows it from the start) |
+| `VICTORY_CONTROLS=auto` | Mouse and keyboard (Darner's, through Larp). `auto` (default): both work, a pad takes over when used; `mnk`: mouse and keyboard only; `pad`: pads only. Click the window to capture the mouse. Keys in `controls.ini` (`docs/controls.example.ini`, or `VICTORY_CONTROLS_INI=<path>`) or the F10 menu. `VICTORY_MOUSE_SENS`, `VICTORY_MOUSE_INVERT_Y=1`, `VICTORY_WHEEL_SCROLL_INVERT=1` |
+| `VICTORY_MOUSE_CAMERA=direct` | The mouse turns the title's camera directly (1:1), not through the right stick (`VICTORY_MOUSE_CAMERA_SENS`) |
+| `VICTORY_KEYBOARD_DRIVING=1` | At the wheel: W/S are gas and brake, Shift/Ctrl lean. `VICTORY_VEHICLE_AUTO_CENTER=0` keeps the vehicle camera where you left it |
+| `VICTORY_MAP_MOUSE=0` | Turns off the mouse on the world map (click sets a waypoint, drag pans, wheel zooms; `VICTORY_MAP_DRAG_SENS`, `VICTORY_MAP_DRAG_INVERT`, `VICTORY_MAP_WHEEL_INVERT`) |
+| `VICTORY_PROMPTS=auto` | Button prompts: `auto` (default) picks key caps for mouse and keyboard, PlayStation symbols for a DualSense or DualShock 4, else Xbox; or `keys`, `playstation`, `xbox` |
+| `VICTORY_DS_TRIGGERS=1` | DualSense adaptive triggers from the title's effects (`VICTORY_DS_LIGHTBAR`). PlayStation pads come through SDL3 when `SDL3.dll` is beside the program (`VICTORY_SDL_PATH`), else the pad's own HID reports |
+| `VICTORY_FIRST_PERSON=1` | The title's first-person view (F7 or the menu switch it too) |
+| `VICTORY_RESOLUTION`, `VICTORY_FRAME_RATE`, `VICTORY_LANGUAGE` | The menu's resolution, frame-rate cap (30/40/60) and language, from the environment |
+| `VICTORY_NO_MODS=1` | Turns off the mod loader: every `.dll` and `.asi` in `mods\` beside the program, its parent folder's `mods\`, and `%LOCALAPPDATA%\victory\mods` is loaded before the title starts, after a `winmm.dll` beside the program. `VICTORY_HOST_NAME=<name>.exe` shows the program under that name while they load |
+| `VICTORY_TRAINER=1` | Shares a page of the pad's buttons with a mod menu (Z-ROX), so its navigation is not given to the title |
+| `VICTORY_INPUT_SCRIPT=<path>` | Plays a script of timed pad presses on pad slot 0 (runs nobody plays) |
 
 ## What is different here
 

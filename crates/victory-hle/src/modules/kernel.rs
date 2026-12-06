@@ -453,15 +453,17 @@ const CONSOLE_CPUS: u32 = 16;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(windows)]
 enum Affinity {
-    /// `title` (the default): as given, the console's processor numbers
+    /// `title`: as given, the console's processor numbers
     /// taken for the PC's. The title's thread wrapper (+0x1ad0fd0 in
     /// 1.0.2.1) pins every thread it makes; its five list-recording
     /// threads ("Subrender:00"-"04") get 0x1f00, processors 8-12: on a
     /// 24-thread PC two and a half cores, sharing their second threads,
     /// while processors 13 and up run none of the title.
     Title,
-    /// `free`: not applied; Windows places the title's threads where it
-    /// likes (on two kinds of cores, by its own measure of them).
+    /// `free` (the default, as Larp runs): not applied; Windows places the
+    /// title's threads where it likes (on two kinds of cores, by its own
+    /// measure of them), so the recording threads, eight of them with
+    /// `VICTORY_SUBRENDER_WORKERS`, are not held to five processors.
     Free,
     /// `spread`: each console processor stands for an equal share of the
     /// PC's ([`spread`]).
@@ -474,7 +476,8 @@ fn affinity() -> Affinity {
     *MODE.get_or_init(|| match std::env::var("VICTORY_AFFINITY").as_deref() {
         Ok("free") => Affinity::Free,
         Ok("spread") => Affinity::Spread,
-        _ => Affinity::Title,
+        Ok("title") => Affinity::Title,
+        _ => Affinity::Free,
     })
 }
 

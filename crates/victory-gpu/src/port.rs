@@ -176,7 +176,7 @@ pub(crate) fn try_large_buffer(start: u64, len: u64) -> Option<(Placed, usize)> 
         return None;
     }
     let placed = (|| {
-        if crate::host::late() {
+        if crate::umem::async_blocks_sharing() {
             return Err(Refusal::Async);
         }
         // The remapper takes title-memory and buffer-table locks in that order.

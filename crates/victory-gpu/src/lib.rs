@@ -58,6 +58,8 @@ pub mod framegen;
 #[cfg(any(windows, test))]
 mod framegen_depth;
 pub mod fence;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod finals;
 pub mod frame;
 #[cfg(any(test, all(windows, feature = "diagnostics")))]
 mod gpu_passes;
@@ -85,6 +87,8 @@ pub mod list;
 pub mod object;
 #[cfg(windows)]
 mod ownership;
+#[cfg(windows)]
+pub mod overlay;
 pub mod pipeline;
 #[cfg(windows)]
 mod picked;
@@ -114,7 +118,11 @@ mod memory;
 #[cfg(any(windows, test))]
 mod gpu_readonly;
 #[cfg(windows)]
+pub mod nvprofile;
+#[cfg(windows)]
 mod shadow;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod streamed;
 #[cfg(windows)]
 mod tiles;
 pub mod signature;
@@ -151,6 +159,50 @@ pub use host::on_failure;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub fn switched(switch: &str) -> Option<bool> {
     ab::pick(switch)
+}
+
+#[cfg(windows)]
+/// Blocks until every queued host pipeline is made, at most two minutes
+/// (the title's render phases are built: `apps/victory` `hooks`).
+pub fn wait_until_pipelines_made() {
+    HOLDING_INPUT.store(true, std::sync::atomic::Ordering::Relaxed);
+    let began = std::time::Instant::now();
+    let queued = pipeline::make::waiting();
+    while pipeline::make::waiting() > 0 && began.elapsed() < std::time::Duration::from_secs(120) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    tracing::info!(
+        queued_at_its_start = queued,
+        left = pipeline::make::waiting(),
+        ms = began.elapsed().as_millis() as u64,
+        "pipelines: the title's render phases are built; it was held until the queued pipelines were made"
+    );
+    HOLDING_INPUT.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The title is held until its pipelines are made: input is not given to it.
+static HOLDING_INPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the title is held until its pipelines are made
+/// ([`wait_until_pipelines_made`]): `victory-hle` gameinput gives it no input.
+pub fn holding_input() -> bool {
+    HOLDING_INPUT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What is printed with each frame report (`victory-hle` gameinput's line).
+static ON_EVERY_REPORT: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Sets what is printed with each frame report.
+pub fn on_every_report(report: fn()) {
+    let _ = ON_EVERY_REPORT.set(report);
+}
+
+/// More of what is printed with each frame report (diagnostics).
+pub(crate) static ON_REPORT: std::sync::Mutex<Vec<fn()>> = std::sync::Mutex::new(Vec::new());
+
+/// Adds to what is printed with each frame report.
+pub fn on_report(report: fn()) {
+    ON_REPORT.lock().unwrap_or_else(|e| e.into_inner()).push(report);
 }
 
 /// What the frame is at (`copystat::phase`), for the sampling profiler.

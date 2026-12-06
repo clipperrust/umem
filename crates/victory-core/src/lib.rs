@@ -10,8 +10,10 @@
 pub mod census;
 pub mod chunk_store;
 pub mod config;
+pub mod i18n;
 pub mod live;
 pub mod logging;
+pub mod pad;
 pub mod policy;
 pub mod reserve;
 pub mod workers;

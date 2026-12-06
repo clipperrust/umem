@@ -22,6 +22,9 @@ pub mod dstorage;
 pub mod fidelityfx;
 #[cfg(windows)]
 pub mod files;
+// Mouse and keyboard, pads and the menu's input: Windows only (ported
+// from Larp, which builds there alone).
+#[cfg(windows)]
 pub mod gameinput;
 pub mod kernel;
 #[cfg(windows)]
@@ -53,6 +56,7 @@ pub(crate) fn all() -> Vec<HleModule> {
     let mut all = vec![
         kernel::module(),
         xgameruntime::module(),
+        #[cfg(windows)]
         gameinput::module(),
         d3d12x::module(),
         audio::module(),
@@ -81,4 +85,31 @@ pub(crate) fn all() -> Vec<HleModule> {
         all.push(fidelityfx::module());
     }
     all
+}
+
+/// `VICTORY_TRAINER=1` (off by default): maps a shared controller page at `0x5A52_4F58_0000`
+/// for mod menus (Z-ROX) so controller navigation inside the menu is held back from the title.
+pub(crate) fn trainer() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("VICTORY_TRAINER").is_some_and(|v| v == "1")
+            || std::env::var_os("DARNER_TRAINER").is_some_and(|v| v == "1")
+    })
+}
+
+/// Names the calling thread for debuggers and profilers.
+pub(crate) fn thread_name(name: &str) {
+    #[cfg(windows)]
+    {
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: the current thread's pseudo-handle and a NUL-terminated name.
+        unsafe {
+            windows_sys::Win32::System::Threading::SetThreadDescription(
+                windows_sys::Win32::System::Threading::GetCurrentThread(),
+                wide.as_ptr(),
+            )
+        };
+    }
+    #[cfg(not(windows))]
+    let _ = name;
 }

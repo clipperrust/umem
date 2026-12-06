@@ -864,8 +864,20 @@ mod tests {
             "VICTORY_PREPARE_WORKERS",
         ] {
             assert!(!safe.contains_key(key), "safe retry passed {key}");
-            assert!(!defaults.contains_key(key), "default enabled {key}");
+            let on_by_default = matches!(key, "VICTORY_BATCH_LIST_RECYCLE" | "VICTORY_CACHE_HEAP_BINDINGS");
+            assert_eq!(defaults.contains_key(key), on_by_default, "default for {key}");
         }
+    }
+
+    #[test]
+    fn async_sharing_needs_overlap_and_stays_out_of_safe_retry() {
+        let base = Path::new(".");
+        let on: Options = serde_json::from_str(r#"{ "asyncSharing": true }"#).unwrap();
+        assert_eq!(on.environment(Action::Play, false, base).unwrap()["VICTORY_UMEM_ASYNC"], "1");
+        assert!(!on.environment(Action::Play, true, base).unwrap().contains_key("VICTORY_UMEM_ASYNC"));
+        let waiting: Options = serde_json::from_str(r#"{ "asyncSharing": true, "waitForGpu": true }"#).unwrap();
+        assert!(!waiting.environment(Action::Play, false, base).unwrap().contains_key("VICTORY_UMEM_ASYNC"));
+        assert!(!Options::default().environment(Action::Play, false, base).unwrap().contains_key("VICTORY_UMEM_ASYNC"));
     }
 
     #[test]
@@ -1215,7 +1227,7 @@ mod tests {
         assert_eq!(safer["VICTORY_RELAY"], "0");
         assert_eq!(safer["VICTORY_INDEX_HEAP_SPANS"], "0");
         assert_eq!(safer["VICTORY_LOW_MEMORY"], "1");
-        assert_eq!(safer["VICTORY_KBM_GTA"], "1");
+        assert_eq!(safer["VICTORY_CONTROLS"], "mnk");
     }
 
     #[test]
@@ -1297,7 +1309,7 @@ mod tests {
             .steps(Some(base), &options, None, &environment)
             .unwrap();
         assert_eq!(environment["VICTORY_WAVE_WIDE"], "safe");
-        assert_eq!(environment["VICTORY_KBM_GTA"], "1");
+        assert_eq!(environment["VICTORY_CONTROLS"], "mnk");
         assert_eq!(steps.len(), 2);
         assert_eq!(steps[0].1[0], "textures");
         assert_eq!(steps[1].1[2], "nvidia");

@@ -178,6 +178,15 @@ pub(crate) struct HostHeap {
     /// (`victory_shader::emit::SLOT_STRIDES`): an upload buffer of
     /// `SLOT_STRIDES_COUNT` dwords, its GPU address and its mapping.
     strides: Option<(ID3D12Resource, u64, usize)>,
+    /// What [`HostHeap::write_stride`] last wrote to each slot of `strides`,
+    /// so an unchanged word skips the write to write-combined memory
+    /// (Larp `LARP_OPT_VIEW_MIRROR`; `VICTORY_STRIDE_SHADOW=0` turns it off).
+    stride_shadow: Box<[std::sync::atomic::AtomicU32]>,
+    /// Per title slot, the kind of null view it holds ([`null_kind_for`];
+    /// [`NULL_OTHER`] when it holds anything else or is not known), so
+    /// writing the same null again is skipped (Larp's view mirror;
+    /// `VICTORY_STRIDE_SHADOW=0` turns it off too).
+    null_kind: Box<[std::sync::atomic::AtomicU8]>,
     /// Title slots holding buffer views. Such a view gets its host slot
     /// (and its memory a host copy) only when something reads it: a draw
     /// through a table, or [`HostHeap::buffer_slots`] for shaders that pick
@@ -1886,6 +1895,16 @@ impl HostHeap {
             away: Mutex::default(),
             kept: (0..count + extra).map(|_| Mutex::new(None)).collect(),
             next: Mutex::new(HostSlots::new(extra)),
+            null_kind: (0..if sampler || !stride_shadow_on() { 0 } else { count })
+                .map(|_| std::sync::atomic::AtomicU8::new(NULL_OTHER))
+                .collect(),
+            stride_shadow: (0..if strides.is_some() && stride_shadow_on() {
+                (count + extra).min(victory_shader::emit::SLOT_STRIDES_COUNT)
+            } else {
+                0
+            })
+                .map(|_| std::sync::atomic::AtomicU32::new(0))
+                .collect(),
             strides,
             buffers: Slots::new(count as usize),
             changed: Slots::new(count as usize),
@@ -3052,6 +3071,13 @@ impl HostHeap {
         if let Some((_, _, data)) = &self.strides
             && index < victory_shader::emit::SLOT_STRIDES_COUNT
         {
+            // The mapping starts zeroed, as the shadow does, and every write
+            // goes through here.
+            if let Some(held) = self.stride_shadow.get(index as usize)
+                && held.swap(word, std::sync::atomic::Ordering::Relaxed) == word
+            {
+                return;
+            }
             // SAFETY: inside the mapping; shaders read it while we write (a
             // single aligned dword: either value is one the slot had, and
             // dynamic slots are exclusively owned until submission finishes).
@@ -3138,6 +3164,7 @@ impl HostHeap {
     /// As [`HostHeap::copy_to`], from the slot `from`, which the card does not
     /// see.
     fn copy_from(&self, to: u32, from: D3D12_CPU_DESCRIPTOR_HANDLE) {
+        self.null_unknown(to);
         #[cfg(feature = "diagnostics")]
         if let Some(written) = self.written.get(to as usize) {
             written.store(crate::host::coarse_ms() as u32, std::sync::atomic::Ordering::Relaxed);
@@ -3433,7 +3460,17 @@ impl HostHeap {
     /// a slot of this thread's in a heap the card does not see
     /// ([`staged`]), or the slot itself.
     fn at(&self, index: u32) -> D3D12_CPU_DESCRIPTOR_HANDLE {
+        self.null_unknown(index);
         staged(self.sampler, 0).unwrap_or_else(|| self.cpu(index))
+    }
+
+    /// Slot `index` is about to be written with something: its null kind is
+    /// no longer known.
+    #[inline]
+    fn null_unknown(&self, index: u32) {
+        if let Some(k) = self.null_kind.get(index as usize) {
+            k.store(NULL_OTHER, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     /// The descriptor this thread made last ([`HostHeap::at`]) goes to slot
@@ -3450,6 +3487,9 @@ impl HostHeap {
     }
 
     fn copy_to(&self, to: u32, which: u32) {
+        if which == 0 {
+            self.null_unknown(to);
+        }
         #[cfg(feature = "diagnostics")]
         if let Some(written) = self.written.get(to as usize) {
             written.store(crate::host::coarse_ms() as u32, std::sync::atomic::Ordering::Relaxed);
@@ -3684,16 +3724,31 @@ impl HostHeap {
             }
             self.quick_is(index, 0);
             self.made.set(index, if later { 0 } else { key });
+            let held_null = self.null_kind.get(index as usize).map_or(NULL_OTHER, |k| k.load(std::sync::atomic::Ordering::Relaxed));
             let kept = if later {
                 None
             } else {
                 make_twinned(&view, self.at(index), self.twin(index))
             };
+            let mut same_null = false;
             if kept.is_none() && !self.sampler {
-                null_for(&view, self.at(index));
-            }
-            if kept.is_some() || !self.sampler {
+                let wanted = null_kind_for(&view);
+                // The slot holds this null already: nothing to write.
+                same_null = wanted != NULL_OTHER && wanted == held_null;
+                if !same_null {
+                    null_for(&view, self.at(index));
+                }
+                if !same_null {
+                    self.put(index);
+                }
+                if let Some(k) = self.null_kind.get(index as usize) {
+                    k.store(wanted, std::sync::atomic::Ordering::Relaxed);
+                }
+            } else if kept.is_some() {
                 self.put(index);
+            }
+            if same_null {
+                NULL_SKIPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             self.twin_made(index, kept.is_some() && twinned(&view));
             self.keep(index, kept.flatten());
@@ -3967,6 +4022,40 @@ pub(crate) fn view_address(view: &View) -> Option<u64> {
 /// after the strides in the mapping at `data`
 /// (`victory_shader::emit::VIEW_ADDRESSES`): shaders that pick a view at a
 /// computed index and read its address as a pointer read it there.
+/// Null views a slot can be known to hold ([`HostHeap::null_kind`]).
+const NULL_OTHER: u8 = 0;
+const NULL_CBV: u8 = 1;
+const NULL_BUFFER_SRV: u8 = 2;
+const NULL_BUFFER_UAV: u8 = 3;
+
+/// Null writes skipped because the slot held that null already.
+static NULL_SKIPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The kind of null [`null_for`] writes for `view`, where it is one of the
+/// buffer kinds; [`NULL_OTHER`] for the rest (texture nulls depend on the
+/// texture's dimension).
+fn null_kind_for(view: &View) -> u8 {
+    let is_buffer = |r: &usize| crate::resource::buffer_bytes(*r as crate::object::This).is_some();
+    match view {
+        View::Constant(..) => NULL_CBV,
+        View::Placed(false, resource, _) if resource[0] == 1 => NULL_BUFFER_SRV,
+        View::Shader(r, desc) if desc.is_some_and(|d| d[1] == 1) || is_buffer(r) => NULL_BUFFER_SRV,
+        View::Placed(true, resource, _) if resource[0] == 1 => NULL_BUFFER_UAV,
+        View::Unordered(r, _, desc) if desc.is_some_and(|d| d[1] == 1) || is_buffer(r) => NULL_BUFFER_UAV,
+        _ => NULL_OTHER,
+    }
+}
+
+/// `VICTORY_STRIDE_SHADOW`: on unless `0` or `off`.
+fn stride_shadow_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_STRIDE_SHADOW").is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("off"));
+        tracing::info!(on, "stride table shadow (VICTORY_STRIDE_SHADOW)");
+        on
+    })
+}
+
 fn write_view_address(data: usize, index: u32, view: Option<&View>) {
     use victory_shader::emit::{SLOT_STRIDES_COUNT, VIEW_ADDRESSES};
     if index >= SLOT_STRIDES_COUNT {

@@ -29,8 +29,8 @@
 #               the cache folder; chunks unpacked in a run are added. With -Prepare, first unpacks all of
 #               them (victory textures: about 10 GB on disk, a few minutes, once per copy). New, not run yet.
 # -Affinity     where the title's threads run (VICTORY_AFFINITY): title (as it asks, console processor
-#               numbers taken for the PC's: its five list-recording threads on processors 8-12), free (Windows
-#               places them) or spread (each console processor an equal share of the PC's). New, not run yet.
+#               numbers taken for the PC's: its list-recording threads on processors 8-12), free (Windows
+#               places them; the default) or spread (each console processor an equal share of the PC's).
 # -Umem         the unified-memory plan (VICTORY_UMEM): shadow (counted and learned, nothing placed; what
 #               -Memory turns on) or place (also applied: copies the plan learned in earlier runs put in
 #               place or in the BAR are made there; the first run with it only learns). New, not run yet.

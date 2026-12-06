@@ -198,7 +198,7 @@ pub(crate) fn place_for(start: u64, len: u64, window: bool) -> Option<Placed> {
 /// earlier runs saw. Windows (which shaders do not write) either way.
 pub(crate) fn place_planned(start: u64, len: u64, window: bool) -> Result<Placed, crate::umem::Refusal> {
     use crate::umem::Refusal;
-    if !victory_umem::place::can_open_in_place(crate::host::late(), window) {
+    if !victory_umem::place::can_open_in_place(crate::umem::async_blocks_sharing(), window) {
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| tracing::info!("title buffers the plan puts in place are copied: submissions are not waited for (VICTORY_LATE_WAIT or the relay); windows are placed"));
         return Err(Refusal::Async);

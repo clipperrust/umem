@@ -303,7 +303,7 @@ pub(crate) fn discrete_adapter() -> bool {
 pub(crate) fn copy_made(id: u64, start: u64, len: u64) -> Option<Arc<Region>> {
     on().then(|| {
         let region = Region::new(start, len, Kind::Buffer, 16);
-        region.allow_in_place(victory_umem::place::can_open_in_place(crate::host::late(), false));
+        region.allow_in_place(victory_umem::place::can_open_in_place(async_blocks_sharing(), false));
         COPIES.insert(id, region)
     })
 }
@@ -444,3 +444,25 @@ fn line(adapter: &Adapter, last: &Comparison, plan: Cost, today: Cost, frames: u
         pk = held(last.plan.card),
     )
 }
+
+/// `VICTORY_UMEM_ASYNC=1`: title memory is shared in place (planned buffers,
+/// shared upload arenas, the large-buffer trial) with submissions not waited
+/// for. What shaders write in place is tracked as in the air until its flight
+/// has run (`HostList::defer_in_place_write`); upload blocks stay with their
+/// flight until it lands. Off by default.
+pub(crate) fn async_sharing() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_UMEM_ASYNC").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("UMEM: sharing in place with submissions not waited for (VICTORY_UMEM_ASYNC=1)");
+        }
+        on
+    })
+}
+
+/// Whether submissions not waited for rule out sharing title memory in place.
+pub(crate) fn async_blocks_sharing() -> bool {
+    crate::host::late() && !async_sharing()
+}
+

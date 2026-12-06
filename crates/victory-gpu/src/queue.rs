@@ -912,6 +912,14 @@ fn system_timestamp() -> u64 {
 /// Frames presented so far.
 static FRAMES: AtomicU64 = AtomicU64::new(0);
 
+/// Called after each present (`victory-hle` gameinput's frame-time stats).
+static ON_PRESENT: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Sets what is called after each present.
+pub fn on_present(hook: fn()) {
+    let _ = ON_PRESENT.set(hook);
+}
+
 #[cfg(feature = "diagnostics")]
 pub(crate) fn presented() -> u64 {
     FRAMES.load(Ordering::Relaxed)
@@ -982,6 +990,9 @@ extern "system" fn present(
             let (hits, misses) = crate::shader_cache::counts();
             tracing::info!(hits, misses, "shaders from the cache and translated so far");
         }
+    }
+    if let Some(hook) = ON_PRESENT.get() {
+        hook();
     }
     #[cfg(all(windows, feature = "diagnostics"))]
     {

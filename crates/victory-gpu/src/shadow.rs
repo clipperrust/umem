@@ -51,6 +51,8 @@ pub(crate) struct Shadow {
     ranged: Mutex<[(usize, usize, u64); 2]>,
     /// Whether the memory is write-watched: unknown, yes, no.
     watched: AtomicU8,
+    /// What the copy holds of final ranges (`crate::finals`).
+    held: crate::finals::Held,
     /// Ranges shaders of a submission not yet copied back may be writing:
     /// title memory there is older than the copy.
     pending: Mutex<Vec<(usize, usize)>>,
@@ -3406,6 +3408,7 @@ impl Shadow {
             copied: Mutex::new(vec![0; pages as usize]),
             ranged: Mutex::default(),
             watched: AtomicU8::new(0),
+            held: Default::default(),
             pending: Mutex::default(),
             flights: Mutex::default(),
             before: Mutex::default(),
@@ -3459,6 +3462,12 @@ impl Shadow {
         // inside this one with a copy of its own, a texture in it) is not
         // told: the card's writes are not seen by write watching.
         if self.place.is_some() {
+            // With submissions not waited for, the range is in the air until
+            // the list has run (`VICTORY_UMEM_ASYNC=1`).
+            if crate::host::late() && crate::umem::async_sharing() {
+                let len = len.min(self.left(address));
+                list.defer_in_place_write(address as usize, len as usize);
+            }
             return;
         }
         if let Some(region) = &self.umem {
@@ -4263,8 +4272,22 @@ impl Shadow {
     }
 
     /// [`Shadow::update`] of `[from, to)` (inside the buffer) where no
-    /// shader writes.
+    /// shader writes: final ranges there (`crate::finals`) taken once per
+    /// generation and then left alone with nothing asked, the rest as
+    /// [`Shadow::update_plain`] does.
     fn update_free(&self, from: usize, to: usize) -> usize {
+        if crate::finals::touches(from, to)
+            && let Some((plain, copied)) = crate::finals::refresh(&self.held, from, to, |a, b| {
+                self.copy(a, b);
+            })
+        {
+            return copied + plain.into_iter().map(|(a, b)| self.update_plain(a, b)).sum::<usize>();
+        }
+        self.update_plain(from, to)
+    }
+
+    /// [`Shadow::update_free`] of `[from, to)` outside final ranges.
+    fn update_plain(&self, from: usize, to: usize) -> usize {
         if self.watched.load(Ordering::Relaxed) != NOT_WATCHED {
             if let Some((now, written)) = crate::watch::writes(from, to, true) {
                 // (A range whose blocks rest after a write has no guard now.)

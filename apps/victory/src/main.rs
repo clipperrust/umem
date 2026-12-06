@@ -9,14 +9,20 @@ mod alloc_hook;
 mod allocators;
 mod caller_map;
 mod census;
+mod host_name;
+#[cfg(windows)]
+mod hooks;
 mod inspect;
 #[cfg(windows)]
 mod memory_test;
+mod mods;
 mod pipelines;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
 mod run;
 mod shader;
+#[cfg(windows)]
+mod subrender;
 mod textures;
 mod translate;
 mod umem_sim;
@@ -206,8 +212,9 @@ enum Command {
         #[arg(long)]
         execute: bool,
         /// The console model the title sees (device type, memory).
-        #[arg(long, value_enum, default_value_t = Console::SeriesX)]
-        console: Console,
+        /// Without it: the one chosen in the settings menu (F10), else Series X.
+        #[arg(long, value_enum)]
+        console: Option<Console>,
         /// Arguments for the title, after `--` (it reads the whole command
         /// line; a title that relaunches itself passes some).
         #[arg(last = true)]
@@ -228,6 +235,11 @@ enum Command {
     },
     /// Show the resolved configuration and check it.
     Config,
+    /// Set the NVIDIA driver's shader heap setting in this program's driver
+    /// profile (`victory-gpu` `nvprofile.rs`). Exit code 0 set, 1 failed, 2
+    /// needs administrator rights, 3 nothing to do (no NVIDIA driver).
+    #[cfg(windows)]
+    Nvprofile,
 }
 
 #[derive(Subcommand)]
@@ -318,6 +330,8 @@ fn main() -> Result<()> {
         Command::Shaders { paths, jobs, list, gpu } => translate::precompile(paths, jobs, list, &gpu),
         Command::Textures { paths, jobs } => textures::run(paths, jobs),
         Command::UmemSim(options) => umem_sim::run(options),
+        #[cfg(windows)]
+        Command::Nvprofile => std::process::exit(victory_hle::nvprofile::command()),
         Command::Pipelines { what: PipelinesCommand::Export { file, all } } => pipelines::export(&file, all),
         Command::Pipelines { what: PipelinesCommand::Import { file, paths } } => pipelines::import(&file, paths),
         #[cfg(windows)]
@@ -331,6 +345,11 @@ fn main() -> Result<()> {
             title_args,
         } => {
             victory_hle::runtime::set_title_args(title_args);
+            if execute {
+                // Before anything that can pull a mod in (see `host_name::apply`).
+                let host = host_name::apply();
+                mods::load_all(host);
+            }
             run::run(&exe, unimplemented, strict, execute, console)
         }
         #[cfg(all(windows, feature = "diagnostics"))]

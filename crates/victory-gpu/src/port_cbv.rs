@@ -37,6 +37,27 @@ pub(crate) fn on() -> bool {
     victory_shader::emit::constants_raw()
 }
 
+/// Whether a table's constant buffer that lies on 256 bytes of its host copy
+/// is bound there instead of copied at submission (`VICTORY_CBV_ALIGNED`, on
+/// unless `0`). The title's uploads are patched to allocate on 256 bytes
+/// (`apps/victory` `hooks`, from Larp), so most of them do.
+pub(crate) fn aligned_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("VICTORY_CBV_ALIGNED").map_or(true, |v| v.trim() != "0");
+        tracing::info!(on, "tables' constant buffers on 256 bytes bound where they lie (VICTORY_CBV_ALIGNED)");
+        on
+    })
+}
+
+/// Tables' constant buffers bound where they lie, and their bytes.
+static ALIGNED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+pub(crate) fn aligned_bound(size: u32) {
+    ALIGNED[0].fetch_add(1, Relaxed);
+    ALIGNED[1].fetch_add(u64::from(size), Relaxed);
+}
+
 /// Whether a table's constant buffer in title memory in place is given to the
 /// card where it is (on with the port; `VICTORY_PORT_CBV_PLACE=0`: copied as
 /// before, and read through the raw twin all the same). With
@@ -76,6 +97,11 @@ pub(crate) fn raw_ok(gpu: u64) -> bool {
 
 /// For the frame-rate line.
 pub(crate) fn log(frames: f64) {
+    if aligned_on() {
+        let bound = ALIGNED[0].swap(0, Relaxed) as f64 / frames.max(1e-9);
+        let bytes = ALIGNED[1].swap(0, Relaxed) as f64 / frames.max(1e-9);
+        tracing::info!("tables' constant buffers per frame bound where they lie on 256 bytes: {bound:.0} ({:.1} KB not copied)", bytes / 1024.0);
+    }
     if !on() {
         return;
     }

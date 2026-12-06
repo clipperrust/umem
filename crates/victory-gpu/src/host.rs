@@ -917,14 +917,17 @@ fn card_clock_watch(clock: &'static CardClock) {
 
 /// For the frame-rate line: [`CARD_CLOCK_US`] per frame, `ms` being the
 /// frame's time.
-fn card_clock_line(frames: f64, ms: f64) {
+/// Returns the card's busy share in percent.
+fn card_clock_line(frames: f64, ms: f64) -> f64 {
     let [idle, behind, stood] = [0, 1, 2].map(|i| CARD_CLOCK_US[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
+    let busy = if ms > 0.0 { (100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0) } else { 0.0 };
     tracing::info!(
         "the card's clock per frame: nothing of ours queued {idle:.1} ms (the card about {:.0}% busy by this count), \
          {behind:.1} ms of that while the submitting thread was working (the card idle behind us), the rest while the title \
          had not submitted; the submitting thread stood waiting for the card {stood:.1} ms",
-        if ms > 0.0 { (100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0) } else { 0.0 }
+        busy
     );
+    busy
 }
 
 /// Of the preparing: title memory copies (microseconds, bytes) and texture
@@ -1114,6 +1117,9 @@ fn create() -> windows::core::Result<Host> {
                 tracing::warn!("crash tracing asked for and not there: no device-removed data settings");
             }
         }
+        // NVIDIA's driver applies this program's profile to the process,
+        // which has the shader heap setting from here on (`crate::nvprofile`).
+        crate::nvprofile::apply();
         let mut device: Option<ID3D12Device> = None;
         // Diagnostics: the software adapter, on which a shader's wild access
         // is an access violation in this process (a crash report with the
@@ -2793,6 +2799,10 @@ struct Deferred {
     back_wanted: Vec<crate::texback::Target>,
     /// Those copies, whose texels go to title memory once the list has run.
     texture_backs: Vec<crate::texback::Back>,
+    /// Title memory the list's shaders may write through buffers placed
+    /// over it (`crate::inplace`), with submissions not waited for
+    /// (`VICTORY_UMEM_ASYNC=1`): in the air until the list has run.
+    in_place_writes: std::collections::HashSet<(usize, usize), std::hash::BuildHasherDefault<AddressHash>>,
     /// Whether the indirect-work budget is zeroed for this recording (a
     /// step on the CPU, or in the list for the card's copy).
     budget_zeroed: bool,
@@ -3146,6 +3156,8 @@ struct Sent {
     own: Option<card_steps::Taken>,
     /// Title-memory ranges written when its shader textures are copied back.
     texture_back_ranges: Vec<(usize, usize)>,
+    /// Title memory its shaders write in place (`Deferred::in_place_writes`).
+    in_place_writes: Vec<(usize, usize)>,
     /// Its bottom-of-pipe writes.
     writes: Vec<(usize, crate::queue::Written, usize)>,
 }
@@ -3164,6 +3176,7 @@ struct Flight {
     /// The list of ours that ran ahead of them ([`card_steps`]).
     own: Option<card_steps::Taken>,
     texture_back_ranges: Vec<(usize, usize)>,
+    in_place_writes: Vec<(usize, usize)>,
 }
 
 /// One thing in the line of what waits for the card, in order.
@@ -3778,6 +3791,16 @@ pub(crate) fn settle_for_fence() {
 
 /// Resets the host lists of settled flights and keeps them for reuse, as
 /// a queue does for the lists it ran (`crate::list::recycle`).
+/// What a flight's shaders wrote in place (`Deferred::in_place_writes`,
+/// address and end) is in title memory now: the pages count as written, so
+/// other host copies of the same bytes refresh them (the card's writes are
+/// not seen by write watching).
+fn in_place_landed(ranges: &[(usize, usize)]) {
+    for &(at, end) in ranges {
+        crate::watch::landing(at, end - at);
+    }
+}
+
 fn land() {
     let landed: Vec<_> = {
         let mut line = line();
@@ -4204,6 +4227,13 @@ fn late_line(frames: f64) {
     card_steps::log(frames);
     crate::port::log(frames);
     crate::port_cbv::log(frames);
+    crate::finals::log(frames);
+    if let Some(report) = crate::ON_EVERY_REPORT.get() {
+        report();
+    }
+    for report in crate::ON_REPORT.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        report();
+    }
     crate::watch::port_guard_line(frames);
     crate::port_journal::line(frames);
     crate::picked::log(frames);
@@ -5654,6 +5684,7 @@ impl Host {
             telling = match item {
                 Late::Run(mut flight) => {
                     last = flight.number;
+                    in_place_landed(&flight.in_place_writes);
                     for &i in &flight.order {
                         read_backs(flight.lists[i].host());
                     }
@@ -5712,6 +5743,7 @@ impl Host {
                     *lists += flight.order.len().max(1);
                     ranges.extend(flight.back.iter().flat_map(|(_, r)| r.iter().copied()));
                     ranges.extend(flight.texture_back_ranges.iter().copied());
+                    ranges.extend(flight.in_place_writes.iter().copied());
                 }
             }
             join_ranges(written, ranges);
@@ -5935,7 +5967,8 @@ impl Host {
                 sent.back
                     .iter()
                     .flat_map(|(_, ranges)| ranges.iter().copied())
-                    .chain(sent.texture_back_ranges.iter().copied()),
+                    .chain(sent.texture_back_ranges.iter().copied())
+                    .chain(sent.in_place_writes.iter().copied()),
             );
             *flying += order.len();
             *target = *submitted;
@@ -5948,6 +5981,7 @@ impl Host {
                 back: sent.back,
                 own: sent.own,
                 texture_back_ranges: sent.texture_back_ranges,
+                in_place_writes: sent.in_place_writes,
             }));
             items.extend(sent.writes.into_iter().map(|(at, what, bytes)| Late::Write(at, what, bytes)));
             *flying >= late_most()
@@ -5990,7 +6024,8 @@ impl Host {
                 sent.back
                     .iter()
                     .flat_map(|(_, ranges)| ranges.iter().copied())
-                    .chain(sent.texture_back_ranges.iter().copied()),
+                    .chain(sent.texture_back_ranges.iter().copied())
+                    .chain(sent.in_place_writes.iter().copied()),
             );
             *flying += 1;
             *target = *submitted;
@@ -6003,6 +6038,7 @@ impl Host {
                 back: sent.back,
                 own: sent.own,
                 texture_back_ranges: sent.texture_back_ranges,
+                in_place_writes: sent.in_place_writes,
             }));
             items.extend(sent.writes.into_iter().map(|(at, what, bytes)| Late::Write(at, what, bytes)));
         }
@@ -6140,6 +6176,7 @@ impl Host {
                 match item {
                     Late::Run(mut flight) => {
                         last = flight.number;
+                        in_place_landed(&flight.in_place_writes);
                         for &i in &flight.order {
                             read_backs(flight.lists[i].host());
                         }
@@ -6572,6 +6609,8 @@ impl Host {
             for list in runs {
                 texture_back_ranges.extend(list.deferred().texture_backs.iter().map(crate::texback::Back::range));
             }
+            let mut in_place_writes = Vec::new();
+            join_ranges(&mut in_place_writes, runs.iter().flat_map(|l| l.deferred().in_place_writes.iter().copied().collect::<Vec<_>>()));
             let writes = runs.iter().flat_map(|l| l.deferred().writes.clone()).collect();
             SUBMISSION_US[0].fetch_add((prepared - started).saturating_sub(settled).as_micros() as u64, Ordering::Relaxed);
             submitting(0, 0);
@@ -6583,6 +6622,7 @@ impl Host {
                 back,
                 own,
                 texture_back_ranges,
+                in_place_writes,
                 writes,
             };
             working(was_working);
@@ -7877,6 +7917,18 @@ impl HostList {
     /// Declared once until the list next writes title memory (but with
     /// `VICTORY_DECLARE_ONCE=0`): the dispatches of a frame declared the
     /// same ranges thousands of times, each a step of its own.
+    /// Shaders of the list may write title memory `[address, address +
+    /// len)` through a buffer placed over it (`crate::inplace`): with
+    /// submissions not waited for, the range is in the air until the list
+    /// has run, so nothing of ours reads it before (`late_blocked`).
+    pub(crate) fn defer_in_place_write(&self, address: usize, len: usize) {
+        if len == 0 {
+            return;
+        }
+        let range = (address, address + len);
+        self.deferred().in_place_writes.insert(range);
+    }
+
     pub(crate) fn defer_gpu_write(
         &self,
         shadow: &std::sync::Arc<crate::shadow::Shadow>,
@@ -9978,6 +10030,8 @@ impl Meter {
 
     /// Counts a presented frame.
     fn frame(&mut self, hwnd: HWND) {
+        crate::overlay::perf::presented();
+        crate::overlay::perf::frame();
         if let Some((previous, samples)) = &mut self.frame_samples {
             let now = std::time::Instant::now();
             if let Some(last) = previous.replace(now) {
@@ -10058,7 +10112,7 @@ impl Meter {
             compute_plan::report(frames);
             crate::framegen::fsr::report();
             crate::queue::behind_line(frames);
-            card_clock_line(frames, ms);
+            crate::overlay::perf::second(card_clock_line(frames, ms), copy_mb);
             upq::line(frames);
             rec::line(frames);
             #[cfg(feature = "diagnostics")]
@@ -10599,6 +10653,12 @@ impl Host {
                 crate::popwatch::take(&self.device, list, texture)
             };
             p.panel.draw(self, copy, &back, (width, height), format);
+            // The layer's menu and panels over the frame (`crate::overlay`).
+            let overlay = if crate::overlay::shown() {
+                crate::overlay::record(self, list, &back, format, width, height)
+            } else {
+                None
+            };
             #[cfg(not(feature = "diagnostics"))]
             let _ = frame;
             if composed {
@@ -10638,6 +10698,10 @@ impl Host {
                     0
                 }
             };
+            if let Some(panel) = overlay {
+                // Until the list that copies from it has run.
+                retire(panel);
+            }
             #[cfg(feature = "diagnostics")]
             if let Some(taken) = watched {
                 crate::popwatch::sent(taken, flown, frame);

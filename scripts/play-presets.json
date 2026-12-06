@@ -20,6 +20,13 @@
     "VICTORY_D3D12_DRED": "light"
   },
   "safe": {
+    "VICTORY_AFFINITY": "title",
+    "VICTORY_SUBRENDER_WORKERS": "5",
+    "VICTORY_TITLE_HOOKS": "0",
+    "VICTORY_CBV_ALIGNED": "0",
+    "VICTORY_FINALS": "0",
+    "VICTORY_FAST_HEAP": "0",
+    "VICTORY_STRIDE_SHADOW": "0",
     "VICTORY_UNDER_WIDE": "0",
     "VICTORY_LAND_ECHO": "0",
     "VICTORY_LATE_WAIT": "0",

@@ -13,17 +13,32 @@
 
 #[cfg(any(windows, test))]
 mod dstorage_admission;
+#[cfg(windows)]
+pub mod firstperson;
 mod host;
 #[cfg(any(windows, test))]
 mod image_watch;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use victory_gpu::frame_phase;
+#[cfg(windows)]
+pub use victory_gpu::wait_until_pipelines_made;
+pub use victory_gpu::streamed;
+#[cfg(windows)]
+pub use victory_gpu::nvprofile;
 pub use victory_gpu::frames_begun;
 pub use victory_gpu::dxgi::use_display_mode;
 
+#[cfg(windows)]
+pub mod mapmouse;
 pub mod modules;
+#[cfg(windows)]
+pub mod mousehook;
 mod registry;
 pub mod runtime;
+#[cfg(windows)]
+pub mod settings;
+#[cfg(windows)]
+pub mod vehicle;
 
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};

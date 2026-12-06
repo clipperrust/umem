@@ -4192,6 +4192,20 @@ impl State {
                                 None => crate::port_cbv::copied(true),
                             }
                         }
+                        // On 256 bytes where the host has the title's
+                        // bytes (the title's uploads are made to allocate
+                        // so, `apps/victory` `hooks`): bound there as root
+                        // constant views are, with no copy.
+                        if crate::port_cbv::aligned_on()
+                            && let Some(shadow) = crate::shadow::find(address, u64::from(size))
+                            && shadow.gpu(address) % 256 == 0
+                            && shadow.left(address) >= u64::from(size.next_multiple_of(256))
+                        {
+                            shadow.refresh(list, address, u64::from(size));
+                            host.constant_at(index, &shadow.buffer, shadow.gpu(address), size);
+                            crate::port_cbv::aligned_bound(size);
+                            continue;
+                        }
                         let Some((buffer, gpu, to)) = list.scratch_held(u64::from(size)) else {
                             host.make_null(index);
                             continue;

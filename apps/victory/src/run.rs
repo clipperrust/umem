@@ -75,7 +75,7 @@ pub fn run(
     unimplemented: Unimplemented,
     strict: bool,
     execute: bool,
-    console: Console,
+    console: Option<Console>,
 ) -> Result<()> {
     use std::sync::Arc;
     use victory_hle::{HleResolver, HostPolicy};
@@ -109,7 +109,7 @@ pub fn run(
         victory_hle::modules::dstorage::use_bcpack_cache(cfg.cache_subdir("bcpack")?);
     }
     let image = if let Some(preset) = fsr {
-        anyhow::ensure!(matches!(console, Console::SeriesX), "PC upscaling requires Series X mode");
+        anyhow::ensure!(!matches!(console, Some(Console::SeriesS)), "PC upscaling requires Series X mode");
         let output = std::env::var("VICTORY_OUTPUT").ok().filter(|v| !v.is_empty())
             .map(|v| victory_loader::resolution::parse_output(&v).context("Invalid PC upscaling output resolution"))
             .transpose()?.unwrap_or((3840, 2160));
@@ -187,6 +187,19 @@ pub fn run(
     let temp = cfg.data_subdir(&format!("{:08X}/temp", title.id))?;
     victory_hle::modules::files::mount_at('T', &temp);
     victory_hle::runtime::set_title(victory_hle::runtime::Title { storage, ..title });
+    let settings_file = victory_hle::runtime::title().settings_file();
+    // The start options chosen in the settings menu (F10), where the
+    // environment leaves them.
+    menu_choices(&settings_file);
+    // The command line's console, else the one chosen in the settings menu
+    // (kept beside the settings file), else Series X.
+    let chosen = victory_hle::settings::chosen_console(&settings_file);
+    victory_hle::settings::console_from_command_line(console.is_some());
+    let console = console.unwrap_or(if chosen == Some(true) { Console::SeriesS } else { Console::SeriesX });
+    anyhow::ensure!(
+        fsr.is_none() || matches!(console, Console::SeriesX),
+        "PC upscaling requires Series X mode (the settings menu chose Series S)"
+    );
     victory_hle::console::set(match console {
         Console::SeriesX => victory_hle::console::Console::SeriesX,
         Console::SeriesS => victory_hle::console::Console::SeriesS,
@@ -249,6 +262,19 @@ pub fn run(
     }
     let exe_name = exe.file_name().unwrap_or_default().to_string_lossy();
     show(&exe_name, image.bind_imports(&with_dlls, policy)?);
+    // More recording threads (VICTORY_SUBRENDER_WORKERS, 8 unless 5): before
+    // any other patch, since it aims the title's instructions at moved
+    // arrays and a patch's copy of one would not follow.
+    #[cfg(windows)]
+    if execute {
+        crate::subrender::recording_threads(&hash, image.base());
+        // Button prompts (PlayStation symbols or key caps), then the
+        // settings file before the hooks that read it.
+        prompts(&image, &hash);
+        victory_hle::settings::load(settings_file.clone());
+        crate::hooks::place(&hash, image.base());
+        crate::hooks::input(&hash, image.base());
+    }
     if execute {
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped, and nothing of it has run yet.
@@ -322,6 +348,14 @@ pub fn run(
             println!("commit reserve: not taken (0, unreadable, or Windows refused it)")
         }
         None => {}
+    }
+    #[cfg(not(feature = "diagnostics"))]
+    match victory_core::reserve::first_arena() {
+        0 if std::env::var_os("VICTORY_FAST_HEAP").is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("off")) => {
+            tracing::info!("fast heap: off, the system heap serves the layer (VICTORY_FAST_HEAP)")
+        }
+        0 => tracing::warn!("fast heap: mimalloc, no arena above the title's address space; its memory lies where the system puts it"),
+        at => tracing::info!(at = format_args!("{at:#x}"), "fast heap: mimalloc, arenas above the title's address space (VICTORY_FAST_HEAP=0 turns it off)"),
     }
     victory_loader::report_crashes();
     victory_loader::set_before_thread_shutdown(victory_hle::known_pipelines::flush);
@@ -722,8 +756,146 @@ mod cpu_check_tests {
     }
 }
 
+/// The start options chosen in the settings menu (its own file beside the
+/// title's settings file, `victory_hle::settings`): each variable the
+/// environment does not set is set from it. Run before anything reads them.
+#[cfg(windows)]
+fn menu_choices(settings: &Path) {
+    let value = |key: &str| victory_hle::settings::menu_value(settings, key);
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 3] = [
+        ("prompts", "VICTORY_PROMPTS", |v| match v {
+            "xbox" => Some("xbox"),
+            "playstation" => Some("playstation"),
+            "keys" => Some("keys"),
+            _ => None,
+        }),
+        ("ds_triggers", "VICTORY_DS_TRIGGERS", |v| (v == "1").then_some("1")),
+        ("perf_overlay", "VICTORY_PERF_OVERLAY", |v| (v == "1").then_some("1")),
+    ];
+    for (key, var, to) in vars {
+        if std::env::var_os(var).is_some() {
+            continue;
+        }
+        if let Some(to) = value(key).as_deref().and_then(to) {
+            // SAFETY: at the start, before any thread of ours reads the environment.
+            unsafe { std::env::set_var(var, to) };
+            victory_hle::settings::set_by_menu(var);
+            println!("settings       menu: {var}={to}");
+        }
+    }
+}
+
+/// Native PlayStation button prompts (Cross / Circle / Square / Triangle /
+/// L1-R2 / Touchpad) and PC keyboard key-cap prompts (from Larp):
+///   `VICTORY_PROMPTS=auto` (default), chosen once at start:
+///     `VICTORY_CONTROLS=mnk`               -> keyboard key caps
+///     a DualSense/DS4 pad is connected     -> PlayStation prompts
+///     `VICTORY_CONTROLS=pad`, or an XInput pad -> stock Xbox prompts
+///     no controller at all                 -> keyboard key caps
+///   `VICTORY_PROMPTS=playstation|ps|dualsense`, `keys|keycaps|keyboard|kb`
+///   or `xbox` forces one.
+#[cfg(windows)]
+fn prompts(image: &victory_loader::LoadedImage, hash: &str) {
+    use victory_game::prompts::Style;
+    let asked = std::env::var("VICTORY_PROMPTS").ok().map(|s| s.trim().to_ascii_lowercase());
+    let style = match asked.as_deref() {
+        Some("xbox") => None,
+        Some("playstation" | "ps" | "dualsense") => Some(Style::PlayStation),
+        Some("keys" | "keycaps" | "keyboard" | "kb") => Some(Style::KeyCaps),
+        _ => auto_prompt_style(),
+    };
+    if let Some(style) = style {
+        let label = match style {
+            Style::PlayStation => "PlayStation symbols",
+            Style::KeyCaps => "Keyboard key caps",
+        };
+        if style == Style::KeyCaps && victory_hle::modules::gameinput::mouse::mnk_enabled() {
+            victory_game::prompts::use_bound_keys(victory_hle::modules::gameinput::mouse::bound_keys());
+        }
+        match victory_game::identify(hash) {
+            // SAFETY: the mapped title image of this build; no title thread runs yet.
+            Some(b) => match unsafe { victory_game::prompts::hook::install(image, b.key_prompts, style) } {
+                Ok(()) => println!("prompts        {label}: hook placed"),
+                Err(refused) => println!("prompts        {label}: {refused}"),
+            },
+            None => println!("prompts        {label}: not this build, stock prompts"),
+        }
+    }
+    victory_hle::modules::gameinput::install_dualsense_triggers();
+}
+
+/// The prompt style `VICTORY_PROMPTS=auto` picks, once at start.
+#[cfg(windows)]
+fn auto_prompt_style() -> Option<victory_game::prompts::Style> {
+    use victory_hle::modules::gameinput::{self, mouse::ControlsMode};
+    let mode = gameinput::mouse::controls_mode();
+    let style = pick_prompt_style(mode, gameinput::playstation_pad_present, gameinput::xinput_pad_present);
+    tracing::info!(
+        controls = match mode {
+            ControlsMode::Mnk => "mnk",
+            ControlsMode::Pad => "pad",
+            ControlsMode::Auto => "auto",
+        },
+        style = match style {
+            Some(victory_game::prompts::Style::KeyCaps) => "key caps",
+            Some(victory_game::prompts::Style::PlayStation) => "PlayStation",
+            None => "Xbox",
+        },
+        "prompts: VICTORY_PROMPTS=auto picked the button style"
+    );
+    style
+}
+
+/// [`auto_prompt_style`]'s choice; the pad checks are asked only when needed
+/// (an empty XInput slot is slow to answer).
+#[cfg(windows)]
+fn pick_prompt_style(
+    mode: victory_hle::modules::gameinput::mouse::ControlsMode,
+    playstation_pad: impl FnOnce() -> bool,
+    xinput_pad: impl FnOnce() -> bool,
+) -> Option<victory_game::prompts::Style> {
+    use victory_game::prompts::Style;
+    use victory_hle::modules::gameinput::mouse::ControlsMode;
+    if mode == ControlsMode::Mnk {
+        Some(Style::KeyCaps)
+    } else if playstation_pad() {
+        Some(Style::PlayStation)
+    } else if mode == ControlsMode::Pad || xinput_pad() {
+        None
+    } else {
+        Some(Style::KeyCaps)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod prompt_style_tests {
+    use super::pick_prompt_style;
+    use victory_game::prompts::Style;
+    use victory_hle::modules::gameinput::mouse::ControlsMode;
+
+    #[test]
+    fn mouse_and_keyboard_asked_for_shows_key_caps_even_with_pads() {
+        assert_eq!(pick_prompt_style(ControlsMode::Mnk, || true, || true), Some(Style::KeyCaps));
+    }
+
+    #[test]
+    fn a_playstation_pad_shows_its_symbols() {
+        assert_eq!(pick_prompt_style(ControlsMode::Auto, || true, || panic!("XInput check asked")), Some(Style::PlayStation));
+    }
+
+    #[test]
+    fn an_xinput_pad_keeps_the_stock_prompts() {
+        assert_eq!(pick_prompt_style(ControlsMode::Auto, || false, || true), None);
+    }
+
+    #[test]
+    fn no_controller_shows_key_caps() {
+        assert_eq!(pick_prompt_style(ControlsMode::Auto, || false, || false), Some(Style::KeyCaps));
+    }
+}
+
 #[cfg(not(windows))]
-pub fn run(_: &Path, _: Unimplemented, _: bool, _: bool, _: Console) -> Result<()> {
+pub fn run(_: &Path, _: Unimplemented, _: bool, _: bool, _: Option<Console>) -> Result<()> {
     anyhow::bail!("running titles requires Windows")
 }
 

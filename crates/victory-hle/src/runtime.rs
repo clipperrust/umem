@@ -124,6 +124,12 @@ impl Title {
     pub fn saves(&self) -> PathBuf {
         self.storage.with_file_name("saves")
     }
+
+    /// The layer's settings file for the title (`crate::settings`): beside
+    /// the saves.
+    pub fn settings_file(&self) -> std::path::PathBuf {
+        self.storage.with_file_name("settings.ini")
+    }
 }
 
 /// The trimmed text of one element: comments inside it are skipped, not

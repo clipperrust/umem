@@ -147,7 +147,12 @@ pub fn retrying<B: Backing, T>(reserve: &Reserve<B>, mut allocate: impl FnMut() 
 }
 
 #[cfg(windows)]
+pub use fast_heap::first_arena;
+#[cfg(windows)]
 pub use system::{Heap, RESERVE, System, arm_from_env};
+
+#[cfg(windows)]
+mod fast_heap;
 
 #[cfg(windows)]
 mod system {
@@ -191,25 +196,42 @@ mod system {
     /// when it refuses (Rust aborts the process on a refused allocation).
     pub struct Heap;
 
-    // SAFETY: every call goes to the system's allocator with the caller's
-    // arguments; a refused one is only asked again.
+    // SAFETY: every call goes to the allocator chosen once, before the
+    // first allocation ([`super::fast_heap`]), with the caller's arguments; a
+    // refused one is only asked again.
     unsafe impl GlobalAlloc for Heap {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            if super::fast_heap::on() {
+                // SAFETY: the caller's contract, passed on.
+                return unsafe { super::fast_heap::alloc(layout, false) };
+            }
             // SAFETY: the caller's contract, passed on.
             retrying(&RESERVE, || unsafe { std::alloc::System.alloc(layout) })
         }
 
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            if super::fast_heap::on() {
+                // SAFETY: the caller's contract, passed on.
+                return unsafe { super::fast_heap::alloc(layout, true) };
+            }
             // SAFETY: the caller's contract, passed on.
             retrying(&RESERVE, || unsafe { std::alloc::System.alloc_zeroed(layout) })
         }
 
         unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+            if super::fast_heap::on() {
+                // SAFETY: the caller's contract, passed on.
+                return unsafe { super::fast_heap::dealloc(at, layout) };
+            }
             // SAFETY: the caller's contract, passed on.
             unsafe { std::alloc::System.dealloc(at, layout) }
         }
 
         unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            if super::fast_heap::on() {
+                // SAFETY: the caller's contract, passed on.
+                return unsafe { super::fast_heap::realloc(at, layout, size) };
+            }
             // SAFETY: the caller's contract, passed on; a refused realloc
             // leaves the block as it was, so it may be asked again.
             retrying(&RESERVE, || unsafe { std::alloc::System.realloc(at, layout, size) })

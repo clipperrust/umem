@@ -118,9 +118,6 @@ pub extern "system" fn CreateWindowExW(
         )
     };
     hook(hwnd);
-    if parent.is_null() && !hwnd.is_null() {
-        super::gameinput::playstation::native::register(hwnd);
-    }
     hwnd
 }
 
@@ -147,9 +144,6 @@ pub extern "system" fn CreateWindowExA(
         )
     };
     hook(hwnd);
-    if parent.is_null() && !hwnd.is_null() {
-        super::gameinput::playstation::native::register(hwnd);
-    }
     hwnd
 }
 
@@ -252,13 +246,6 @@ extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    match message {
-        wm::WM_INPUT => super::gameinput::playstation::native::input(lparam),
-        wm::WM_INPUT_DEVICE_CHANGE if wparam == wm::GIDC_REMOVAL as usize => {
-            super::gameinput::playstation::native::remove(lparam as usize);
-        }
-        _ => {}
-    }
     // A user close (close button, Alt+F4, window or taskbar menu); a
     // console title never sees one, nor a WM_CLOSE from it.
     if message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_CLOSE as usize {
@@ -274,35 +261,10 @@ extern "system" fn window_proc(
     if message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_KEYMENU as usize {
         return 0;
     }
-    // Auto-hide the Windows cursor inside the game window's client area while
-    // GTA mouse-look lock (`~` / `F2`) is active, and restore it immediately
-    // when unlocked (`~` / `F2` / `Esc` / `P`).
-    if message == wm::WM_SETCURSOR && (lparam as u32 & 0xFFFF) == wm::HTCLIENT {
-        static CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
-        if super::gameinput::cursor_locked() {
-            CURSOR_HIDDEN.store(true, Ordering::Relaxed);
-            // SAFETY: hides the cursor only inside our client area on the UI thread.
-            unsafe { wm::SetCursor(std::ptr::null_mut()) };
-            return 1;
-        }
-        if CURSOR_HIDDEN.swap(false, Ordering::Relaxed) {
-            // SAFETY: let the title's procedure restore its cursor first; if it
-            // leaves none set, fall back to the standard arrow.
-            let res = unsafe {
-                let title = wm::GetPropW(hwnd, TITLE_PROC);
-                let title = std::mem::transmute::<*mut c_void, wm::WNDPROC>(title);
-                wm::CallWindowProcW(title, hwnd, message, wparam, lparam)
-            };
-            // SAFETY: runs on this window's UI thread; restores the standard
-            // arrow cursor if the title's window procedure left none set.
-            unsafe {
-                if wm::GetCursor().is_null() {
-                    let arrow = wm::LoadCursorW(std::ptr::null_mut(), wm::IDC_ARROW);
-                    wm::SetCursor(arrow);
-                }
-            }
-            return res;
-        }
+    // Mouse and keyboard (Darner's, through Larp): raw mouse motion, the
+    // cursor's lock and the keys it maps (`gameinput::mouse`).
+    if super::gameinput::mouse::handle_window_message(hwnd, message, wparam, lparam) {
+        return 0;
     }
     // SAFETY: the procedure `hook` stored, called the way the system would.
     unsafe {
@@ -322,6 +284,7 @@ pub(crate) fn end_title(why: &'static str, then: Box<dyn FnOnce() + Send>) {
     if ENDING.swap(true, Ordering::SeqCst) {
         return;
     }
+    super::gameinput::stop_rumble();
     let constrain = constrained().clone();
     let suspend = routines().clone();
     tracing::info!(
