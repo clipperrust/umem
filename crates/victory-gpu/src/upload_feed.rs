@@ -1,0 +1,278 @@
+//! Dry-run tracking for one ordinary command-list upload arena.
+
+use std::ops::Range;
+
+pub(crate) const BLOCK_BYTES: usize = 64 << 10;
+pub(crate) const ARENA_BYTES: usize = 4 << 20;
+const BLOCKS: usize = ARENA_BYTES / BLOCK_BYTES;
+const MAX_NOTICES: usize = 256;
+
+/// One generation per block that a list asked its host copy to refresh.
+pub(crate) struct Reads {
+    seen: u64,
+    changed: u64,
+    generations: [u64; BLOCKS],
+}
+
+impl Default for Reads {
+    fn default() -> Self {
+        Self {
+            seen: 0,
+            changed: 0,
+            generations: [0; BLOCKS],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Block {
+    generation: u64,
+    last_use: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Stats {
+    allocations: u64,
+    releases: u64,
+    lists_with_reads: u64,
+    read_blocks: u64,
+    unowned_read_blocks: u64,
+    changed_read_blocks: u64,
+    released_before_completion: u64,
+    reused_before_completion: u64,
+    write_ranges: u64,
+    write_bytes: u64,
+    notified_bytes: u64,
+    staged_bytes: u64,
+    staged_bytes_with_notice: u64,
+    dropped_notice_history: u64,
+    refreshes: u64,
+    refresh_us: u64,
+}
+
+#[derive(Default)]
+struct Notices(Vec<Range<usize>>);
+
+impl Notices {
+    fn insert(&mut self, mut span: Range<usize>) -> bool {
+        let first = self.0.partition_point(|old| old.end < span.start);
+        let end = first + self.0[first..].partition_point(|old| old.start <= span.end);
+        if first != end {
+            span.start = span.start.min(self.0[first].start);
+            span.end = span.end.max(self.0[end - 1].end);
+        }
+        self.0.splice(first..end, [span]);
+        self.bound()
+    }
+
+    /// Attribute overlap to one staging copy, retaining any still-unused
+    /// part of the notice. Never count it again on a later copy of the bytes.
+    fn take(&mut self, span: Range<usize>) -> (usize, bool) {
+        let first = self.0.partition_point(|old| old.end <= span.start);
+        let end = first + self.0[first..].partition_point(|old| old.start < span.end);
+        if first == end {
+            return (0, false);
+        }
+        let overlap = self.0[first..end]
+            .iter()
+            .map(|old| old.end.min(span.end) - old.start.max(span.start))
+            .sum();
+        let left = self.0[first].start..span.start;
+        let right = span.end..self.0[end - 1].end;
+        self.0.splice(
+            first..end,
+            [left, right].into_iter().filter(|part| !part.is_empty()),
+        );
+        (overlap, self.bound())
+    }
+
+    fn bound(&mut self) -> bool {
+        if self.0.len() <= MAX_NOTICES {
+            return false;
+        }
+        // Lost history can only lower the amount credited to notices.
+        self.0.clear();
+        true
+    }
+}
+
+struct Arena {
+    at: usize,
+    generation: u64,
+    blocks: [Block; BLOCKS],
+    stats: Stats,
+    notices: Notices,
+}
+
+impl Arena {
+    fn new(at: usize) -> Self {
+        Self {
+            at,
+            generation: 0,
+            blocks: [Block::default(); BLOCKS],
+            stats: Stats::default(),
+            notices: Notices::default(),
+        }
+    }
+
+    fn offsets(&self, at: usize, len: usize) -> Option<Range<usize>> {
+        let from = at.max(self.at);
+        let to = at.saturating_add(len).min(self.at + ARENA_BYTES);
+        (from < to).then(|| from - self.at..to - self.at)
+    }
+
+    fn blocks(span: &Range<usize>) -> Range<usize> {
+        span.start / BLOCK_BYTES..span.end.div_ceil(BLOCK_BYTES)
+    }
+
+    fn allocate(&mut self, span: Range<usize>, completed: u64) {
+        self.stats.allocations += 1;
+        self.generation += 1;
+        for block in &mut self.blocks[Self::blocks(&span)] {
+            self.stats.reused_before_completion += u64::from(block.last_use > completed);
+            block.generation = self.generation;
+        }
+        self.forget_notices(span);
+    }
+
+    fn release(&mut self, span: Range<usize>, completed: u64) {
+        self.stats.releases += 1;
+        for block in &mut self.blocks[Self::blocks(&span)] {
+            self.stats.released_before_completion += u64::from(block.last_use > completed);
+            block.generation = 0;
+        }
+        self.forget_notices(span);
+    }
+
+    fn forget_notices(&mut self, span: Range<usize>) {
+        let (_, dropped) = self.notices.take(span);
+        self.stats.dropped_notice_history += u64::from(dropped);
+    }
+
+    fn record(&self, reads: &mut Reads, span: Range<usize>) {
+        for i in Self::blocks(&span) {
+            let bit = 1 << i;
+            let generation = self.blocks[i].generation;
+            if reads.seen & bit == 0 {
+                reads.seen |= bit;
+                reads.generations[i] = generation;
+            } else if generation != reads.generations[i] {
+                reads.changed |= bit;
+            }
+        }
+    }
+
+    fn submit(&mut self, reads: &Reads, submission: u64) {
+        self.stats.lists_with_reads += 1;
+        let mut seen = reads.seen;
+        while seen != 0 {
+            let i = seen.trailing_zeros() as usize;
+            let bit = 1 << i;
+            seen &= !bit;
+            let block = &mut self.blocks[i];
+            self.stats.read_blocks += 1;
+            self.stats.unowned_read_blocks +=
+                u64::from(reads.generations[i] == 0 || block.generation == 0);
+            self.stats.changed_read_blocks +=
+                u64::from(reads.changed & bit != 0 || reads.generations[i] != block.generation);
+            block.last_use = block.last_use.max(submission);
+        }
+    }
+
+    fn declared_write(&mut self, span: Range<usize>, submission: u64) {
+        self.stats.write_ranges += 1;
+        self.stats.write_bytes += span.len() as u64;
+        for block in &mut self.blocks[Self::blocks(&span)] {
+            block.last_use = block.last_use.max(submission);
+        }
+    }
+
+    fn refresh_cost(&mut self, us: u64) {
+        self.stats.refreshes += 1;
+        self.stats.refresh_us += us;
+    }
+
+    fn announced(&mut self, span: Range<usize>) {
+        self.stats.notified_bytes += span.len() as u64;
+        self.stats.dropped_notice_history += u64::from(self.notices.insert(span));
+    }
+
+    fn staged(&mut self, span: Range<usize>) {
+        self.stats.staged_bytes += span.len() as u64;
+        let (covered, dropped) = self.notices.take(span);
+        self.stats.staged_bytes_with_notice += covered as u64;
+        self.stats.dropped_notice_history += u64::from(dropped);
+    }
+}
+
+#[cfg(windows)]
+mod runtime;
+#[cfg(windows)]
+pub(crate) use runtime::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recorded_uses_keep_their_block_generations_and_latest_completion() {
+        let mut arena = Arena::new(ARENA_BYTES);
+        let block = BLOCK_BYTES..2 * BLOCK_BYTES;
+        arena.allocate(block.clone(), 0);
+        let mut old = Reads::default();
+        arena.record(&mut old, block.start + 12..block.start + 30);
+        arena.submit(&old, 8);
+        arena.release(block.clone(), 7);
+        arena.allocate(block.clone(), 7);
+        arena.submit(&old, 9);
+        let mut new = Reads::default();
+        arena.record(&mut new, block.clone());
+        arena.submit(&new, 10);
+        arena.release(block, 10);
+        assert_eq!(arena.stats.read_blocks, 3);
+        assert_eq!(arena.stats.unowned_read_blocks, 0);
+        assert_eq!(arena.stats.changed_read_blocks, 1);
+        assert_eq!(arena.stats.released_before_completion, 1);
+        assert_eq!(arena.stats.reused_before_completion, 1);
+    }
+
+    #[test]
+    fn notices_credit_exact_bytes_once_and_are_forgotten_on_reuse() {
+        let mut arena = Arena::new(ARENA_BYTES);
+        let block = 0..BLOCK_BYTES;
+        arena.allocate(block.clone(), 0);
+        arena.announced(5..20);
+        arena.announced(18..24);
+        arena.staged(10..22);
+        arena.staged(8..30);
+        arena.release(block.clone(), 0);
+        arena.allocate(block, 0);
+        arena.staged(0..30);
+        assert_eq!(arena.stats.notified_bytes, 21);
+        assert_eq!(arena.stats.staged_bytes, 64);
+        assert_eq!(arena.stats.staged_bytes_with_notice, 16);
+        assert_eq!(arena.offsets(ARENA_BYTES - 2, 10), Some(0..8));
+        assert_eq!(arena.offsets(0, ARENA_BYTES), None);
+    }
+
+    #[test]
+    fn gpu_write_intent_holds_blocks_and_notice_overflow_drops_coverage() {
+        let mut arena = Arena::new(ARENA_BYTES);
+        let blocks = 0..2 * BLOCK_BYTES;
+        arena.allocate(blocks.clone(), 0);
+        arena.declared_write(BLOCK_BYTES - 4..BLOCK_BYTES + 4, 12);
+        arena.release(blocks, 11);
+        assert_eq!(arena.stats.write_bytes, 8);
+        assert_eq!(arena.stats.write_ranges, 1);
+        assert_eq!(arena.stats.released_before_completion, 2);
+
+        arena.refresh_cost(8);
+        assert_eq!((arena.stats.refreshes, arena.stats.refresh_us), (1, 8));
+        for i in 0..=MAX_NOTICES {
+            arena.announced(2 * i..2 * i + 1);
+        }
+        arena.staged(0..2 * MAX_NOTICES + 1);
+        assert_eq!(arena.stats.dropped_notice_history, 1);
+        assert_eq!(arena.stats.staged_bytes_with_notice, 0);
+    }
+}

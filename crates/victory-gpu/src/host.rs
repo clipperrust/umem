@@ -1504,7 +1504,9 @@ pub(crate) struct HostList {
     /// With `VICTORY_GPU_TIMING`: a GPU timestamp before each noted command
     /// and at the end, and where they are read back.
     #[cfg(feature = "diagnostics")]
-    stamps: OnceLock<Option<(ID3D12QueryHeap, ID3D12Resource)>>,
+    stamps: OnceLock<Option<TimestampStorage>>,
+    #[cfg(feature = "diagnostics")]
+    pass_spans: OnceLock<Mutex<live_passes::ListPasses>>,
 }
 
 /// A list's prelude: an allocator and a closed list.
@@ -2753,6 +2755,8 @@ enum Step {
 struct Deferred {
     frame_generation: Option<crate::framegen::Inputs>,
     bvh_generation: Option<u64>,
+    /// Recorded generations for the one arena in the upload feed check.
+    upload_reads: Option<Box<crate::upload_feed::Reads>>,
     /// Destination, source, bytes.
     copies: Vec<Step>,
     uploads: Vec<ID3D12Resource>,
@@ -4252,6 +4256,8 @@ pub(crate) mod upcheck;
 #[cfg(feature = "diagnostics")]
 mod stamps;
 #[cfg(feature = "diagnostics")]
+pub(crate) mod live_passes;
+#[cfg(feature = "diagnostics")]
 pub(crate) use stamps::{timeline_ready, timeline_restart, timeline_stamps};
 
 #[cfg(test)]
@@ -4445,6 +4451,8 @@ pub(crate) fn walls_trace() -> bool {
 /// without it, so the title read a buffer nobody wrote, as before read-backs
 /// were made (the exposure metering's two small float targets, every frame).
 fn read_backs(list: &HostList) {
+    #[cfg(feature = "diagnostics")]
+    list.collect_gpu_passes();
     // Textures shaders wrote that the title reads on the CPU
     // ([`crate::texback`]).
     for back in &list.deferred().texture_backs {
@@ -4712,6 +4720,8 @@ impl Host {
                 notes,
                 #[cfg(feature = "diagnostics")]
                 stamps: OnceLock::new(),
+                #[cfg(feature = "diagnostics")]
+                pass_spans: OnceLock::new(),
             })
         }
     }
@@ -6496,6 +6506,19 @@ impl Host {
         split.part(15);
         let prepared = std::time::Instant::now();
         stage.next("submit: sending");
+        if crate::upload_feed::active() {
+            for list in runs {
+                if let Some(reads) = list.deferred().upload_reads.as_deref() {
+                    crate::upload_feed::submitted(reads, this_submission);
+                }
+            }
+            for (at, end) in declared.iter().flat_map(|(_, ranges)| ranges.iter().copied()) {
+                crate::upload_feed::declared_write(at, end - at, this_submission);
+            }
+            for &(_, at, end) in &picked.written {
+                crate::upload_feed::declared_write(at, end - at, this_submission);
+            }
+        }
         // When it runs on the card, for the timeline.
         #[cfg(feature = "diagnostics")]
         let stamp = stamps::take();
@@ -6630,8 +6653,7 @@ impl Host {
                 let wall = started.elapsed().as_micros() as u64;
                 let mut noted = 0.0;
                 if let crate::copystat::Timed::Title(run) = _kind {
-                    // SAFETY: a plain query.
-                    let frequency = unsafe { self.queue.GetTimestampFrequency() }.unwrap_or(1);
+                    let frequency = self.timestamp_frequency().unwrap_or(1);
                     for (ms, op) in runs[run].slowest(frequency, usize::MAX) {
                         crate::copystat::command_took(&op, ms);
                         noted += ms;
@@ -6644,8 +6666,7 @@ impl Host {
             // frame, each a submission of its own, printed nothing.
             #[cfg(feature = "diagnostics")]
             if let (true, crate::copystat::Timed::Title(i)) = (timing() && started.elapsed() > std::time::Duration::from_millis(50), _kind) {
-                // SAFETY: a plain query.
-                let frequency = unsafe { self.queue.GetTimestampFrequency() }.unwrap_or(1);
+                let frequency = self.timestamp_frequency().unwrap_or(1);
                 let commands = runs[i].notes.lock().unwrap_or_else(|e| e.into_inner()).len();
                 tracing::warn!(ms = started.elapsed().as_millis(), commands, "slow host list");
                 for (ms, op) in runs[i].slowest(frequency, 6) {
@@ -7031,51 +7052,95 @@ impl Host {
 
 }
 
+#[cfg(feature = "diagnostics")]
+type TimestampStorage = (ID3D12QueryHeap, ID3D12Resource);
+
+#[cfg(feature = "diagnostics")]
+fn make_timestamp_storage(count: u32) -> Option<TimestampStorage> {
+    let device = &host()?.device;
+    let mut heap: Option<ID3D12QueryHeap> = None;
+    let mut back: Option<ID3D12Resource> = None;
+    let readback = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: u64::from(count) * 8,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        ..Default::default()
+    };
+    // SAFETY: plain object creation with writable interface outputs.
+    unsafe {
+        device
+            .CreateQueryHeap(
+                &D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: count, NodeMask: 0 },
+                &mut heap,
+            )
+            .ok()?;
+        device
+            .CreateCommittedResource(
+                &readback,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                None,
+                &mut back,
+            )
+            .ok()?;
+    }
+    Some((heap?, back?))
+}
+
+#[cfg(feature = "diagnostics")]
+fn read_timestamps(back: &ID3D12Resource, count: usize) -> Option<Vec<u64>> {
+    let mut data = std::ptr::null_mut();
+    let range = D3D12_RANGE { Begin: 0, End: count * 8 };
+    // SAFETY: both callers have waited for the list's resolve, and the
+    // resource holds at least `count` timestamps from that list.
+    unsafe {
+        back.Map(0, Some(&range), Some(&mut data)).ok()?;
+        let stamps = (!data.is_null()).then(|| std::slice::from_raw_parts(data.cast::<u64>(), count).to_vec());
+        let written = D3D12_RANGE { Begin: 0, End: 0 };
+        back.Unmap(0, Some(&written));
+        stamps
+    }
+}
+
+#[cfg(feature = "diagnostics")]
+impl Host {
+    fn timestamp_frequency(&self) -> Option<u64> {
+        // The direct queue is used for these lists for this device's life.
+        static FREQUENCY: OnceLock<Option<u64>> = OnceLock::new();
+        *FREQUENCY.get_or_init(|| {
+            // SAFETY: a plain query on the live queue.
+            unsafe { self.queue.GetTimestampFrequency() }.ok().filter(|&value| value != 0)
+        })
+    }
+}
+
 impl HostList {
-    /// The timestamp heap and its read-back buffer (diagnostics, timing on).
+    /// The timestamp heap and read-back buffer for the synchronous timing mode.
     #[cfg(feature = "diagnostics")]
-    fn stamps(&self) -> Option<&(ID3D12QueryHeap, ID3D12Resource)> {
+    fn stamps(&self) -> Option<&TimestampStorage> {
         if !timing() {
             return None;
         }
-        self.stamps
-            .get_or_init(|| {
-                let device = &host()?.device;
-                let mut heap: Option<ID3D12QueryHeap> = None;
-                let mut back: Option<ID3D12Resource> = None;
-                let readback = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
-                let desc = D3D12_RESOURCE_DESC {
-                    Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-                    Width: u64::from(STAMPS) * 8,
-                    Height: 1,
-                    DepthOrArraySize: 1,
-                    MipLevels: 1,
-                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                    Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-                    ..Default::default()
-                };
-                // SAFETY: plain object creation.
-                unsafe {
-                    device
-                        .CreateQueryHeap(
-                            &D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: STAMPS, NodeMask: 0 },
-                            &mut heap,
-                        )
-                        .ok()?;
-                    device
-                        .CreateCommittedResource(
-                            &readback,
-                            D3D12_HEAP_FLAG_NONE,
-                            &desc,
-                            D3D12_RESOURCE_STATE_COPY_DEST,
-                            None,
-                            &mut back,
-                        )
-                        .ok()?;
-                }
-                Some((heap?, back?))
-            })
-            .as_ref()
+        self.stamps.get_or_init(|| make_timestamp_storage(STAMPS)).as_ref()
+    }
+
+    #[cfg(feature = "diagnostics")]
+    fn write_timestamp(&self, heap: &ID3D12QueryHeap, index: u32) {
+        // SAFETY: an open host list with an allocated query slot.
+        unsafe { self.list.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, index) };
+    }
+
+    #[cfg(feature = "diagnostics")]
+    fn resolve_timestamps(&self, (heap, back): &TimestampStorage, count: u32) {
+        // SAFETY: an open host list. This list recorded every timestamp
+        // being resolved and holds the heap and read-back buffer.
+        unsafe { self.list.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, count, back, 0) };
     }
 
     /// The noted commands that took longest on the GPU, longest first, as
@@ -7086,16 +7151,8 @@ impl HostList {
         let (Some((_, back)), count) = (self.stamps(), notes.len().min(STAMPS as usize - 1)) else {
             return Vec::new();
         };
-        let mut data = std::ptr::null_mut();
-        let range = D3D12_RANGE { Begin: 0, End: (count + 1) * 8 };
-        // SAFETY: a read-back buffer the finished list resolved into.
-        let stamps: Vec<u64> = unsafe {
-            if back.Map(0, Some(&range), Some(&mut data)).is_err() {
-                return Vec::new();
-            }
-            let s = std::slice::from_raw_parts(data.cast::<u64>(), count + 1).to_vec();
-            back.Unmap(0, None);
-            s
+        let Some(stamps) = read_timestamps(back, count + 1) else {
+            return Vec::new();
         };
         let mut times: Vec<(f64, String)> = (0..count)
             .map(|i| {
@@ -7120,14 +7177,13 @@ impl HostList {
         self.card_budget_out();
         self.take_coming();
         #[cfg(feature = "diagnostics")]
-        if let Some((heap, back)) = self.stamps() {
+        if let Some(stamps) = self.stamps() {
             let count = (self.notes.lock().unwrap_or_else(|e| e.into_inner()).len() as u32).min(STAMPS - 1);
-            // SAFETY: an open list, our heap and read-back buffer.
-            unsafe {
-                self.list.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, count);
-                self.list.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, count + 1, back, 0);
-            }
+            self.write_timestamp(&stamps.0, count);
+            self.resolve_timestamps(stamps, count + 1);
         }
+        #[cfg(feature = "diagnostics")]
+        self.resolve_gpu_passes();
         // SAFETY: our list.
         if let Err(e) = unsafe { self.list.Close() } {
             fail(format_args!(
@@ -7153,6 +7209,11 @@ impl HostList {
         let found = coming.wait();
         let mut deferred = self.deferred();
         let at = at.min(deferred.copies.len());
+        if crate::upload_feed::active() {
+            for &(_, from, to) in &found {
+                crate::upload_feed::record(&mut deferred.upload_reads, from as usize, (to - from) as usize);
+            }
+        }
         deferred
             .copies
             .splice(at..at, found.into_iter().map(|(shadow, from, to)| Step::Refresh(shadow, from as usize, (to - from) as usize)));
@@ -7175,6 +7236,8 @@ impl HostList {
         self.indirects.lock().unwrap_or_else(|e| e.into_inner()).clear();
         #[cfg(feature = "diagnostics")]
         self.notes.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        #[cfg(feature = "diagnostics")]
+        self.reset_gpu_passes();
         {
             let mut scratch = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
             (scratch.current, scratch.used) = (0, 0);
@@ -7653,8 +7716,7 @@ impl HostList {
             let started = std::time::Instant::now();
             let at = self.notes.lock().unwrap_or_else(|e| e.into_inner()).len() as u32;
             if let Some((heap, _)) = self.stamps() && at < STAMPS - 1 {
-                // SAFETY: an open list and our query heap.
-                unsafe { self.list.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, at) };
+                self.write_timestamp(heap, at);
             }
             let what = what();
             crate::capture::op(std::ptr::from_ref(self) as usize, || what.clone());
@@ -7803,6 +7865,7 @@ impl HostList {
         let mut deferred = self.deferred();
         let key = (std::sync::Arc::as_ptr(shadow) as usize, address, len);
         if deferred.refreshed.insert(key) {
+            crate::upload_feed::record(&mut deferred.upload_reads, address, len);
             deferred
                 .copies
                 .push(Step::Refresh(shadow.clone(), address, len));
@@ -9044,6 +9107,7 @@ impl Batch {
         let _one = crate::timeline::span("a copy's refresh");
         let copied = shadow.update(from, to - from);
         let us = started.elapsed().as_micros() as u64;
+        crate::upload_feed::refresh_cost(from, to - from, us);
         #[cfg(feature = "diagnostics")]
         crate::copystat::range(from, to - from, us, 0);
         PREPARING[0].fetch_add(us, Ordering::Relaxed);
@@ -9925,6 +9989,8 @@ impl Meter {
         tracing::debug!(target: "victory_gpu::frame", token = crate::frame::current(), "present");
         #[cfg(feature = "diagnostics")]
         crate::copystat::presented();
+        #[cfg(feature = "diagnostics")]
+        live_passes::presented();
         self.frames += 1;
         #[cfg(feature = "diagnostics")]
         {
@@ -9997,6 +10063,8 @@ impl Meter {
             rec::line(frames);
             #[cfg(feature = "diagnostics")]
             spans::line(frames);
+            #[cfg(feature = "diagnostics")]
+            live_passes::report();
             crate::shadow::back_line(frames);
             let [inline_reads, inline_bytes] = CARD_INLINE.each_ref().map(|count| count.swap(0, Ordering::Relaxed));
             if inline_reads != 0 {
@@ -10067,6 +10135,7 @@ impl Meter {
                 return;
             }
                 crate::ownership::report();
+                crate::upload_feed::report();
                 tracing::info!(
                     "placed texture views: {} writes of another view of the texture a slot showed (it kept the old view until the new was made)",
                     crate::descriptor::host::KEPT_VIEWS.load(Ordering::Relaxed)

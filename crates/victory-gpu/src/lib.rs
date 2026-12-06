@@ -59,6 +59,8 @@ pub mod framegen;
 mod framegen_depth;
 pub mod fence;
 pub mod frame;
+#[cfg(any(test, all(windows, feature = "diagnostics")))]
+mod gpu_passes;
 #[cfg(any(windows, feature = "diagnostics", test))]
 mod geometry;
 #[cfg(all(windows, feature = "diagnostics"))]
@@ -134,6 +136,8 @@ mod umem;
 pub use umem::use_plan_dir as use_umem_plan_dir;
 #[cfg(windows)]
 mod upload;
+#[cfg(any(windows, test))]
+mod upload_feed;
 #[cfg(windows)]
 mod watch;
 #[cfg(windows)]

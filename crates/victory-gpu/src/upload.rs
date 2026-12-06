@@ -15,10 +15,7 @@
 
 use std::sync::{Mutex, OnceLock};
 
-/// What blocks are cut on: a page of the directory of memory by address.
-const BLOCK: usize = 64 << 10;
-/// An arena's size, if one request does not need more.
-const ARENA: usize = 4 << 20;
+use crate::upload_feed::{self, ARENA_BYTES as ARENA, BLOCK_BYTES as BLOCK};
 
 struct Arena {
     at: usize,
@@ -112,6 +109,7 @@ fn register_arena(at: usize, bytes: usize, arenas: &[Arena]) -> bool {
         tracing::info!(bytes, reason, "UMEM command-list upload arena using ordinary registration");
     }
     crate::shadow::register_upload(at, bytes);
+    upload_feed::select(at, bytes);
     tracing::info!(at = format_args!("{at:#x}"), bytes, "memory for lists' uploads, where shaders reach it by address");
     false
 }
@@ -140,6 +138,7 @@ impl Upload {
         let at = arena.at + first * BLOCK;
         // SAFETY: the blocks are the arena's and nobody else's now.
         unsafe { std::ptr::write_bytes(at as *mut u8, 0, len) };
+        upload_feed::allocated(at, n * BLOCK);
         Some(Upload(Kind::Low(at, len)))
     }
 
@@ -157,7 +156,9 @@ impl Drop for Upload {
         let mut arenas = ARENAS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(arena) = arenas.iter_mut().find(|a| (a.at..a.at + a.taken.len() * BLOCK).contains(&at)) {
             let first = (at - arena.at) / BLOCK;
-            arena.taken[first..first + len.max(1).div_ceil(BLOCK)].fill(false);
+            let blocks = len.max(1).div_ceil(BLOCK);
+            upload_feed::released(at, blocks * BLOCK);
+            arena.taken[first..first + blocks].fill(false);
         }
     }
 }

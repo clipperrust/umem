@@ -30,6 +30,7 @@ pub struct Options {
     pub umem_residency: bool,
     pub umem_prefetch: bool,
     pub umem_ownership: bool,
+    pub upload_feed_check: bool,
     pub gpu_read_only: String,
     pub fsr: String,
     pub upscaler: String,
@@ -47,6 +48,7 @@ pub struct Options {
     pub wave64: bool,
     pub memory: bool,
     pub census: bool,
+    pub gpu_pass_timing: bool,
     pub alloc_hook: bool,
     pub debug: bool,
     pub panel: bool,
@@ -79,6 +81,7 @@ impl Default for Options {
             umem_residency: false,
             umem_prefetch: false,
             umem_ownership: false,
+            upload_feed_check: false,
             gpu_read_only: "off".into(),
             fsr: String::new(),
             upscaler: String::new(),
@@ -96,6 +99,7 @@ impl Default for Options {
             wave64: false,
             memory: false,
             census: false,
+            gpu_pass_timing: false,
             alloc_hook: false,
             debug: false,
             panel: false,
@@ -282,6 +286,12 @@ impl Options {
         }
         if !safe_mode && (self.census || action.diagnostics()) {
             environment.extend(presets.census);
+        }
+        if self.gpu_pass_timing && matches!(action, Action::Play | Action::MemoryTest | Action::Test) {
+            environment.insert("VICTORY_GPU_PASS_TIMING".into(), "1".into());
+        }
+        if self.upload_feed_check && matches!(action, Action::Play | Action::MemoryTest | Action::Test) {
+            environment.insert("VICTORY_UPLOAD_FEED_CHECK".into(), "1".into());
         }
         for (enabled, switch, value) in [
             (self.ray_tracing, "VICTORY_BVH_BUILDER", "1"),

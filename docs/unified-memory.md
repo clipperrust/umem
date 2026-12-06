@@ -30,6 +30,24 @@ to see the cumulative capacity successfully bound. A fallback entry includes
 its reason. Compare peak process memory and frame intervals across runs. Arena
 capacity describes the allocation and cannot by itself quantify RAM saved.
 
+### Upload feed check
+
+`VICTORY_UPLOAD_FEED_CHECK=1` follows the first ordinary 4 MiB command-list
+upload arena. It records allocation generations in the existing 64 KiB
+blocks, remembers generations when command lists declare refreshes, and
+checks them when those lists are sent. It also records declared GPU writes.
+At release and reuse it compares the last observed use against the normal
+submission completion watermark. Whole view declarations can include bytes
+the shader never touches, so a conflicting block is a lead for investigation.
+
+The check compares CPU shadow staging with the existing explicit write
+notices as a coverage estimate. A notice credits its overlapping bytes once.
+The notice history is bounded, and the report counts discarded history. The
+counts describe observed ranges, not content equality, title announcement
+coverage, actual PCIe transfer bytes, or shader-discovered raw addresses.
+Refresh time sums the sampled calls across threads. The current shadow,
+write-watch, copy and submission paths still supply all live data.
+
 ## Large graphics buffer trial
 
 `VICTORY_UMEM_LARGE_BUFFERS=1` enables an independent trial in

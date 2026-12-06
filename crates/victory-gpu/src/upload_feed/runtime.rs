@@ -1,0 +1,131 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+use super::*;
+
+static BASE: AtomicUsize = AtomicUsize::new(0);
+static TRACKER: Mutex<Option<Arena>> = Mutex::new(None);
+
+fn on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_UPLOAD_FEED_CHECK"))
+}
+
+/// Called only after the existing ordinary shadow registration succeeds.
+pub(crate) fn select(at: usize, bytes: usize) {
+    if bytes != ARENA_BYTES || active() || !on() {
+        return;
+    }
+    let mut tracker = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
+    if tracker.is_none() {
+        *tracker = Some(Arena::new(at));
+        BASE.store(at, Ordering::Release);
+        tracing::info!(
+            bytes,
+            "upload feed check selected one ordinary upload arena"
+        );
+    }
+}
+
+pub(crate) fn active() -> bool {
+    BASE.load(Ordering::Acquire) != 0
+}
+
+fn range(at: usize, len: usize, observe: impl FnOnce(&mut Arena, Range<usize>)) {
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 || len == 0 || at >= base + ARENA_BYTES || at.saturating_add(len) <= base {
+        return;
+    }
+    let mut tracker = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(arena) = tracker.as_mut()
+        && let Some(span) = arena.offsets(at, len)
+    {
+        observe(arena, span);
+    }
+}
+
+pub(crate) fn allocated(at: usize, bytes: usize) {
+    range(at, bytes, |arena, span| {
+        arena.allocate(span, crate::host::submissions().1)
+    });
+}
+
+pub(crate) fn released(at: usize, bytes: usize) {
+    range(at, bytes, |arena, span| {
+        arena.release(span, crate::host::submissions().1)
+    });
+}
+
+pub(crate) fn record(reads: &mut Option<Box<Reads>>, at: usize, len: usize) {
+    range(at, len, |arena, span| {
+        arena.record(reads.get_or_insert_with(Default::default), span)
+    });
+}
+
+pub(crate) fn submitted(reads: &Reads, submission: u64) {
+    let mut tracker = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(arena) = tracker.as_mut() {
+        arena.submit(reads, submission);
+    }
+}
+
+pub(crate) fn declared_write(at: usize, len: usize, submission: u64) {
+    range(at, len, |arena, span| {
+        arena.declared_write(span, submission)
+    });
+}
+
+pub(crate) fn announced(at: usize, len: usize) {
+    range(at, len, |arena, span| arena.announced(span));
+}
+
+pub(crate) fn staged(at: usize, len: usize) {
+    range(at, len, |arena, span| arena.staged(span));
+}
+
+pub(crate) fn refresh_cost(at: usize, len: usize, us: u64) {
+    range(at, len, |arena, span| {
+        if span.len() == len {
+            arena.refresh_cost(us);
+        }
+    });
+}
+
+pub(crate) fn report() {
+    if !on() {
+        return;
+    }
+    if !active() {
+        static SAID: OnceLock<()> = OnceLock::new();
+        SAID.get_or_init(|| {
+            tracing::info!("upload feed check waiting for an ordinary upload arena")
+        });
+        return;
+    }
+    let tracker = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(arena) = tracker.as_ref() else {
+        return;
+    };
+    let stats = arena.stats;
+    drop(tracker);
+    tracing::info!(
+        allocations = stats.allocations,
+        releases = stats.releases,
+        lists_with_reads = stats.lists_with_reads,
+        read_blocks = stats.read_blocks,
+        unowned_read_blocks = stats.unowned_read_blocks,
+        changed_read_blocks = stats.changed_read_blocks,
+        released_before_completion = stats.released_before_completion,
+        reused_before_completion = stats.reused_before_completion,
+        declared_gpu_write_ranges = stats.write_ranges,
+        declared_gpu_write_bytes = stats.write_bytes,
+        known_write_bytes = stats.notified_bytes,
+        baseline_staged_bytes = stats.staged_bytes,
+        staged_bytes_with_known_write = stats.staged_bytes_with_notice,
+        dropped_notice_history = stats.dropped_notice_history,
+        refreshes = stats.refreshes,
+        refresh_us = stats.refresh_us,
+        completed_submission = crate::host::submissions().1,
+        "upload feed check"
+    );
+}

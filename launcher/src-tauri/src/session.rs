@@ -528,6 +528,7 @@ impl Launcher {
             "VICTORY_BATCH_LIST_RECYCLE",
             "VICTORY_CACHE_HEAP_BINDINGS",
             "VICTORY_READY_PIPELINES",
+            "VICTORY_GPU_PASS_TIMING",
             "VICTORY_DSTORAGE_WORKERS",
             "VICTORY_PREPARE_WORKERS",
             "VICTORY_PORT_CONSTANTS",
@@ -535,6 +536,7 @@ impl Launcher {
             "VICTORY_UMEM_RESIDENCY",
             "VICTORY_UMEM_PREFETCH",
             "VICTORY_UMEM_OWNERSHIP",
+            "VICTORY_UPLOAD_FEED_CHECK",
             "VICTORY_INDIRECT_GPU_ONLY_BUDGET",
             "VICTORY_FRAMEGEN",
             "VICTORY_BVH_BUILDER",
@@ -805,6 +807,32 @@ fn read_tail(path: &Path) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gpu_pass_timing_is_opt_in_for_play_and_off_in_safe_retry() {
+        let base = Path::new(".");
+        let options: Options = serde_json::from_str(r#"{"gpuPassTiming":true}"#).unwrap();
+        let key = "VICTORY_GPU_PASS_TIMING";
+        for action in [Action::Play, Action::MemoryTest, Action::Test] {
+            assert_eq!(options.environment(action, false, base).unwrap()[key], "1");
+            assert!(!options.environment(action, true, base).unwrap().contains_key(key));
+            assert!(!Options::default().environment(action, false, base).unwrap().contains_key(key));
+        }
+        assert!(!options.environment(Action::Prepare, false, base).unwrap().contains_key(key));
+    }
+
+    #[test]
+    fn upload_feed_check_is_opt_in_for_play_and_off_in_safe_retry() {
+        let base = Path::new(".");
+        let options: Options = serde_json::from_str(r#"{"uploadFeedCheck":true}"#).unwrap();
+        let key = "VICTORY_UPLOAD_FEED_CHECK";
+        for action in [Action::Play, Action::MemoryTest, Action::Test] {
+            assert_eq!(options.environment(action, false, base).unwrap()[key], "1");
+            assert!(!options.environment(action, true, base).unwrap().contains_key(key));
+            assert!(!Options::default().environment(action, false, base).unwrap().contains_key(key));
+        }
+        assert!(!options.environment(Action::Prepare, false, base).unwrap().contains_key(key));
+    }
 
     #[test]
     fn reference_tuning_is_opt_in_and_kept_out_of_safe_retry() {

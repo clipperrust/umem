@@ -67,8 +67,8 @@ Set these before Test 1 and come back to them after each test. Click **Save opti
 | Advanced → Performance and memory | **Game threads** | **Game default** |
 | Advanced → Performance and memory | **Unified memory** | **Automatic** |
 | Advanced → Performance and memory | **Read-only GPU memory** | **Off** |
-| Advanced → Performance and memory | Every other checkbox (**Renderer patches**, **Reduce GPU waits**, **Wait for GPU submissions**, **Faster small GPU readbacks**, the memory sharing and cache options, **Trace shared memory**, **Keep draw counters on the GPU**, **Texture cache**, **RTX residency preset**, **Reduce graphics cleanup pauses**, **Shorter pauses for new graphics effects**) | **Off** |
-| Advanced → Diagnostics | **Memory diagnostics**, **Graphics and allocator census**, **Allocator tracing**, **Detailed logs** | **Off** |
+| Advanced → Performance and memory | Every other checkbox (**Renderer patches**, **Reduce GPU waits**, **Wait for GPU submissions**, **Faster small GPU readbacks**, the memory sharing and cache options, **Trace shared memory**, **Check upload memory**, **Keep draw counters on the GPU**, **Texture cache**, **RTX residency preset**, **Reduce graphics cleanup pauses**, **Shorter pauses for new graphics effects**) | **Off** |
+| Advanced → Diagnostics | **Memory diagnostics**, **Graphics and allocator census**, **Measure GPU passes**, **Allocator tracing**, **Detailed logs** | **Off** |
 | Advanced | **Extra engine switches** | Empty |
 
 ## Test 1. Prepare graphics and check the game opens
@@ -189,6 +189,28 @@ run with **Reuse exact matches** and save `18-pipeline-reuse.txt`. Compare
 startup time, stutter, and peak process memory with Test 2. Include any changes
 to lighting, objects, or effects in the report. Set the option back to **Off**
 after the comparison.
+
+### Measure GPU passes in the open world
+
+Start from the Test 2 settings. In **Advanced → Diagnostics**, turn on
+**Measure GPU passes**, save, and use **Play**. Load the same warmed save and
+play the usual open-world route for two minutes. Quit through the game menu
+and use **Save report** to save `19-gpu-passes.txt`. The `GPU pass cost` lines
+rank shader groups by sampled GPU time. `GPU pass sample coverage` shows how
+much was timed and how much hit the sample limits. Turn the option back off
+before repeating an FPS test.
+
+### Check one upload arena
+
+Start from the Test 2 settings and keep **Unified memory** on **Automatic**.
+In **Advanced → Performance and memory**, turn on **Check upload memory (test only)**.
+Save and use **Play** on the same warmed save. Follow the usual route for two
+minutes, quit through the game menu, then save `20-upload-feed-check.txt`
+using **Save report**.
+The `upload feed check` lines report which declared reads and writes touch
+the selected arena, when allocations were reused, and how many staged bytes
+overlapped known writes. Use separate runs for this check and GPU pass timing.
+Turn the option back off after saving the report.
 
 ### Engine switches the developer may ask for
 

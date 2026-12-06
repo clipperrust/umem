@@ -174,6 +174,11 @@ pipeline and texture preparation at the engine's normal limit or lower.
 match for a pipeline that is ready, or share that pipeline and skip a new
 host root signature and pipeline load or build. It defaults to **Off**.
 
+**Check upload memory (test only)** (`VICTORY_UPLOAD_FEED_CHECK=1`) monitors
+one ordinary command-list upload arena. It reports staged bytes, overlap with
+known CPU write ranges, and observed GPU use relative to allocation reuse.
+The option defaults to **Off**. [Tester steps](WINDOWS-TESTER-GUIDE.md#check-one-upload-arena)
+
 For a CrossOver install check, run `node build.mjs --cross --crossover` from `launcher/` with the Windows cross-build tools. The resulting `VIctory-CrossOver-Windows-x64-setup.exe` skips the Microsoft WebView2 installer step. The launcher still needs WebView2 installed in the same bottle. To test the engine independently, use the bottle's Run Command to run the installed `victory.exe` with `--version`. [CrossOver guide](https://support.codeweavers.com/en_US/crossover-mac-user-guide)
 When texture caching is enabled, **Prepare graphics** also builds the BCPack
 cache. Import a pipeline list before preparing shaders, or export your own
@@ -481,6 +486,14 @@ costliest candidates as `async compute candidate` lines, named by their order
 among the frame's compute submissions. Pick a costly candidate with no new
 wait for the first real two-queue experiment. The stamps add two tiny lists
 to every submission, so leave this run out of frame-time comparisons.
+
+**Measure GPU passes** in launcher diagnostics (`VICTORY_GPU_PASS_TIMING=1`)
+samples one recording interval after every 240 successful presents in a
+diagnostics build. It groups draws, mesh work and dispatches by their shader
+set and records their GPU time at the existing submission fences. Each
+sample covers up to 64 lists and 128 commands per list. The session report
+shows coverage and ranks up to 12 groups per report interval. Use it alone
+for pass ranking and turn it off when measuring FPS. [Tester steps](WINDOWS-TESTER-GUIDE.md#measure-gpu-passes-in-the-open-world)
 
 `VICTORY_PIPELINE_PIECES=compute` enables experimental compute pipeline creation
 from separate code and metadata. Unsupported descriptions and shaders are
