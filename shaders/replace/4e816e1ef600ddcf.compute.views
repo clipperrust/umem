@@ -1,0 +1,8 @@
+cgbj-layout 1
+word 4 0 table 0
+word 5 1 table 0
+word 7 1 257 24
+word 8 1 258 24
+word 9 0 256 0
+# k  root parameter  dword: the structure view site 1 traces (console slot 1 +0x60, loaded at 0x138c)
+0 1 24

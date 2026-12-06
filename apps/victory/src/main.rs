@@ -112,6 +112,9 @@ enum Command {
         /// Also create a host D3D12 pipeline for each emitted shader.
         #[arg(long)]
         pipelines: bool,
+        /// Select a 16-digit shader hash and print its runtime translation interface.
+        #[arg(long, conflicts_with = "warm", value_parser = parse_shader_hash)]
+        hash: Option<u64>,
         /// Print one line per program and outcome.
         #[arg(long)]
         list: bool,
@@ -267,6 +270,13 @@ enum Console {
     SeriesS,
 }
 
+fn parse_shader_hash(value: &str) -> Result<u64, String> {
+    if value.len() != 16 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("expected the 16 hexadecimal digits from the session log".into());
+    }
+    u64::from_str_radix(value, 16).map_err(|e| e.to_string())
+}
+
 fn parse_jobs(value: &str) -> Result<usize, &'static str> {
     value
         .parse::<NonZeroUsize>()
@@ -309,6 +319,7 @@ fn main() -> Result<()> {
             paths,
             validate,
             pipelines,
+            hash,
             list,
             jobs,
             warm,
@@ -325,7 +336,7 @@ fn main() -> Result<()> {
             if let Some(file) = warm {
                 return translate::warm(paths, &file, jobs, wave);
             }
-            translate::run(paths, validate, pipelines, list, jobs, wave)
+            translate::run(paths, validate, pipelines, list || hash.is_some(), jobs, wave, hash)
         }
         Command::Shaders { paths, jobs, list, gpu } => translate::precompile(paths, jobs, list, &gpu),
         Command::Textures { paths, jobs } => textures::run(paths, jobs),

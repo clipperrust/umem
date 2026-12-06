@@ -1492,7 +1492,8 @@ impl State {
         let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(slot)) else {
             return None;
         };
-        crate::descriptor::view(table + u64::from(dword) * 4).as_ref().and_then(crate::bvh::structure_view)
+        let handle = table.checked_add(u64::from(dword) * 4)?;
+        crate::descriptor::checked_structure_address(handle)
     }
 
     /// A user-data dword the host computes for a translated shader
@@ -1506,6 +1507,14 @@ impl State {
         memory: Option<&crate::memory::Ready>,
     ) -> u32 {
         use victory_shader::emit::{USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS};
+        match kind {
+            crate::shader_replace::USER_NULL_SLOT => return victory_shader::emit::view_heap_limit(),
+            crate::shader_replace::USER_RAW_TWINS => {
+                let raw = victory_shader::emit::raw_views();
+                return raw | (u32::from(raw != 0 && victory_shader::emit::constants_raw()) << 31);
+            }
+            _ => {}
+        }
         if kind == USER_MEMORY_BASE {
             return memory.map_or(0, |m| m.base);
         }
@@ -1880,12 +1889,19 @@ impl State {
                 && !crate::pipeline::builder_quarantined(self.pipeline as This);
             // With host ray-tracing structures (`VICTORY_HOST_RT=1`) a program
             // that still walks the console's structures would read host
-            // structures as console nodes: its dispatch is dropped (counted;
-            // its replacement shader, stage 4 of the port, will trace them).
+            // structures as console nodes. Only a successful substitution clears t.walks.
             #[cfg(windows)]
+            if t.heap_structures && !crate::rt::heap_structures(list, &stage.shader.hash) {
+                return false;
+            }
+            let mut instance_arrays = [None; victory_shader::emit::sites::RTAS_VIEWS as usize];
             if t.walks && crate::bvh::hooked() {
                 crate::rt::walks_unbuilt(&stage.shader.hash);
                 return false;
+            }
+            if t.walks && victory_shader::emit::sites::host_rt()
+                && u64::from_str_radix(&stage.shader.hash, 16).is_ok_and(victory_shader::emit::sites::listed) {
+                crate::rt::walks_bound(&stage.shader.hash);
             }
             // Title memory by address: what the shader finds it by.
             let memory = if t.host.root_srvs.contains(&victory_shader::emit::SLOT_MEMORY) {
@@ -1956,9 +1972,10 @@ impl State {
                             .iter()
                             .find(|u| u.root == RootType::Other(victory_shader::emit::sites::USER_RTAS + k))
                             .and_then(|u| self.structure_view_address(compute, u.slot, u.dword));
-                        let Some((gpu, _array)) = crate::rt::structure(list, title, &stage.shader.hash, k) else {
+                        let Some((gpu, array)) = crate::rt::structure(list, title, &stage.shader.hash, k) else {
                             return false;
                         };
+                        instance_arrays[k as usize] = Some(array);
                         // SAFETY: an open list; the structure lives while the list holds it.
                         unsafe {
                             if compute {
@@ -2065,6 +2082,25 @@ impl State {
                 }
             }
             for &(slot, param) in &stage.root_uavs {
+                if crate::rt::is_positions_slot(slot) || slot == victory_shader::emit::sites::SLOT_RT_COUNTS {
+                    let address = if let Some(k) = crate::rt::instances_view(slot) {
+                        instance_arrays[k]
+                    } else if slot == crate::rt::SLOT_POOL {
+                        crate::rt::pool()
+                    } else {
+                        crate::rt::counters()
+                    };
+                    let Some(gpu) = address else { return false; };
+                    // SAFETY: the list holds the TLAS instance data; the pool and counters live with the device.
+                    unsafe {
+                        if compute {
+                            l.SetComputeRootUnorderedAccessView(param, gpu);
+                        } else {
+                            l.SetGraphicsRootUnorderedAccessView(param, gpu);
+                        }
+                    }
+                    continue;
+                }
                 if slot == victory_shader::emit::SLOT_FAULTS {
                     // Ours: where shaders note the pages they found empty.
                     if let Some(m) = &memory {

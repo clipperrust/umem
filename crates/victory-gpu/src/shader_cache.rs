@@ -266,7 +266,11 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
     let misses = MISSES.load(Ordering::Relaxed);
     let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
     match CACHE.get() {
-        Some(cache) => cached(cache, &build(), container, translate, true)?,
+        Some(cache) => {
+            let digest = crate::shader_replace::enabled().then(|| blake3::hash(container).to_hex())
+                .and_then(|hash| crate::shader_replace::digest(&hash[..16], "compute"));
+            cached(cache, &replacement_key(build(), digest), container, translate, true)?
+        },
         None => translate(container)?,
     };
     // A vertex shader's export program too; one that does not translate is
@@ -289,16 +293,20 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
 /// vertex shader's export program has entries of its own, under the
 /// build's key with the stage added.
 #[cfg(windows)]
-pub(crate) fn host_shader_for(container: &[u8], stage: Option<HwStage>) -> Result<HostShader, String> {
+pub(crate) fn host_shader_for(container: &[u8], stage: Option<HwStage>, replacement: Option<blake3::Hash>) -> Result<HostShader, String> {
     let translate = |c: &[u8]| victory_shader::emit::translate_stage(c, stage).map_err(|e| e.to_string());
     match CACHE.get() {
-        Some(cache) => cached(cache, &key(stage), container, translate, refresh_in_runs()),
+        Some(cache) => cached(cache, &replacement_key(key(stage), replacement), container, translate, refresh_in_runs()),
         None => translate(container),
     }
 }
 
-/// The build's key ([`build`]), with a program of another stage than the
-/// container's usual one added.
+/// An RT replacement gets a separate cache entry for each compiled binary.
+fn replacement_key(base: [u8; 32], replacement: Option<blake3::Hash>) -> [u8; 32] {
+    let Some(digest) = replacement else { return base };
+    *blake3::Hasher::new().update(&base).update(digest.as_bytes()).finalize().as_bytes()
+}
+
 fn key(stage: Option<HwStage>) -> [u8; 32] {
     match stage {
         None => build(),

@@ -1,0 +1,9 @@
+cgbj-layout 1
+word 4 0 table 0
+word 5 1 table 0
+word 12 1 257 32
+word 13 1 258 32
+word 14 0 256 0
+# k  root parameter  dword: the structure views the substituted translation declares
+0 1 32
+1 1 48

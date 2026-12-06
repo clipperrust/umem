@@ -3585,6 +3585,14 @@ impl HostHeap {
     /// views are made only for draws (`for_draw`), which also copy their
     /// data: a host copy of a buffer is made on first use.
     pub(crate) fn mirror(&self, index: u32, handle: u64, for_draw: bool) -> Option<View> {
+        self.mirror_slot(index, handle, for_draw, false)
+    }
+
+    pub(crate) fn remake_structure(&self, index: u32, handle: u64) {
+        self.mirror_slot(index, handle, true, true);
+    }
+
+    fn mirror_slot(&self, index: u32, handle: u64, for_draw: bool, remake: bool) -> Option<View> {
         if index >= self.count {
             // Diagnostic (NVIDIA heap cap): the highest title slot past the
             // host heap seen so far.
@@ -3607,7 +3615,7 @@ impl HostHeap {
         // asks, from five recording threads, behind one lock while another
         // held it to make a descriptor (15 % of a recording thread's time in
         // the opening, profile cpu-1).
-        if tag == VIEW_TAG
+        if tag == VIEW_TAG && !remake
             && quick_mirror()
             && self.quick.get(index as usize).is_some_and(|k| k.load(std::sync::atomic::Ordering::Acquire) == key)
             && let Some(view) = view_at(i, generation)
@@ -3631,7 +3639,8 @@ impl HostHeap {
             }
             return None;
         };
-        if shown != key {
+        let structure = crate::bvh::structure_view(&view);
+        if shown != key || (remake && structure.is_some()) {
             // Views of other textures in the memory this one describes
             // are stale: their host slots read nothing from here on, and
             // let go of the host copies they held.
@@ -3645,7 +3654,7 @@ impl HostHeap {
             if let Some(texture) = waiting {
                 super::wait_for(texture, handle);
             }
-            let later = !for_draw && (view.is_buffer() || waiting.is_some());
+            let later = !for_draw && structure.is_none() && (view.is_buffer() || waiting.is_some());
             // Another view of the placed texture the slot shows already (a
             // title that streams a texture in writes its view again with
             // more mips each time some arrive): the slot goes on showing
@@ -3727,6 +3736,8 @@ impl HostHeap {
             let held_null = self.null_kind.get(index as usize).map_or(NULL_OTHER, |k| k.load(std::sync::atomic::Ordering::Relaxed));
             let kept = if later {
                 None
+            } else if let Some(title) = structure {
+                crate::rt::show(handle, title, self.at(index)).map(Some)
             } else {
                 make_twinned(&view, self.at(index), self.twin(index))
             };

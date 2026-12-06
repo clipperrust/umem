@@ -19,6 +19,13 @@ fn main() {
     let here = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
     let crates = here.join("..");
     let root = crates.join("..");
+    let sources = root.join("shaders/replace");
+    println!("cargo:rerun-if-changed={}", sources.display());
+    let mut programs = std::fs::read_dir(sources).expect("replacement shader sources")
+        .map(|e| e.expect("replacement directory entry").file_name().to_string_lossy().into_owned())
+        .filter_map(|s| s.strip_suffix(".compute.hlsl").map(str::to_owned)).collect::<Vec<_>>();
+    programs.sort();
+    println!("cargo:rustc-env=VICTORY_RT_PROGRAMS={}", programs.join(" "));
     // The translator, what it is built from, and the form entries are kept in.
     let mut all = vec![
         crates.join("victory-shader/Cargo.toml"),

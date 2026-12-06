@@ -79,6 +79,7 @@ struct Tally {
     /// With `--list`: one line per program and outcome.
     list: bool,
     lines: Vec<String>,
+    only_hash: Option<u64>,
 }
 
 impl Tally {
@@ -256,6 +257,7 @@ pub fn run(
     list: bool,
     jobs: Option<usize>,
     wave: Option<u32>,
+    only_hash: Option<u64>,
 ) -> Result<()> {
     // Dumped shaders and validator reports are game-derived (rule #1).
     if let Some(dir) = std::env::var_os("VICTORY_EMIT_DUMP") {
@@ -332,6 +334,7 @@ pub fn run(
                     host_wave::spawn(s, wave, || {
                         let mut t = Tally {
                             list,
+                            only_hash,
                             ..Tally::default()
                         };
                         let mut checks = Checks {
@@ -356,6 +359,9 @@ pub fn run(
         }
     }
     let t = total.into_inner().unwrap_or_else(|e| e.into_inner());
+    if let Some(hash) = only_hash {
+        anyhow::ensure!(t.containers > 0, "shader {hash:016x} was not found");
+    }
     println!(
         "containers   {} ({} duplicates skipped)",
         t.containers, t.duplicates
@@ -552,11 +558,21 @@ fn translate(
             .filter(|h| !h.is_empty())
             .collect()
     });
-    if !only.is_empty() && !only.iter().any(|o| hash.starts_with(o.as_str())) {
+    let selected = match t.only_hash {
+        Some(wanted) => u64::from_str_radix(&hash, 16) == Ok(wanted),
+        None => only.is_empty() || only.iter().any(|o| hash.starts_with(o.as_str())),
+    };
+    if !selected {
         return;
     }
     let example = || format!("{}{} #{hash}", path.display(), source.label());
     t.containers += 1;
+    if t.only_hash.is_some() {
+        match emit::translate(&bytes) {
+            Ok(shader) => t.lines.push(format!("{}  runtime interface  {}", example(), emit::interface(&shader))),
+            Err(e) => t.lines.push(format!("{}  runtime translation refused  {e}", example())),
+        }
+    }
     let Ok(container) = Container::parse(&bytes) else {
         return t.fail("no DXIL part (SM5 or older)".into(), example);
     };
@@ -765,7 +781,7 @@ fn check(
     // to show which shaders a change to the translator touches.
     if t.list {
         let hash = blake3::hash(format!("{shader:?}").as_bytes()).to_hex();
-        t.lines.push(format!("{}  emitted {}", label(), &hash[..16]));
+        t.lines.push(format!("{}  emitted {}  {}", label(), &hash[..16], emit::interface(&shader)));
     }
     // `VICTORY_EMIT_DUMP` with `--list`: every emitted shader as a file.
     if t.list
@@ -1057,7 +1073,7 @@ mod tests {
         // SAFETY: no other test in this binary touches the environment.
         unsafe { std::env::set_var("VICTORY_EMIT_DUMP", env!("CARGO_MANIFEST_DIR")) };
         let missing = std::env::temp_dir().join("victory-translate-no-such-dir");
-        let err = super::run(vec![missing], false, false, false, Some(1), None).unwrap_err();
+        let err = super::run(vec![missing], false, false, false, Some(1), None, None).unwrap_err();
         // SAFETY: as above; unset so a later test's `run` is not refused.
         unsafe { std::env::remove_var("VICTORY_EMIT_DUMP") };
         assert!(

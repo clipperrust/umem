@@ -624,7 +624,9 @@ processor numbers are not applied (`VICTORY_AFFINITY`).
 | `VICTORY_INPUT_SCRIPT=<path>` | Plays a script of timed pad presses on pad slot 0 (runs nobody plays) |
 | `Alt+Enter` | Borderless window over the monitor and back (also F10, display mode; `VICTORY_BORDERLESS=1` at the start) |
 | `VICTORY_HEAP_FIRST_LANE=0` | On AMD (on by default there): heap indices are read as one value per wave before their handle is made, against the RX 6000 "device removed" seconds into the world (from larp-amd). `1` turns it on elsewhere |
-| `VICTORY_HOST_RT=1` | Experimental hardware ray tracing (DXR 1.1, from Larp; RTX and RDNA2+): the game's BVH builds become host DXR structures, and the 7 shaders the translator can convert trace them with ray queries. Every other shader that walks the console BVH is skipped (its effect is missing) until the replacement shaders are ported. Off by default; the software BVH (`VICTORY_BVH_BUILDER=1`) is untouched without it |
+| `VICTORY_HOST_RT=1` | Opt in to DXR 1.1 on RTX or RDNA2+. Seven shaders have translator ray-query rules. Another 57 use compiled Larp AMD replacements for shadows, GI and reflections. The session log identifies missing or refused replacements and dropped console BVH walks. Hardware results are untested. |
+| `VICTORY_SHADER_REPLACE` | With host RT enabled, defaults to the compiled `shader-replace` directory beside the executable or in the build tree. Set a directory to test another build, or `0` to disable replacements. Building the engine compiles the HLSL with DXC when available. |
+| `victory translate <shader archive> --hash <hash> --list` | Prints the program’s runtime translation interface, including user-data dwords, root views and immediate sampler count. |
 | `VICTORY_WAVE32_RETRY=0` | On AMD: a shader refused at 64 lanes is no longer tried again with the 32-lane forms tested on NVIDIA |
 | `VICTORY_DSP_GAIN=0.5` | The audio DSP's convolutions (reverb, speakers in the world: TVs, phone calls), now computed (from Larp), scaled 0 to 4; `VICTORY_DSP_CONVOLVE=0` makes them silent again, as before |
 

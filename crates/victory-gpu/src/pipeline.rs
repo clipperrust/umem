@@ -155,6 +155,7 @@ pub(crate) struct Translated {
     /// (a node test the translator did not make a host ray query of): with
     /// host structures (`crate::rt`) there is no console structure to walk.
     pub(crate) walks: bool,
+    pub(crate) heap_structures: bool,
 }
 
 #[cfg(windows)]
@@ -172,7 +173,7 @@ impl Shader {
         once.get_or_init(|| {
                 let done = {
                     let _translation = crate::timeline::span("pipeline: translate a shader");
-                    translate(&self.container, es)
+                    translate(&self.container, es, &self.hash, self.stage)
                 };
                 // `VICTORY_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
                 // translated (`.dxil`), by the hash crash reports name it with
@@ -227,7 +228,7 @@ impl Shader {
 /// (`victory_shader::merged`), else its vertex, pixel, mesh, compute or
 /// geometry program.
 #[cfg(windows)]
-fn translate(container: &[u8], es: bool) -> Result<Translated, String> {
+fn translate(container: &[u8], es: bool, hash: &str, stage: &str) -> Result<Translated, String> {
     use victory_shader::{Container, FourCC, HwStage};
     // The translation depends on it (a view index past a capped heap).
     crate::descriptor::host::probe_view_limit();
@@ -236,7 +237,20 @@ fn translate(container: &[u8], es: bool) -> Result<Translated, String> {
         Some(part) => victory_shader::native_programs(part.data).map_err(|e| e.to_string())?,
         None => Vec::new(),
     };
-    let host = crate::shader_cache::host_shader_for(container, es.then_some(HwStage::Es))?;
+    let replacement = (!es).then(|| crate::shader_replace::digest(hash, stage)).flatten();
+    let original = crate::shader_cache::host_shader_for(container, es.then_some(HwStage::Es), replacement);
+    let (host, heap_structures) = match original {
+        Ok(mut host) => {
+            let heap = replacement.and_then(|_| crate::shader_replace::apply(hash, stage, &mut host));
+            (host, heap.unwrap_or(false))
+        }
+        Err(error) => {
+            let fallback = replacement.and_then(|_| programs.iter().find(|p| p.stage == HwStage::Cs))
+                .and_then(|p| crate::shader_replace::without_translation(hash, stage, p))
+                .and_then(|mut host| crate::shader_replace::apply(hash, stage, &mut host).map(|heap| (host,heap)));
+            fallback.ok_or(error)?
+        }
+    };
     let stores = programs.is_empty() || programs.iter().any(stores);
     let threads = programs.iter().find_map(|p| match &p.io {
         victory_shader::native::StageIo::Cs(cs) if cs.threads.iter().all(|&n| n > 0) => Some(cs.threads),
@@ -269,6 +283,7 @@ fn translate(container: &[u8], es: bool) -> Result<Translated, String> {
         stores_by_address,
         picks: Default::default(),
         walks,
+        heap_structures,
     })
 }
 

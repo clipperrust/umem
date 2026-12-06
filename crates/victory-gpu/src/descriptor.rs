@@ -138,31 +138,31 @@ static SHADER_HEAPS: std::sync::RwLock<Vec<(u64, u64, usize)>> = std::sync::RwLo
 /// so `Heap::drop` cannot free the heap concurrently.
 #[cfg(windows)]
 fn mirror(handle: u64) {
+    with_shader_slot(handle, |heap, index| {
+        // Renderer port #2: its record is looked at again with the title's own.
+        crate::port_descriptors::mark(handle);
+        let mut pending = heap.pending.lock().unwrap_or_else(|e| e.into_inner());
+        match heap.host.get() {
+            None => pending.push(index),
+            Some(host) => {
+                drop(pending);
+                if let Some(host) = host {
+                    host.mirror(index, handle, false);
+                }
+            }
+        }
+    });
+}
+
+#[cfg(windows)]
+pub(crate) fn with_shader_slot<T>(handle: u64, f: impl FnOnce(&Heap, u32) -> T) -> Option<T> {
     let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
-    let Some(&(_, _, at)) = heaps
-        .iter()
-        .find(|&&(start, end, _)| (start..end).contains(&handle))
-    else {
-        return;
-    };
+    let &(_, _, at) = heaps.iter().find(|&&(start, end, _)| (start..end).contains(&handle))?;
     // SAFETY: registered heaps stay alive until `Heap::drop`, which takes
     // the `SHADER_HEAPS` lock we hold here.
     let heap = unsafe { &*(at as *const Heap) };
-    let Some(index) = heap.index(handle) else {
-        return;
-    };
-    // Renderer port #2: its record is looked at again with the title's own.
-    crate::port_descriptors::mark(handle);
-    let mut pending = heap.pending.lock().unwrap_or_else(|e| e.into_inner());
-    match heap.host.get() {
-        None => pending.push(index),
-        Some(host) => {
-            drop(pending);
-            if let Some(host) = host {
-                host.mirror(index, handle, false);
-            }
-        }
-    }
+    let index = heap.index(handle)?;
+    (heap.handle(index) == Some(handle)).then(|| f(heap, index))
 }
 
 /// Whether [`sync_heaps`] is done (`VICTORY_HEAP_SYNC=0`: not).
@@ -1528,6 +1528,19 @@ pub(crate) fn view(handle: u64) -> Option<View> {
         return None;
     }
     view_at(i, generation)
+}
+
+/// A replacement may name a table offset before the title has populated the view.
+#[cfg(windows)]
+pub(crate) fn checked_structure_address(handle: u64) -> Option<u64> {
+    let mut words = [0u8; 12];
+    if !crate::host::read_into(handle as *const u8, &mut words) {
+        return None;
+    }
+    let [tag, index, generation] = std::array::from_fn(|i| {
+        u32::from_le_bytes(words[i * 4..i * 4 + 4].try_into().expect("one handle dword"))
+    });
+    (tag == VIEW_TAG).then(|| view_at(index, generation)).flatten().as_ref().and_then(crate::bvh::structure_view)
 }
 
 /// A description of `N` words, if the title passes one.

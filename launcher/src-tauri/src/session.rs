@@ -540,6 +540,8 @@ impl Launcher {
             "VICTORY_INDIRECT_GPU_ONLY_BUDGET",
             "VICTORY_FRAMEGEN",
             "VICTORY_BVH_BUILDER",
+            "VICTORY_HOST_RT",
+            "VICTORY_SHADER_REPLACE",
             "VICTORY_PRECISE_BARRIERS",
         ] {
             if let Some(value) = environment.get(key) {
@@ -1043,6 +1045,21 @@ mod tests {
             assert_eq!(env["VICTORY_GPU_RO_CHECK"], check);
             assert_eq!(env["VICTORY_GPU_RO_SKIP"], skip);
         }
+    }
+
+    #[test]
+    fn hardware_rt_is_opt_in_and_safe_retry_restores_the_default() {
+        let base = Path::new(".");
+        let environment = |o: &Options, safe| o.environment(Action::Play, safe, base).unwrap();
+        let mut options = Options::default();
+        assert!(!environment(&options, false).contains_key("VICTORY_HOST_RT"));
+        options.ray_tracing = true;
+        assert_eq!(environment(&options, false)["VICTORY_BVH_BUILDER"], "1");
+        options.hardware_ray_tracing = true;
+        let hardware = environment(&options, false);
+        assert_eq!(hardware["VICTORY_HOST_RT"], "1");
+        assert_ne!(hardware.get("VICTORY_BVH_BUILDER").map(String::as_str), Some("1"));
+        assert!(!environment(&options, true).contains_key("VICTORY_HOST_RT"));
     }
 
     #[test]

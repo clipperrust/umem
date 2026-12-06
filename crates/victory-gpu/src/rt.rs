@@ -95,9 +95,6 @@
 //! reads them (a build, a structure copy, the passes that write a copy of positions or an
 //! instance array).
 
-// Parts used only by replacement shaders that declare structures or positions
-// (`shader_replace`, stage 4 of the port, not here yet) and by diagnostics builds.
-#![allow(dead_code)]
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -137,7 +134,7 @@ const BLOCK_CHUNK: u64 = 64 << 10;
 
 /// The root UAV `u<SLOT_POOL> space1` of a replacement that declares positions: the pool
 /// ([`Range`]), read only.
-pub(crate) const SLOT_POOL: u8 = 254;
+pub(crate) const SLOT_POOL: u8 = crate::shader_replace::SLOT_POOL;
 /// The root UAV `u<SLOT_INSTANCES + k> space1`: the instance array of the top level bound at
 /// `t<SLOT_RTAS + k>` (in the pool, read only), beside the structure view `k`.
 pub(crate) const SLOT_INSTANCES: u8 = victory_shader::emit::sites::SLOT_RTAS;
@@ -628,6 +625,7 @@ const C_COPY_OTHER_MODE: usize = 23;
 const C_POST_ASKED: usize = 24;
 const C_POST_GIVEN: usize = 25;
 const C_POST_UNFLAGGED: usize = 26;
+#[cfg(feature = "diagnostics")]
 const C_POST_NO_COPY: usize = 27;
 const C_POST_OTHER_TYPE: usize = 28;
 /// Compacted-size asks of a structure built with ALLOW_COMPACTION whose call's
@@ -1576,7 +1574,7 @@ fn placed(dest: u64, need: u64, what: &'static str) -> Option<(ID3D12Resource, O
 /// structure buffer made before it, whose card range meets it, is counted and said (none is
 /// expected: the title makes its structure memory after its pager's).
 pub(crate) fn window_opened(base: u64, len: u64) {
-    let meets = |gpu: u64, width: u64| gpu < base + len && base < gpu + width;
+    let meets = |gpu: u64, width: u64| gpu < base.saturating_add(len) && base < gpu.saturating_add(width);
     let blocks = blocks().by_gpu.iter().filter(|(g, b)| meets(**g, b.width)).count();
     let slabs = slabs().by_id.values().filter(|b| meets(b.gpu, b.len)).count();
     let n = (blocks + slabs) as u64;
@@ -1758,7 +1756,8 @@ impl Drop for Remake {
             let mut s = heap_slots();
             if let Some(s) = s.as_mut() {
                 for h in &stale {
-                    if let Some((_, Some(old))) = s.by_handle.remove(h) {
+                    if s.by_handle.get(h).is_some_and(|(t, _)| *t == self.dest)
+                        && let Some((_, Some(old))) = s.by_handle.remove(h) {
                         crate::host::retire(old);
                     }
                 }
@@ -1786,16 +1785,17 @@ pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
         .as_ref()
         .map(|s| s.by_handle.iter().map(|(&h, &(t, _))| (h, t)).collect())
         .unwrap_or_default();
-    let stale: Vec<u64> = entries
+    let stale: Vec<(u64, u64)> = entries
         .iter()
         .filter(|&&(h, t)| structure_view_at(h) != Some(t))
-        .map(|&(h, _)| h)
+        .copied()
         .collect();
     let unmade: Vec<u64> = {
         let mut s = heap_slots();
         let s = s.get_or_insert_with(Slots::default);
-        for h in &stale {
-            if let Some((_, Some(old))) = s.by_handle.remove(h) {
+        for (h, title) in &stale {
+            if s.by_handle.get(h).is_some_and(|(t, _)| t == title)
+                && let Some((_, Some(old))) = s.by_handle.remove(h) {
                 crate::host::retire(old);
             }
         }
@@ -4919,18 +4919,15 @@ fn note_buffer(what: &'static str, buffer: &ID3D12Resource, size: u64) {
 /// The title address of the top level that the structure view at `handle`
 /// names, if the title's heap holds one there.
 fn structure_view_at(handle: u64) -> Option<u64> {
-    const STRUCTURE: u32 = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE.0 as u32;
-    match crate::descriptor::view(handle)? {
-        crate::descriptor::View::Shader(_, Some(d)) if d[1] == STRUCTURE => Some(u64::from(d[4]) | u64::from(d[5]) << 32),
-        _ => None,
-    }
+    crate::descriptor::with_shader_slot(handle, |_, _| {
+        crate::descriptor::view(handle).as_ref().and_then(crate::bvh::structure_view)
+    }).flatten()
 }
 
-/// Makes the host slot behind `handle` again (Larp: a structure view whose
-/// top level was built since). shortcut: nothing yet. Only replacement
-/// shaders that pick structures from the view heap read such slots
-/// (`shader_replace`, stage 4 of the port); the walks the translator
-/// substitutes are given their structures as root views (`structure`).
 fn remake(handle: u64) {
-    let _ = handle;
+    crate::descriptor::with_shader_slot(handle, |heap, index| {
+        if let Some(host) = heap.host() {
+            host.remake_structure(index, handle);
+        }
+    });
 }

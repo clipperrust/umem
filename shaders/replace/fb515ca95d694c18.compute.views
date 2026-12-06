@@ -1,0 +1,11 @@
+cgbj-layout 1
+word 4 0 table 0
+word 5 1 table 0
+word 7 1 257 8
+word 8 1 258 8
+word 9 1 257 24
+word 10 1 258 24
+word 11 0 256 0
+# k  root parameter  dword (fb515ca95d694c18 RTShadowTrace32HQ_Tiled: the structure views its walks read)
+0 1 24
+1 1 8

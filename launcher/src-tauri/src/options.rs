@@ -43,6 +43,7 @@ pub struct Options {
     pub adapter: String,
     pub output: String,
     pub ray_tracing: bool,
+    pub hardware_ray_tracing: bool,
     pub renderer: bool,
     pub precise_barriers: bool,
     pub textures: bool,
@@ -95,6 +96,7 @@ impl Default for Options {
             adapter: String::new(),
             output: String::new(),
             ray_tracing: false,
+            hardware_ray_tracing: false,
             renderer: false,
             precise_barriers: false,
             textures: false,
@@ -296,7 +298,8 @@ impl Options {
             environment.insert("VICTORY_UPLOAD_FEED_CHECK".into(), "1".into());
         }
         for (enabled, switch, value) in [
-            (self.ray_tracing, "VICTORY_BVH_BUILDER", "1"),
+            (self.ray_tracing && !self.hardware_ray_tracing, "VICTORY_BVH_BUILDER", "1"),
+            (self.hardware_ray_tracing, "VICTORY_HOST_RT", "1"),
             (self.precise_barriers, "VICTORY_PRECISE_BARRIERS", "1"),
             (self.textures, "VICTORY_BCPACK_CACHE", "1"),
             (self.wave64, "VICTORY_WAVE_WIDE", "safe"),

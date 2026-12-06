@@ -18,6 +18,14 @@ Before you start, note the installer's checksum or the commit named in its GitHu
 - **Save each report:** click **Save report** before starting another run.
 - **Extra engine switches:** some tests use the **Extra engine switches** box at the bottom of Advanced. Type each switch on its own line, click **Save options**, and remove it again after that test.
 
+## Optional hardware ray-tracing comparison
+
+1. Play with your usual settings and take a screenshot where you can see a shadow, indirect light on a wall and a reflection. Save your location and close the game and launcher.
+2. Open the launcher settings, turn on **Hardware ray tracing (tester build)** and play again. This sets `VICTORY_HOST_RT=1` for the engine.
+3. Use the same save, camera, time of day and graphics settings. Take another screenshot. Look for missing or flickering shadows, black or leaking indirect light, and missing reflections. Note the first place where they differ.
+4. Send both session logs, both screenshots, your GPU model and driver version. The RT log should include `shader replacements loaded` and `shader replaced` as effects appear. Include any `shader replacement unavailable`, `shader replacement refused`, `host pipeline refused`, or dropped-dispatch lines. If the game closes early, send that session log too.
+5. Turn **Hardware ray tracing (tester build)** off after the comparison.
+
 ## Install and choose the game folder
 
 1. Use the setup file supplied for this test. If it was shared as a GitHub release, download **VIctory-Windows-x64-setup.exe** from that release's **Assets** ([GitHub Releases](https://github.com/clipperrust/umem/releases)). Every release uses the same filename, so use the release link you were given.

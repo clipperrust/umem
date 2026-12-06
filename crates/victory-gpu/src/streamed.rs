@@ -57,6 +57,13 @@ fn note_windows(w: Windows) {
     WINDOWS[0].store(w.cpu, Relaxed);
     WINDOWS[2].store(w.gpu, Relaxed);
     WINDOWS[1].store(w.size, Relaxed);
+    #[cfg(windows)]
+    if w.size != 0 && crate::bvh::hooked() {
+        crate::rt::window_opened(w.gpu as u64, w.size as u64);
+        if w.cpu != w.gpu {
+            crate::rt::window_opened(w.cpu as u64, w.size as u64);
+        }
+    }
     tracing::info!(
         cpu = format_args!("{:#x}", w.cpu),
         gpu = format_args!("{:#x}", w.gpu),

@@ -1,0 +1,14 @@
+cgbj-layout 1
+word 4 0 table 0
+word 5 1 table 0
+word 8 1 257 8
+word 9 1 258 8
+word 10 0 256 0
+word 11 1 257 24
+word 12 1 258 24
+word 13 1 257 48
+word 14 1 258 48
+# k  root parameter  dword: the structure views the walks read (README "Ray tracing")
+0 1 8
+1 1 24
+2 1 48

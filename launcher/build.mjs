@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -90,6 +90,29 @@ try {
     });
   }
   const resources = bundleResources(runtimeDir);
+  const shaderDir = resolve(engineTarget, "shader-replace");
+  const sourceDir = resolve(repository, "shaders", "replace");
+  const requireShaders = process.env.VICTORY_REQUIRE_RT_SHADERS === "1";
+  for (const source of readdirSync(sourceDir)) {
+    const match = /^([a-f0-9]{16}\.compute)\.hlsl$/.exec(source);
+    if (!match) continue;
+    const stem = match[1];
+    const files = [`${stem}.dxil`, `${stem}.views`];
+    if (existsSync(resolve(sourceDir, `${stem}.interface`))) {
+      files.push(`${stem}.interface`);
+    }
+    const missing = files.find((file) => {
+      const stat = statSync(resolve(shaderDir, file), { throwIfNoEntry: false });
+      return !stat?.isFile() || stat.size === 0;
+    });
+    if (missing) {
+      if (requireShaders) throw new Error(`Missing RT replacement file: ${missing}`);
+      continue;
+    }
+    for (const file of files) {
+      resources[resolve(shaderDir, file)] = `shader-replace/${file}`;
+    }
+  }
   run(process.execPath, [tauri, "icon", "icon.svg", "--output", "src-tauri/icons"], launcher);
   run(process.execPath, [
     tauri, "build", "--ci", "--target", target, "--config", "windows-bundle.json",
@@ -98,7 +121,7 @@ try {
       bundle: { createUpdaterArtifacts: true, windows: { allowDowngrades: false } },
       plugins: { updater: { pubkey: updaterKey, requireSignedVersion: true, windows: { installMode: "passive" } } },
     })] : []),
-    ...(runtimeDir ? ["--config", JSON.stringify({ bundle: { resources } })] : []),
+    ...(Object.keys(resources).length ? ["--config", JSON.stringify({ bundle: { resources } })] : []),
     ...(crossover ? ["--config", JSON.stringify({
       productName: "VIctory Launcher CrossOver",
       bundle: { windows: { webviewInstallMode: { type: "skip" } } },

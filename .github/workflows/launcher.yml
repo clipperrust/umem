@@ -41,6 +41,7 @@ jobs:
           python stage-upscalers.py
       - run: npm run build
         env:
+          VICTORY_REQUIRE_RT_SHADERS: '1'
           VICTORY_UPSCALER_SDK_DIR: ${{ runner.temp }}/victory-upscalers
           VICTORY_LAUNCHER_VERSION: 0.3.${{ github.run_number }}
           VICTORY_UPDATER_PUBLIC_KEY: ${{ github.ref == 'refs/heads/main' && vars.VICTORY_UPDATER_PUBLIC_KEY || '' }}
@@ -88,7 +89,7 @@ jobs:
             update_note="The launcher can verify this installer using its Tauri update signature."
           fi
           cat > release-notes.md <<EOF
-          Windows x64 test installer with the VIctory engine, launcher, and AMD and NVIDIA runtimes.
+          Windows x64 test installer with the VIctory engine, launcher, AMD and NVIDIA runtimes, and experimental hardware ray-tracing shaders.
           $update_note
 
           Commit: $GITHUB_SHA

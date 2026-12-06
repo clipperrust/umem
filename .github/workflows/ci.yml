@@ -20,6 +20,8 @@ jobs:
     name: Clippy
     runs-on: windows-latest
     timeout-minutes: 60
+    env:
+      VICTORY_REQUIRE_RT_SHADERS: '1'
     steps:
       - uses: actions/checkout@v5
       # The version and components pinned in rust-toolchain.toml.

@@ -375,6 +375,28 @@ pub struct HostShader {
     pub root_indexed_views: Vec<crate::resource::RootIndexedView>,
 }
 
+/// The host binding contract used for runtime and offline diagnostics.
+pub fn interface(host: &HostShader) -> String {
+    let slots = |s: &[u8]| s.iter().map(u8::to_string).collect::<Vec<_>>().join(",");
+    let user = host
+        .user_data
+        .iter()
+        .map(|u| format!("{}:{}/{:?}/{}", u.index, u.slot, u.root, u.dword))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let (structures, raw): (Vec<u8>, Vec<u8>) = host.root_srvs.iter().partition(|&&s| sites::is_rtas_slot(s));
+    format!(
+        "user data b0 space0 {} dwords [dword:root parameter/type/dword {user}]; root CBVs b space1 [{}]; raw SRVs t \
+         space1 [{}]; structures t space1 [{}]; raw UAVs u space1 [{}]; immediate samplers s0..s{} space0",
+        host.user_data_dwords(),
+        slots(&host.root_cbvs),
+        slots(&raw),
+        slots(&structures),
+        slots(&host.root_uavs),
+        host.static_samplers.len() as i64 - 1,
+    )
+}
+
 impl HostShader {
     /// Size of the user-data buffer the shader declares, in dwords (a
     /// multiple of 4; 0 when it reads none). Root constants must cover it.

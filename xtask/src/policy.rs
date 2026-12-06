@@ -159,7 +159,10 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     )
         || (path.starts_with("launcher/ui/")
             && matches!(ext.as_deref(), Some("html" | "css" | "js")));
-    let allowed = launcher_source
+    // The approved Larp RT source port includes decompiled HLSL, up to 3.2 MB per program.
+    let rt_program = path.strip_prefix("shaders/replace/").and_then(|s| s.split_once(".compute."))
+        .filter(|(hash,_)| hash.len()==16 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+    let allowed = rt_program.is_some_and(|(_,ext)| matches!(ext, "views" | "interface")) || launcher_source
         || ALLOWED_NAMES.contains(&name)
         || ext
             .as_deref()
@@ -167,9 +170,10 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     if !allowed {
         problems.push("file type not on the allowlist".to_owned());
     }
-    if content.len() > MAX_FILE_SIZE {
+    let limit = if rt_program.is_some_and(|(_,ext)| ext == "hlsl") { 4 * 1024 * 1024 } else { MAX_FILE_SIZE };
+    if content.len() > limit {
         problems.push(format!(
-            "{} bytes exceeds the {MAX_FILE_SIZE}-byte limit",
+            "{} bytes exceeds the {limit}-byte limit",
             content.len()
         ));
     }

@@ -121,6 +121,7 @@ mod safecopy;
 #[cfg(windows)]
 mod sampler;
 pub mod shader_cache;
+pub mod shader_replace;
 #[cfg(windows)]
 mod memory;
 #[cfg(any(windows, test))]
