@@ -643,13 +643,17 @@ fn hand_out(
 ) -> HRESULT {
     tracing::trace!(?shaders, "pipeline state");
     #[cfg(windows)]
-    let host = Arc::new(make::Pending::new(shaders.clone(), graphics));
+    let builder = of_builder(&shaders);
+    #[cfg(windows)]
+    let host = {
+        let mut pending = make::Pending::new(shaders.clone(), graphics);
+        pending.is_builder = builder;
+        Arc::new(pending)
+    };
     #[cfg(windows)]
     known::note(host.key(), &shaders, host.graphics.as_deref());
     #[cfg(windows)]
     make::early(&host);
-    #[cfg(windows)]
-    let builder = of_builder(&shaders);
     #[cfg(windows)]
     if builder {
         // Another stage: the group is looked at again at its next dispatch.
@@ -841,6 +845,8 @@ pub mod known;
 mod library;
 #[cfg(windows)]
 mod make;
+#[cfg(any(windows, test))]
+mod reuse;
 
 /// Lets the pipeline library's mapped file go from memory when no pipeline
 /// has loaded for a while (`library::trim`); called by the host's sweep.
@@ -866,6 +872,7 @@ pub fn use_pipeline_cache(dir: std::path::PathBuf) {
 /// Saves the pipeline cache now if anything was added (at the end of a run).
 #[cfg(windows)]
 pub fn save_pipeline_cache() {
+    make::report_ready_reuse();
     library::save(true);
     known::flush();
 }

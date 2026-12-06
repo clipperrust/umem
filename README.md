@@ -164,6 +164,16 @@ Use **Extra engine switches** for other documented `VICTORY_*` settings.
 
 **Record a play test** keeps the selected play settings and records installed RAM, per-second process and system memory, Windows paging rates when available, frame intervals, and periodic memory maps. It also records active page-file capacity and usage at startup and normal shutdown. The paging counters cover the whole PC. Enable **Allocator tracing** for a separate run that includes allocation lifetimes. Use `cargo xtask compare-runs <report-file-or-session-folder>` to summarize the results.
 
+The Larp-inspired controls are optional. **Batch completed command lists**
+returns reset, fence-complete lists to the idle pool together.
+**Reuse graphics binding lookups** reuses the stride-table address until the
+host list or bound heap changes. **Game streaming workers** caps concurrent
+reads and decompression. **Graphics preparation workers** caps offline shader,
+pipeline and texture preparation at the engine's normal limit or lower.
+**Identical pipeline reuse** can measure how often the game requests an exact
+match for a pipeline that is ready, or share that pipeline and skip a new
+host root signature and pipeline load or build. It defaults to **Off**.
+
 For a CrossOver install check, run `node build.mjs --cross --crossover` from `launcher/` with the Windows cross-build tools. The resulting `VIctory-CrossOver-Windows-x64-setup.exe` skips the Microsoft WebView2 installer step. The launcher still needs WebView2 installed in the same bottle. To test the engine independently, use the bottle's Run Command to run the installed `victory.exe` with `--version`. [CrossOver guide](https://support.codeweavers.com/en_US/crossover-mac-user-guide)
 When texture caching is enabled, **Prepare graphics** also builds the BCPack
 cache. Import a pipeline list before preparing shaders, or export your own
@@ -561,6 +571,11 @@ to console processor numbers (`VICTORY_AFFINITY`).
 | `VICTORY_SWEEP_PER_HEAP=1` | The heap buffer pass runs once a frame for each view heap a list binds |
 | `VICTORY_XMA_REFILL=1` | An ended XMA voice goes on when the title gives it input again |
 | `VICTORY_DSTORAGE_STAGING_MB=<n>` | DirectStorage staging of at least that much (256: large RPF chunks do not starve the other cores) |
+| `VICTORY_DSTORAGE_WORKERS=<n>` | Caps the DirectStorage worker and per-file handle counts at this number or the normal limit, whichever is lower |
+| `VICTORY_PREPARE_WORKERS=<n>` | Caps workers for the `shaders`, `warm` and `textures` commands |
+| `VICTORY_READY_PIPELINES=measure` or `reuse` | Count exact matches for live, ready pipelines or reuse them during Play |
+| `VICTORY_BATCH_LIST_RECYCLE=1` | Returns completed and reset host lists to the existing idle pool in a batch, under the same limits |
+| `VICTORY_CACHE_HEAP_BINDINGS=1` | Reuses successful stride-table lookups scoped to the current host list epoch and view heap |
 | `VICTORY_PLANES=0` | The second presented plane (the interface, Series S) is not composed over the first (on by default) |
 
 ### Other switches

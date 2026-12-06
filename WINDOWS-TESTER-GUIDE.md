@@ -171,6 +171,24 @@ Each optional run is one change from the Test 2 baseline:
 | Shared memory trace | **Trace shared memory (test only)** on. Measurement only, so it is slower | `11-shared-memory-trace.txt` |
 | Allocator run | **Allocator tracing** on. Play at least 10 minutes. Measurement only, so it is slower | `12-allocator.txt` |
 | Ray tracing | **Ray-traced lighting (experimental)** on. Play a route with indoor and outdoor parts, and note lighting or geometry changes | `13-ray-tracing.txt` |
+| Batch completed command lists | Turn on **Batch completed command lists** and watch for changes in stutter or missing draws | `14-batch-command-lists.txt` |
+| Reuse graphics binding lookups | Turn on **Reuse graphics binding lookups** and watch for geometry or texture changes | `15-reuse-bindings.txt` |
+| Game streaming workers | Set **Game streaming workers** to **Up to 4** and keep the game on the same external SSD. Note loading delays and textures that arrive late | `16-streaming-workers.txt` |
+
+For slower PCs, **Graphics preparation workers → Up to 2** caps the work
+done by **Prepare graphics**. To compare preparation times, use matching
+cache states. Leave it at **Automatic** for the baseline.
+
+### Check for duplicate graphics work
+
+In **Advanced**, set **Identical pipeline reuse** to **Measure duplicates**.
+Use **Record a play test** on the same warmed save and route as Test 2. Save
+the report as `17-pipeline-duplicates.txt`. If the report's `ready pipeline
+reuse` line shows frequent `exact_matches` relative to `checked`, repeat the
+run with **Reuse exact matches** and save `18-pipeline-reuse.txt`. Compare
+startup time, stutter, and peak process memory with Test 2. Include any changes
+to lighting, objects, or effects in the report. Set the option back to **Off**
+after the comparison.
 
 ### Engine switches the developer may ask for
 

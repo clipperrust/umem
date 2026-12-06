@@ -242,14 +242,15 @@ extern "system" fn set_staging_buffer_size(_: Factory, size: u32) -> HRESULT {
         std::env::var("VICTORY_DSTORAGE_STAGING_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0)
     }) << 20;
     tracing::info!(size, floor, "dstorage: staging buffer size");
-    if let Some(scheduler) = scheduler() {
-        let mut lanes = scheduler.lock();
-        lanes.staging = u64::from(size).max(floor);
-        if lanes.account_decode_scratch {
-            tracing::info!(limit_bytes = lanes.staging, "low-memory DirectStorage decode scratch budget enabled");
-        }
-        scheduler.work.notify_all();
+    let Some(scheduler) = scheduler() else {
+        return E_OUTOFMEMORY;
+    };
+    let mut lanes = scheduler.lock();
+    lanes.staging = u64::from(size).max(floor);
+    if lanes.account_decode_scratch {
+        tracing::info!(limit_bytes = lanes.staging, "low-memory DirectStorage decode scratch budget enabled");
     }
+    scheduler.work.notify_all();
     S_OK
 }
 
@@ -334,13 +335,21 @@ struct Files {
     io: Io,
 }
 
+fn io_workers() -> usize {
+    static COUNT: OnceLock<usize> = OnceLock::new();
+    *COUNT.get_or_init(|| {
+        let proposed = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let cap = std::env::var("VICTORY_DSTORAGE_WORKERS").ok();
+        victory_core::workers::capped(proposed, cap.as_deref())
+    })
+}
+
 impl Files {
     fn new(first: std::fs::File, io: Io) -> Files {
-        let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
         let others = match io {
             Io::One => 0,
             Io::Overlapped => 1,
-            Io::Handles | Io::Direct => workers,
+            Io::Handles | Io::Direct => io_workers(),
         };
         Files { first, others: (0..others).map(|_| OnceLock::new()).collect(), io }
     }
@@ -620,11 +629,11 @@ unsafe impl Send for Job {}
 /// The scheduler, with its workers started on first use; `None` if not
 /// even one worker could start.
 fn scheduler() -> Option<&'static Scheduler> {
-    static SCHEDULER: OnceLock<Option<Scheduler>> = OnceLock::new();
-    static STARTED: std::sync::Once = std::sync::Once::new();
+    static SCHEDULER: OnceLock<Scheduler> = OnceLock::new();
+    static STARTED: OnceLock<usize> = OnceLock::new();
     let scheduler = SCHEDULER
         .get_or_init(|| {
-            Some(Scheduler {
+            Scheduler {
                 lanes: Mutex::new(Lanes {
                     lanes: HashMap::new(),
                     next_id: 0,
@@ -648,11 +657,10 @@ fn scheduler() -> Option<&'static Scheduler> {
                 }),
                 work: Condvar::new(),
                 finished: Condvar::new(),
-            })
-        })
-        .as_ref()?;
-    STARTED.call_once(|| {
-        let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+            }
+        });
+    let started = *STARTED.get_or_init(|| {
+        let workers = io_workers();
         let started = (0..workers)
             .filter(|i| {
                 std::thread::Builder::new()
@@ -661,9 +669,10 @@ fn scheduler() -> Option<&'static Scheduler> {
                     .is_ok()
             })
             .count();
-        tracing::info!(workers = started, "dstorage: workers");
+        tracing::info!(workers = started, requested_workers = workers, "dstorage: workers");
+        started
     });
-    Some(scheduler)
+    (started != 0).then_some(scheduler)
 }
 
 impl Scheduler {

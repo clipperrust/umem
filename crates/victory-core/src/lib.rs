@@ -14,6 +14,7 @@ pub mod live;
 pub mod logging;
 pub mod policy;
 pub mod reserve;
+pub mod workers;
 
 pub use config::Config;
 pub use policy::{PolicyError, ensure_outside_repo};

@@ -35,7 +35,7 @@ pub fn run(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
         .collect();
     anyhow::ensure!(!files.is_empty(), "no .ttpf files under {paths:?}");
     let tables = Tables::builtin().map_err(|e| anyhow::anyhow!("{e}"))?;
-    let jobs = jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+    let jobs = crate::preparation_workers(jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get())));
     println!(
         "BCPack cache: {}; {} texture files, {jobs} workers",
         dir.display(),

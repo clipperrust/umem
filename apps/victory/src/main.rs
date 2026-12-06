@@ -262,6 +262,11 @@ fn parse_jobs(value: &str) -> Result<usize, &'static str> {
         .map_err(|_| "expected a worker count of 1 or more")
 }
 
+fn preparation_workers(proposed: usize) -> usize {
+    let cap = std::env::var("VICTORY_PREPARE_WORKERS").ok();
+    victory_core::workers::capped(proposed, cap.as_deref())
+}
+
 fn main() -> Result<()> {
     victory_core::logging::init("info");
     // The audio recorder `run` starts for `VICTORY_AUDIO_CAPTURE`.

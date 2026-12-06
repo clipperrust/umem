@@ -98,14 +98,14 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
     let early: HashSet<&str> = early.lines().collect();
     let all = select_pipelines(&keys, &done, &bad, &early, again, used, limit);
-    let jobs = jobs.unwrap_or_else(|| {
+    let jobs = crate::preparation_workers(jobs.unwrap_or_else(|| {
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
         let available = memory_headroom();
         let workers = automatic_jobs(cores, available);
         tracing::info!(workers, cores, available_mib = ?available.map(|bytes| bytes >> 20),
             "automatic pipeline preparation worker limit");
         workers
-    }).max(1);
+    }));
     println!(
         "{} pipelines known, {} made before ({fingerprint}), {} bad; {} to make, {jobs} processes",
         keys.len(),

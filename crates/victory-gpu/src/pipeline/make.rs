@@ -36,7 +36,7 @@ pub(crate) struct Pending {
     queue_state: AtomicU8,
     /// Taken by a worker from [`Queue::slow`].
     was_slow: AtomicBool,
-    made: OnceLock<Option<HostPipeline>>,
+    made: OnceLock<Option<Made>>,
     /// What identifies it across runs (shader containers and state), and
     /// whether a draw or dispatch has requested it yet.
     key: String,
@@ -49,7 +49,39 @@ pub(crate) struct Pending {
     /// Why this pipeline is intentionally skipped (e.g. RT resolve without BVH).
     left_out: Option<&'static str>,
     ray_consumer: bool,
+    pub(super) is_builder: bool,
 }
+
+enum Made {
+    Own(HostPipeline),
+    // Only an owner is cached, so aliases never form a chain.
+    Reused(Arc<Pending>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReuseMode {
+    Off,
+    Measure,
+    Reuse,
+}
+
+fn reuse_mode() -> ReuseMode {
+    static MODE: OnceLock<ReuseMode> = OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("VICTORY_READY_PIPELINES").as_deref() {
+        Ok("measure") => ReuseMode::Measure,
+        Ok("reuse") => ReuseMode::Reuse,
+        _ => ReuseMode::Off,
+    })
+}
+
+fn ready_cache() -> &'static Mutex<super::reuse::Live<Pending>> {
+    static CACHE: OnceLock<Mutex<super::reuse::Live<Pending>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(super::reuse::Live::new()))
+}
+
+static CHECKED_REUSE: AtomicU64 = AtomicU64::new(0);
+static MATCHED_REUSE: AtomicU64 = AtomicU64::new(0);
+static REUSED: AtomicU64 = AtomicU64::new(0);
 
 fn named(shaders: &[Arc<Shader>], name: &[u8]) -> bool {
     shaders
@@ -125,6 +157,7 @@ impl Pending {
             scene_input,
             left_out,
             ray_consumer: resolve || activate,
+            is_builder: false,
             shaders,
             graphics,
             queue_state: AtomicU8::new(NOT_QUEUED),
@@ -139,23 +172,92 @@ impl Pending {
         &self.key
     }
 
-    fn make(&self) {
+    fn same_pipeline_as(&self, other: &Self) -> bool {
+        self.key == other.key
+            && self.shaders.len() == other.shaders.len()
+            && self
+                .shaders
+                .iter()
+                .zip(&other.shaders)
+                .all(|(a, b)| Arc::ptr_eq(a, b))
+            && match (&self.graphics, &other.graphics) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.same_pipeline_as(b),
+                _ => false,
+            }
+    }
+
+    fn ready_bucket(&self) -> Option<u16> {
+        if reuse_mode() == ReuseMode::Off
+            || self.shaders.is_empty()
+            || self.screen
+            || self.ray_consumer
+            || self.is_builder
+        {
+            return None;
+        }
+        u16::from_str_radix(self.key.get(..4)?, 16).ok()
+    }
+
+    fn host_pipeline(&self) -> Option<&HostPipeline> {
+        match self.made.get()?.as_ref()? {
+            Made::Own(host) => Some(host),
+            Made::Reused(source) => match source.made.get()?.as_ref()? {
+                Made::Own(host) => Some(host),
+                Made::Reused(_) => None,
+            },
+        }
+    }
+
+    fn make(self: &Arc<Self>) {
         // Not through `OnceLock::get_or_init`: a worker the driver's compiler
         // crashed under stays inside the call for good (see [`guard_start`]),
         // and anyone else asking would wait for it forever.
         if self.made.get().is_none() {
+            let mut bucket = None;
             let made = if is_bad_key(&self.key) {
                 SKIPPED_BAD.fetch_add(1, Ordering::Relaxed);
                 tracing::warn!(key = self.key, shaders = ?self.shaders, "not made: the driver's compiler crashed on it before");
                 None
             } else {
-                let _building = crate::timeline::span("pipeline: build a host pipeline");
-                let began = Instant::now();
-                let made = HostPipeline::new(&self.shaders, self.graphics.as_deref());
-                super::library::note_time(&self.key, began.elapsed().as_millis() as u64);
-                made
+                bucket = self.ready_bucket();
+                let matched = bucket.and_then(|bucket| {
+                    CHECKED_REUSE.fetch_add(1, Ordering::Relaxed);
+                    let previous = ready_cache()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(bucket);
+                    previous.filter(|other| self.same_pipeline_as(other))
+                });
+                if matched.is_some() {
+                    MATCHED_REUSE.fetch_add(1, Ordering::Relaxed);
+                }
+                if let Some(previous) = matched.filter(|_| reuse_mode() == ReuseMode::Reuse) {
+                    Some(Made::Reused(previous))
+                } else {
+                    let _building = crate::timeline::span("pipeline: build a host pipeline");
+                    let began = Instant::now();
+                    let made = HostPipeline::new(&self.shaders, self.graphics.as_deref());
+                    super::library::note_time(&self.key, began.elapsed().as_millis() as u64);
+                    made.map(Made::Own)
+                }
             };
-            let _ = self.made.set(made);
+            if let Some(bucket) = bucket {
+                let reused = matches!(made, Some(Made::Reused(_)));
+                let remember = matches!(made, Some(Made::Own(_)));
+                if self.made.set(made).is_ok() {
+                    if reused {
+                        REUSED.fetch_add(1, Ordering::Relaxed);
+                    } else if remember {
+                        ready_cache()
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remember(bucket, self);
+                    }
+                }
+            } else {
+                let _ = self.made.set(made);
+            }
         }
         let (lock, done) = &DONE;
         let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -477,7 +579,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         start(p, REQUESTED);
         wait(p, crate::frame::current());
     }
-    p.made.get()?.as_ref()
+    p.host_pipeline()
 }
 
 /// Makes `p` on this thread if it is not made yet (waiting for a worker
@@ -813,8 +915,20 @@ fn drained() {
             started_early = EARLY.load(Ordering::Relaxed),
             "host pipelines all made"
         );
+        report_ready_reuse();
     }
     super::library::save(false);
+}
+
+pub(super) fn report_ready_reuse() {
+    if reuse_mode() != ReuseMode::Off {
+        tracing::info!(
+            checked = CHECKED_REUSE.load(Ordering::Relaxed),
+            exact_matches = MATCHED_REUSE.load(Ordering::Relaxed),
+            reused = REUSED.load(Ordering::Relaxed),
+            "ready pipeline reuse"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -855,6 +969,7 @@ mod tests {
         p.key = "bad-pipeline-test".to_owned();
         bad_keys(|keys| keys.insert(p.key.clone()));
         let before = SKIPPED_BAD.load(Ordering::Relaxed);
+        let p = Arc::new(p);
         p.make();
         assert!(matches!(p.made.get(), Some(None)));
         assert!(SKIPPED_BAD.load(Ordering::Relaxed) > before);

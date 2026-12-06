@@ -525,6 +525,11 @@ impl Launcher {
             "VICTORY_ADAPTIVE_SWEEP",
             "VICTORY_LIMIT_PIPELINE_STALLS",
             "VICTORY_PIPELINE_WAIT_MS",
+            "VICTORY_BATCH_LIST_RECYCLE",
+            "VICTORY_CACHE_HEAP_BINDINGS",
+            "VICTORY_READY_PIPELINES",
+            "VICTORY_DSTORAGE_WORKERS",
+            "VICTORY_PREPARE_WORKERS",
             "VICTORY_PORT_CONSTANTS",
             "VICTORY_UMEM_LARGE_BUFFERS",
             "VICTORY_UMEM_RESIDENCY",
@@ -800,6 +805,40 @@ fn read_tail(path: &Path) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reference_tuning_is_opt_in_and_kept_out_of_safe_retry() {
+        let base = Path::new(".");
+        let options: Options = serde_json::from_str(
+            r#"{
+            "batchListRecycle": true,
+            "cacheHeapBindings": true,
+            "readyPipelines": "measure",
+            "storageWorkers": "4",
+            "preparationWorkers": "2"
+        }"#,
+        ).unwrap();
+        let normal = options.environment(Action::Play, false, base).unwrap();
+        assert_eq!(normal["VICTORY_BATCH_LIST_RECYCLE"], "1");
+        assert_eq!(normal["VICTORY_CACHE_HEAP_BINDINGS"], "1");
+        assert_eq!(normal["VICTORY_READY_PIPELINES"], "measure");
+        assert_eq!(normal["VICTORY_DSTORAGE_WORKERS"], "4");
+        assert!(!normal.contains_key("VICTORY_PREPARE_WORKERS"));
+        let prep = options.environment(Action::Prepare, false, base).unwrap();
+        assert_eq!(prep["VICTORY_PREPARE_WORKERS"], "2");
+        let safe = options.environment(Action::Play, true, base).unwrap();
+        let defaults = Options::default().environment(Action::Prepare, false, base).unwrap();
+        for key in [
+            "VICTORY_BATCH_LIST_RECYCLE",
+            "VICTORY_CACHE_HEAP_BINDINGS",
+            "VICTORY_READY_PIPELINES",
+            "VICTORY_DSTORAGE_WORKERS",
+            "VICTORY_PREPARE_WORKERS",
+        ] {
+            assert!(!safe.contains_key(key), "safe retry passed {key}");
+            assert!(!defaults.contains_key(key), "default enabled {key}");
+        }
+    }
 
     #[test]
     fn reads_the_installer_choice_from_beside_the_launcher() {

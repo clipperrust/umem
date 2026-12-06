@@ -21,6 +21,11 @@ pub struct Options {
     pub inline_gpu_readback: bool,
     pub adaptive_sweep: bool,
     pub limit_pipeline_stalls: bool,
+    pub batch_list_recycle: bool,
+    pub cache_heap_bindings: bool,
+    pub ready_pipelines: String,
+    pub storage_workers: String,
+    pub preparation_workers: String,
     pub umem_large_buffers: bool,
     pub umem_residency: bool,
     pub umem_prefetch: bool,
@@ -65,6 +70,11 @@ impl Default for Options {
             inline_gpu_readback: false,
             adaptive_sweep: false,
             limit_pipeline_stalls: false,
+            batch_list_recycle: false,
+            cache_heap_bindings: false,
+            ready_pipelines: String::new(),
+            storage_workers: String::new(),
+            preparation_workers: String::new(),
             umem_large_buffers: false,
             umem_residency: false,
             umem_prefetch: false,
@@ -152,6 +162,9 @@ impl Options {
             ),
             ("Starting upscaler", &self.upscaler, &["", "fsr", "dlss"]),
             ("Frame generation", &self.frame_generation, &["", "fsr", "dlss"]),
+            ("Game streaming workers", &self.storage_workers, &["", "2", "4", "8"]),
+            ("Identical pipeline reuse", &self.ready_pipelines, &["", "measure", "reuse"]),
+            ("Graphics preparation workers", &self.preparation_workers, &["", "1", "2", "4"]),
         ] {
             ensure!(allowed.contains(&value.as_str()), "Invalid {name} option.");
         }
@@ -284,6 +297,8 @@ impl Options {
             (self.inline_gpu_readback && self.wait_for_gpu, "VICTORY_CARD_INLINE_READBACK", "1"),
             (self.adaptive_sweep && !self.wait_for_gpu, "VICTORY_ADAPTIVE_SWEEP", "1"),
             (self.limit_pipeline_stalls, "VICTORY_LIMIT_PIPELINE_STALLS", "1"),
+            (self.batch_list_recycle, "VICTORY_BATCH_LIST_RECYCLE", "1"),
+            (self.cache_heap_bindings, "VICTORY_CACHE_HEAP_BINDINGS", "1"),
             (self.umem_large_buffers, "VICTORY_UMEM_LARGE_BUFFERS", "1"),
             (self.umem_residency, "VICTORY_UMEM_RESIDENCY", "1"),
             (self.umem_prefetch, "VICTORY_UMEM_PREFETCH", "1"),
@@ -315,12 +330,17 @@ impl Options {
             ("VICTORY_DLSS_DIR", self.dlss_dir.trim()),
             ("VICTORY_D3D12_ADAPTER", self.adapter.trim()),
             ("VICTORY_OUTPUT", self.output.as_str()),
+            ("VICTORY_DSTORAGE_WORKERS", self.storage_workers.as_str()),
+            ("VICTORY_READY_PIPELINES", self.ready_pipelines.as_str()),
             ("VICTORY_MOUSE_SENS", self.mouse_sensitivity.as_str()),
             ("VICTORY_LOG", if self.debug { "debug" } else { "info" }),
         ] {
             if !value.is_empty() {
                 environment.insert(key.into(), value.into());
             }
+        }
+        if matches!(action, Action::Prepare) && !self.preparation_workers.is_empty() {
+            environment.insert("VICTORY_PREPARE_WORKERS".into(), self.preparation_workers.clone());
         }
         environment.extend(self.overrides()?);
         let frame_generation = self.frame_generation_mode();

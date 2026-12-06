@@ -277,6 +277,34 @@ impl GraphicsState {
         )
     }
 
+    /// Exact values in the host description. Semantic strings have their own
+    /// allocations, so compare the names and the remaining element fields.
+    pub(super) fn same_pipeline_as(&self, other: &Self) -> bool {
+        let element = |input: &D3D12_INPUT_ELEMENT_DESC| D3D12_INPUT_ELEMENT_DESC {
+            SemanticName: PCSTR::null(),
+            ..*input
+        };
+        self.blend == other.blend
+            && self.sample_mask == other.sample_mask
+            && self.rasterizer == other.rasterizer
+            && self.rasterizer.DepthBiasClamp.to_bits() == other.rasterizer.DepthBiasClamp.to_bits()
+            && self.rasterizer.SlopeScaledDepthBias.to_bits()
+                == other.rasterizer.SlopeScaledDepthBias.to_bits()
+            && self.depth == other.depth
+            && self.depth_bounds == other.depth_bounds
+            && self.strip_cut == other.strip_cut
+            && self.topology == other.topology
+            && self.targets == other.targets
+            && self.depth_format == other.depth_format
+            && self.samples == other.samples
+            && self.names == other.names
+            && self
+                .inputs
+                .iter()
+                .map(element)
+                .eq(other.inputs.iter().map(element))
+    }
+
     fn depth1(&self) -> D3D12_DEPTH_STENCIL_DESC1 {
         let d = &self.depth;
         D3D12_DEPTH_STENCIL_DESC1 {
@@ -1144,6 +1172,28 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use super::*;
+
+    #[test]
+    fn pipeline_comparison_uses_semantic_text_and_exact_raster_state() {
+        fn position() -> GraphicsState {
+            let mut g = GraphicsState::default();
+            g.names.push(CString::new("POSITION").unwrap());
+            g.inputs.push(D3D12_INPUT_ELEMENT_DESC {
+                SemanticName: PCSTR(g.names[0].as_ptr().cast()),
+                ..Default::default()
+            });
+            g
+        }
+        let first = position();
+        let mut second = position();
+        assert_ne!(first.inputs[0].SemanticName, second.inputs[0].SemanticName);
+        assert!(first.same_pipeline_as(&second));
+        second.inputs[0].InstanceDataStepRate = 1;
+        assert!(!first.same_pipeline_as(&second));
+        second.inputs[0].InstanceDataStepRate = 0;
+        second.rasterizer.DepthBiasClamp = -0.0;
+        assert!(!first.same_pipeline_as(&second));
+    }
 
     /// A triangle mesh shader of our own and a pixel shader for it.
     const MS: &str = "struct V { float4 p : SV_Position; };

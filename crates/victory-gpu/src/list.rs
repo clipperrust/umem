@@ -307,6 +307,15 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
     if !pools() {
         return;
     }
+    static BATCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if lists.len() > 1
+        && *BATCH.get_or_init(|| {
+            std::env::var_os("VICTORY_BATCH_LIST_RECYCLE").is_some_and(|v| v == "1")
+        })
+    {
+        recycle_batch(lists, ran);
+        return;
+    }
     for (i, Detached { host, _uploads, _state }) in lists.into_iter().enumerate() {
         // The descriptor slots and the upload memory its commands named.
         drop(_state);
@@ -328,6 +337,51 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
             idle.1 += bytes;
         }
     }
+}
+
+/// Reset only completed lists, outside the pool lock, and put them back in
+/// their original order with one admission pass for the whole submission.
+#[cfg(windows)]
+fn recycle_batch(lists: Vec<Detached>, ran: &[usize]) {
+    let room = {
+        let idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+        IDLE_MOST.0 - idle.0.len()
+    };
+    let mut ready = Vec::with_capacity(room.min(lists.len()));
+    for (i, Detached { host, _uploads, _state }) in lists.into_iter().enumerate() {
+        drop(_state);
+        drop(_uploads);
+        if ready.len() < room && ran.contains(&i) {
+            host.reset();
+            let bytes = host.scratch_kept();
+            if bytes <= IDLE_MOST.1 {
+                ready.push(Some((host, bytes)));
+            }
+        }
+    }
+    if ready.is_empty() {
+        return;
+    }
+    {
+        let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+        let returned_ms = crate::host::now_ms();
+        for entry in &mut ready {
+            if idle.0.len() == IDLE_MOST.0 {
+                break;
+            }
+            if entry.as_ref().is_some_and(|(_, bytes)| *bytes <= IDLE_MOST.1 - idle.1)
+                && let Some((host, bytes)) = entry.take()
+            {
+                idle.0.push(Idle {
+                    host,
+                    scratch_bytes: bytes,
+                    returned_ms,
+                });
+                idle.1 += bytes;
+            }
+        }
+    }
+    // Rejected lists release their driver resources after the lock is gone.
 }
 
 /// A wait for a memory value recorded into list `this`, with waits cut

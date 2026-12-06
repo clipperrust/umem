@@ -408,6 +408,8 @@ pub(crate) struct State {
     pipeline: usize,
     /// View heap, sampler heap.
     heaps: [usize; 2],
+    /// The stride table last resolved for a bindless sweep or table-only use.
+    heap_stride_bindings: [Option<(u64, usize, u64)>; 2],
     graphics: Vec<Root>,
     compute: Vec<Root>,
     vertex: [VertexView; 32],
@@ -1207,6 +1209,7 @@ impl State {
     }
 
     pub(crate) fn set_heaps(&mut self, heaps: &[This]) {
+        self.heap_stride_bindings = [None; 2];
         self.heaps = [0; 2];
         for &h in heaps {
             if !h.is_null() {
@@ -1927,7 +1930,7 @@ impl State {
                     if srv && slot == victory_shader::emit::SLOT_STRIDES {
                         // Ours, not the title's: the shader picks buffers
                         // from the view heap by an index it computes.
-                        match self.heap_buffers(list) {
+                        match self.stride_binding(list, true) {
                             // SAFETY: an open list; the table lives as long
                             // as the heap the list holds.
                             Some(gpu) => unsafe {
@@ -1945,7 +1948,7 @@ impl State {
                         // Ours: the shader inspects typed view kinds for its
                         // descriptor tables only (already mirrored by `tables`),
                         // so bind the strides buffer without sweeping the heap.
-                        match self.heap_strides(list) {
+                        match self.stride_binding(list, false) {
                             // SAFETY: an open list; the table lives as long
                             // as the heap the list holds.
                             Some(gpu) => unsafe {
@@ -2245,6 +2248,27 @@ impl State {
         true
     }
 
+    /// Resolve each kind of stride binding once per host list epoch.
+    fn stride_binding(&mut self, list: &HostList, sweep: bool) -> Option<u64> {
+        static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let cache = *CACHE.get_or_init(|| {
+            std::env::var_os("VICTORY_CACHE_HEAP_BINDINGS").is_some_and(|v| v == "1")
+        });
+        let slot = usize::from(sweep);
+        let heap = self.heaps[0];
+        if cache
+            && let Some((epoch, bound, gpu)) = self.heap_stride_bindings[slot]
+            && (epoch, bound) == (list.epoch(), heap)
+        {
+            return Some(gpu);
+        }
+        let gpu = if sweep { self.heap_buffers(list) } else { self.heap_strides(list) }?;
+        if cache {
+            self.heap_stride_bindings[slot] = Some((list.epoch(), heap, gpu));
+        }
+        Some(gpu)
+    }
+
     /// For a shader that picks buffers from the view heap by an index it
     /// computes (SM 6.6 dynamic resources): the GPU address of the heap's
     /// table of element strides, with every buffer view of the heap given
@@ -2265,18 +2289,18 @@ impl State {
             .find(|h| !h.samplers())?;
         let host = heap.host()?;
         let gpu = host.strides_gpu()?;
-        // One key per list, as textures have: no title resource is there.
-        // (`VICTORY_SWEEP_PER_HEAP=1`, codec-d/cool_fox c64fc9b4: one per
-        // heap's table of strides, whose GPU address is aligned; tagged so it
-        // is not a title resource's.)
+        // Retain each binding. A list can name several stride tables even
+        // when the broader buffer refresh is limited to its first heap.
         const ONCE: usize = usize::MAX - 0x5e;
         let per_heap = sweep_per_heap();
-        if !list.first_use(if per_heap { gpu as usize | 1 } else { ONCE }) {
+        if !list.first_use(gpu as usize | 1) {
             return Some(gpu);
         }
-        // The list may outlive the title's heap object, which owns the table.
         if let Some(buffer) = host.strides_buffer() {
             list.keep(buffer);
+        }
+        if !per_heap && !list.first_use(ONCE) {
+            return Some(gpu);
         }
         // The pass itself once per frame: per list it ran up to 51 times a
         // frame over 81,000 views and 4,100 host copies, 18 s of every
