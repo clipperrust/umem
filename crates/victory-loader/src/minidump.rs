@@ -274,7 +274,11 @@ mod tests {
         assert!(!stall.tick(8, s(200)));
     }
 
+    // Suspends every thread of the test process: a parallel test caught
+    // holding the loader or heap lock deadlocks it (CI hung an hour). Run
+    // alone: `cargo test -p victory-loader -- --ignored a_dump`.
     #[test]
+    #[ignore = "suspends every thread; run alone"]
     fn a_dump_of_this_process_is_written_with_its_threads() {
         // A dump suspends every thread: no test may be in `LoadLibraryEx`
         // then (it would hold the loader lock the dump needs).
