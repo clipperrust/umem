@@ -12,6 +12,7 @@
 //! then the host if [`HostPolicy`] allows that DLL, then `Missing`.
 
 #[cfg(any(windows, test))]
+pub mod bink;
 mod dstorage_admission;
 #[cfg(windows)]
 pub mod firstperson;

@@ -39,6 +39,21 @@ pub fn place(blake3_hex: &str, base: usize) {
 /// view; the world map's mouse, the direct mouse camera, keyboard driving
 /// and the vehicle camera. Each checks the build's bytes first.
 pub fn input(blake3_hex: &str, base: usize) {
+    // Vignette and depth of field (`VICTORY_VIGNETTE`, `VICTORY_DOF`, on
+    // unless `0`; the F10 menu switches them live; from ReVIctory).
+    {
+        let on = |name: &str| std::env::var(name).map_or(true, |v| v.trim() != "0");
+        // SAFETY: the mapped title image; no title thread runs yet.
+        let size = unsafe {
+            let nt = base + ((base + 0x3c) as *const u32).read_unaligned() as usize;
+            ((nt + 0x50) as *const u32).read_unaligned() as usize
+        };
+        // SAFETY: as above; each site is compared before it is written.
+        unsafe { victory_loader::postfx::apply_asked(base, size, on("VICTORY_VIGNETTE"), on("VICTORY_DOF")) };
+        // DualSense haptics through its USB audio (`VICTORY_HAPTICS=1`).
+        // SAFETY: as above.
+        unsafe { victory_loader::haptics::apply_asked(base, size) };
+    }
     settings(blake3_hex, base);
     first_person(blake3_hex, base);
     // SAFETY: the mapped title image; no title thread runs yet.

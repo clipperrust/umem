@@ -58,6 +58,7 @@ pub struct Options {
     pub fast_frames: bool,
     pub keyboard_mouse: bool,
     pub invert_mouse: bool,
+    pub skip_intro: bool,
     pub mouse_sensitivity: String,
     pub more: String,
 }
@@ -111,6 +112,7 @@ impl Default for Options {
             fast_frames: true,
             keyboard_mouse: false,
             invert_mouse: false,
+            skip_intro: false,
             mouse_sensitivity: String::new(),
             more: String::new(),
         }
@@ -135,6 +137,7 @@ impl Options {
             low_memory: self.low_memory,
             keyboard_mouse: self.keyboard_mouse,
             invert_mouse: self.invert_mouse,
+            skip_intro: self.skip_intro,
             debug: self.debug,
             ..Self::default()
         }
@@ -308,6 +311,7 @@ impl Options {
             (self.fast_frames && !safe_mode, "VICTORY_FRAME_INTERVAL_MS", "16.667"),
             (self.keyboard_mouse, "VICTORY_CONTROLS", "mnk"),
             (self.invert_mouse, "VICTORY_MOUSE_INVERT_Y", "1"),
+            (self.skip_intro, "VICTORY_SKIP_BINK", "intro"),
             (self.wait_for_gpu && !safe_mode, "VICTORY_LATE_WAIT", "0"),
             (self.async_sharing && !self.wait_for_gpu && !safe_mode, "VICTORY_UMEM_ASYNC", "1"),
             (self.inline_gpu_readback && self.wait_for_gpu, "VICTORY_CARD_INLINE_READBACK", "1"),

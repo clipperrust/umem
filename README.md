@@ -628,7 +628,14 @@ processor numbers are not applied (`VICTORY_AFFINITY`).
 | `VICTORY_SHADER_REPLACE` | With host RT enabled, defaults to the compiled `shader-replace` directory beside the executable or in the build tree. Set a directory to test another build, or `0` to disable replacements. Building the engine compiles the HLSL with DXC when available. |
 | `victory translate <shader archive> --hash <hash> --list` | Prints the program’s runtime translation interface, including user-data dwords, root views and immediate sampler count. |
 | `VICTORY_WAVE32_RETRY=0` | On AMD: a shader refused at 64 lanes is no longer tried again with the 32-lane forms tested on NVIDIA |
-| `VICTORY_DSP_GAIN=0.5` | The audio DSP's convolutions (reverb, speakers in the world: TVs, phone calls), now computed (from Larp), scaled 0 to 4; `VICTORY_DSP_CONVOLVE=0` makes them silent again, as before |
+| `VICTORY_DSP_GAIN=0.5` | The audio DSP's convolutions (reverb, speakers in the world: TVs, phone calls), computed on worker threads (ReVIctory; `VICTORY_DSP_ASYNC=0`, `VICTORY_DSP_THREADS`, Opus likewise `VICTORY_APU_ASYNC=0`, `VICTORY_APU_THREADS`), scaled 0 to 4; `VICTORY_DSP_CONVOLUTION=0` makes them silent as before (`dry`, `samples`, `auto`) |
+| `VICTORY_ULTRAWIDE=1` | True Hor+ field of view for 16:10, 21:9 and 32:9 (on by itself for a non-16:9 `VICTORY_OUTPUT`). Below 4K the interface is scaled to the output instead of drawn at 4K size; above 4K (5120x2160) the back-buffer and render-target pools grow (ReVIctory). Use `VICTORY_OUTPUT` for this, not the F10 resolution row as well |
+| `VICTORY_SKIP_BINK=intro` | Skips the startup intro movie only (`1` every 4K non-looping movie, `all` menu backgrounds too); launcher: Skip the intro movie |
+| `VICTORY_VIGNETTE=0`, `VICTORY_DOF=0` | Turn off the screen-edge vignette and depth of field (F10 switches both live) |
+| `VICTORY_HANG_DUMP=20` | A minidump in `dumps` beside the crash log when the frames stop that many seconds (0 off), and on every crash. `VICTORY_DUMP=0` none, `full` whole memory |
+| `VICTORY_HAPTICS=1` | DualSense haptics: the game's pad-haptics sounds played on the controller's actuators through its USB audio (`VICTORY_HAPTICS_GAIN_DB`, default 8) |
+| `VICTORY_RUMBLE_GAIN=2` | PlayStation pads' rumble strength (0.5 to 8, default 1) |
+| `VICTORY_AMBIENT=0`, `VICTORY_REFLECT_STANDIN=0` | Turn off the no-RT indirect light and reflection stand-ins (interiors, indoor glass, water; ReVIctory). `VICTORY_AMBIENT_KEYS=1` enables F6/F7 level, F8 crease shade, F9 reset (these keys are taken otherwise) |
 
 ## What is different here
 

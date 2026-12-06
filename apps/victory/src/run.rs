@@ -245,6 +245,9 @@ pub fn run(
         inner: &resolver,
         dlls: &dlls,
     };
+    // The title's Bink exports go through the movie skipper when
+    // VICTORY_SKIP_BINK asks for it (bound as before otherwise; ReVIctory).
+    let with_dlls = victory_hle::bink::SkipMovies { inner: &with_dlls };
     let show = |name: &str, report: BindReport| {
         println!(
             "bound          {name}: {} hle, {} host, {} title, {} missing",
@@ -325,13 +328,16 @@ pub fn run(
             None => println!("frame rate: our clock {ms} ms; the title's own rate (30) left as it is"),
         }
     }
-    // The output size and render scale (VICTORY_OUTPUT, VICTORY_RENDER_SCALE,
-    // VICTORY_UPSCALER; each off without it).
+    // The output size, ultrawide aspect and interface scale, render scale
+    // (VICTORY_OUTPUT, VICTORY_ULTRAWIDE, VICTORY_RENDER_SCALE,
+    // VICTORY_UPSCALER; each off without it; from ReVIctory).
     #[cfg(windows)]
     if execute && fsr.is_none() {
         let size = image.info().size_of_image as usize;
+        // (Series S: the title fits its interface to the output itself.)
+        let own_interface = matches!(console, Console::SeriesS);
         // SAFETY: the image stays mapped and nothing of it has run yet.
-        unsafe { victory_loader::resolution::apply_asked(image.base(), size) };
+        unsafe { victory_loader::resolution::apply_asked(image.base(), size, true, own_interface) };
     }
     if !execute {
         println!("not executing (pass --execute to start the title)");
@@ -365,6 +371,11 @@ pub fn run(
     victory_loader::report_crashes();
     victory_loader::set_before_thread_shutdown(victory_hle::known_pipelines::flush);
     victory_loader::log_crashes_to(temp.with_file_name("crashes.log"));
+    // Minidumps beside it: on a crash, and when the frames stop for
+    // VICTORY_HANG_DUMP seconds (20; 0 off) before the title's watchdog fires
+    // (VICTORY_DUMP=0 none, full whole memory; from ReVIctory).
+    victory_loader::write_dumps_to(temp.with_file_name("dumps"));
+    victory_loader::watch_for_hangs(victory_hle::frames_begun);
     victory_hle::runtime::use_console_timers();
     #[cfg(feature = "diagnostics")]
     diagnostics(&image, &cfg);
@@ -588,6 +599,7 @@ impl LateDlls {
                     inner: &old,
                     dlls: &new,
                 };
+                let resolver = victory_hle::bink::SkipMovies { inner: &resolver };
                 for (name, dll) in &new {
                     println!(
                         "title dll      {name} at {:#x} (loaded by the title)",
@@ -807,7 +819,7 @@ fn bvh_builder(image: &victory_loader::LoadedImage, hash: &str) -> Result<()> {
 #[cfg(windows)]
 fn menu_choices(settings: &Path) {
     let value = |key: &str| victory_hle::settings::menu_value(settings, key);
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 4] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 6] = [
         ("prompts", "VICTORY_PROMPTS", |v| match v {
             "xbox" => Some("xbox"),
             "playstation" => Some("playstation"),
@@ -817,6 +829,8 @@ fn menu_choices(settings: &Path) {
         ("ds_triggers", "VICTORY_DS_TRIGGERS", |v| (v == "1").then_some("1")),
         ("perf_overlay", "VICTORY_PERF_OVERLAY", |v| (v == "1").then_some("1")),
         ("display_mode", "VICTORY_BORDERLESS", |v| (v == "borderless").then_some("1")),
+        ("vignette", "VICTORY_VIGNETTE", |v| (v == "0").then_some("0")),
+        ("depth_of_field", "VICTORY_DOF", |v| (v == "0").then_some("0")),
     ];
     for (key, var, to) in vars {
         if std::env::var_os(var).is_some() {

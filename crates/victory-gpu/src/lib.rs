@@ -17,6 +17,8 @@
 
 #[cfg(windows)]
 mod ambient;
+#[cfg(windows)]
+mod live;
 #[cfg(any(windows, test))]
 mod card_compare;
 #[cfg(windows)]

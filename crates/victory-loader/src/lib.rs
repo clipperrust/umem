@@ -28,7 +28,23 @@ pub mod callhook;
 #[cfg(windows)]
 mod console_insn;
 #[cfg(windows)]
+pub mod constant_ring;
+#[cfg(windows)]
+pub mod postfx;
+#[cfg(windows)]
+pub mod title_quality;
+#[cfg(windows)]
 mod crash;
+/// Taken for writing by the dump test, which suspends every thread (no test
+/// may hold the loader lock then).
+#[cfg(all(test, windows))]
+pub(crate) static TEST_LOAD_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+#[cfg(windows)]
+mod minidump;
+#[cfg(windows)]
+pub mod haptics;
+#[cfg(windows)]
+pub use minidump::{watch_for_hangs, write_dumps_to};
 #[cfg(windows)]
 pub mod descriptor_sites;
 #[cfg(windows)]

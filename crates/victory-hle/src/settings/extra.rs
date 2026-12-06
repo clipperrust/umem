@@ -33,6 +33,7 @@ pub(super) struct Start {
 }
 
 const OFF_ON: &[(&str, &str)] = &[("0", "menu.choice.off"), ("1", "menu.choice.on")];
+const ON_OFF: &[(&str, &str)] = &[("1", "menu.choice.on"), ("0", "menu.choice.off")];
 
 /// Every start option, by its key in `LAYOUT` (`+key`).
 pub(super) const STARTS: &[Start] = &[
@@ -63,6 +64,8 @@ pub(super) const STARTS: &[Start] = &[
         values: &[("windowed", "look.display.windowed"), ("borderless", "look.display.borderless")],
         first: Some("VICTORY_BORDERLESS"),
     },
+    Start { key: "vignette", store: Store::Menu, values: ON_OFF, first: Some("VICTORY_VIGNETTE") },
+    Start { key: "depth_of_field", store: Store::Menu, values: ON_OFF, first: Some("VICTORY_DOF") },
     Start { key: "perf_overlay", store: Store::Menu, values: OFF_ON, first: Some("VICTORY_PERF_OVERLAY") },
 
 ];
@@ -168,6 +171,17 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
                 println!("settings       menu: controls.ini not written ({e})");
             }
         }
+    }
+    // Live, as the title's own post-processing reads them each frame.
+    if o.key == "vignette" || o.key == "depth_of_field" {
+        let on = value == "1";
+        if o.key == "vignette" {
+            victory_loader::postfx::set_vignette(on);
+        } else {
+            victory_loader::postfx::set_dof(on);
+        }
+        println!("settings       menu: {} -> {}", o.key, name(o.values[to].1));
+        return;
     }
     if o.key == "display_mode" {
         // Also at once, as Alt+Enter does.

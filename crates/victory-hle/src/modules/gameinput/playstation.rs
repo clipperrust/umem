@@ -709,6 +709,20 @@ pub(super) fn rumble_report(
     rumble_report_with_lightbar(pad, bluetooth, length, low, high, triggers, None)
 }
 
+/// A motor speed times `VICTORY_RUMBLE_GAIN` (0.5 to 8, default 1; from
+/// ReVIctory), at most full speed.
+fn rumble_gain(speed: u16) -> u16 {
+    static GAIN: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    let g = *GAIN.get_or_init(|| {
+        std::env::var("VICTORY_RUMBLE_GAIN")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|g| g.is_finite())
+            .map_or(1.0, |g| g.clamp(0.5, 8.0))
+    });
+    (f32::from(speed) * g).min(f32::from(u16::MAX)) as u16
+}
+
 pub(super) fn rumble_report_with_lightbar(
     pad: Sony,
     bluetooth: bool,
@@ -718,6 +732,7 @@ pub(super) fn rumble_report_with_lightbar(
     triggers: Triggers,
     lightbar: Option<[u8; 3]>,
 ) -> Vec<u8> {
+    let (low, high) = (rumble_gain(low), rumble_gain(high));
     let (low, high) = ((low >> 8) as u8, (high >> 8) as u8);
     let min_usb = if pad == Sony::DualSense && lightbar.is_some() {
         48

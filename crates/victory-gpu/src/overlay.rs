@@ -187,6 +187,11 @@ pub(crate) fn hide_top() {
 }
 
 /// Whether a panel is to be drawn.
+/// Whether the settings menu (the middle panel) shows: it takes the keys.
+pub(crate) fn menu_shown() -> bool {
+    SLOTS[Place::Middle as usize].shown.load(Ordering::Acquire)
+}
+
 pub(crate) fn shown() -> bool {
     SHOWN.load(Ordering::Acquire)
 }
