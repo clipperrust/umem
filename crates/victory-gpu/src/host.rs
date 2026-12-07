@@ -1134,6 +1134,7 @@ fn create() -> windows::core::Result<Host> {
             crate::tdr::log();
         }
         let device = device.ok_or_else(windows::core::Error::empty)?;
+        victory_core::checkpoint::reach(victory_core::checkpoint::Checkpoint::DeviceMade);
         // Before anything is made with it (`VICTORY_RECORD`).
         #[cfg(feature = "diagnostics")]
         crate::replay::record::from_env(&device);
@@ -10780,6 +10781,7 @@ impl Host {
                 None => (factory.CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?.cast::<IDXGISwapChain3>()?, None),
             };
             crate::window::shown(hwnd, &swap_chain);
+            victory_core::checkpoint::reach(victory_core::checkpoint::Checkpoint::SwapChainMade);
             let copy = self.new_list()?;
             copy.close();
             tracing::info!(width, height, format = format.0, "presenting to a window");

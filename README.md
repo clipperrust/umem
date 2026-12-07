@@ -42,7 +42,7 @@ Everything here is off by default or only measures, until a run says it helps.
 
 | What | Switch | State |
 |---|---|---|
-| Every shader translated ahead of time, for this PC's GPU or another's | `victory shaders --gpu`, `play.ps1 -Prepare` | 99.9% of the title's 26,099 programs on NVIDIA, 100% on AMD (translated, not yet validated on Windows); left: 26 wave64 compute shaders on NVIDIA, of which `-Wave64` (`VICTORY_WAVE_WIDE=safe`, the launcher's "Particle shaders on NVIDIA") translates 24 with bounded meetings of the two host waves (off by default until a run has measured it). The 195 voxelization pipelines (the console's merged geometry stage) translate to a host vertex and geometry shader |
+| Every shader translated ahead of time, for this PC's GPU or another's | `victory shaders --gpu`, `play.ps1 -Prepare` | Of the 25,889 distinct programs: 100% on AMD, 25,885 (99.98%) on NVIDIA; all pass Microsoft's validator (dxv) except 71 mesh shaders over D3D12's 32 KiB of outputs, which are cut per pipeline to what the pixel stage declares (all but one pixel shader's pairings then fit). Not yet run on Windows. The 22 wave64 compute shaders no other form gives are translated with bounded meetings of the two host waves by default (`VICTORY_WAVE_WIDE=0` leaves them untranslated, as before; untried on a GPU). Left on NVIDIA: 2 decal-trail programs (a barrier in a wave-wide branch of a 512-thread group) and 2 triangle-clip programs (their own 32 KiB of LDS leaves no room for the meetings). The 195 voxelization pipelines (the console's merged geometry stage) translate to a host vertex and geometry shader |
 | A leak fixed: placed textures' filler set grew for the whole run | — | on |
 | Host lists' allocators made afresh (they held 9 GB) | `VICTORY_ALLOCATOR_TRIM` | off, in `-Memory` |
 | A commit reserve: an allocation Windows refuses at its limit is tried again instead of ending the run | `VICTORY_COMMIT_RESERVE_MB` | off, 512 in `-Memory` |
@@ -358,6 +358,32 @@ scripts\play.ps1 -Exe <path of your copy's executable>
 - `-More @{VICTORY_...='...'}` passes other settings.
 - `-LogTo <folder>`: `victory.exe` writes its output to `output.txt` and its
   log to `log.txt` there (what the launcher's test run uses).
+
+`-Safe` and `VICTORY_SAFE=1` (any way of starting `victory`) set the same
+`safe` preset of `scripts/play-presets.json`. A switch you set yourself wins
+over it, so groups come back one at a time.
+
+### First test run of a new build
+
+Each step: about 30 minutes in the same area, three runs if it crashes.
+Note the minutes to a crash or hang, and send `log.txt`, `crashes.log` and
+the newest file in `dumps\`. Crash and hang reports name the last
+checkpoint reached (image loaded, hooks placed, device made, swap chain
+made, first frame, first world frame); the log has each with its time.
+
+| Step | Run with | Minutes to crash/hang | Last checkpoint | Notes |
+|---|---|---|---|---|
+| 1 | `-Safe` | | | |
+| 2 | `-Safe -More @{VICTORY_SUBRENDER_WORKERS='8'}` (Larp's 8 recording threads) | | | |
+| 3 | step 2 + `VICTORY_TITLE_HOOKS='1'; VICTORY_FINALS='1'` | | | |
+| 4 | step 3 + `VICTORY_INPUT_HOOKS='1'; VICTORY_NO_MODS='0'` (F10 menu, mouse, mods) | | | |
+| 5 | no `-Safe` (everything default) | | | |
+| 6 | step 5 + `VICTORY_HOST_RT='1'` (hardware ray tracing) | | | |
+| 7 | step 5 + `-Umem place` | | | |
+
+The first step that crashes names the group to look at. Run
+`scripts\play.ps1 -Prepare` before step 1 so pipeline builds do not count as
+hangs.
 
 ### Before the first run: every shader ahead of time
 

@@ -644,9 +644,17 @@ impl HostPipeline {
                 return None;
             }
         };
+        // A mesh stage whose outputs pass D3D12's 32 KiB: cut to what the
+        // pixel stage declares (`Shader::mesh_for_pixel`).
+        let mesh_cut = mesh.zip(find("pixel")).and_then(|(ms, ps)| ms.mesh_for_pixel(ps));
         // 0 the first stage (vertex, mesh or compute), 1 the pixel stage, 2
         // the geometry stage.
         let code = |i: usize| {
+            if i == 0
+                && let Some(cut) = &mesh_cut
+            {
+                return D3D12_SHADER_BYTECODE { pShaderBytecode: cut.as_ptr().cast(), BytecodeLength: cut.len() };
+            }
             let stage = match i {
                 0 => stages.first(),
                 1 => stages.iter().find(|s| s.1 == D3D12_SHADER_VISIBILITY_PIXEL),

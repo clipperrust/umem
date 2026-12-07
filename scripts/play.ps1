@@ -34,7 +34,7 @@
 # -Umem         the unified-memory plan (VICTORY_UMEM): shadow (counted and learned, nothing placed; what
 #               -Memory turns on) or place (also applied: copies the plan learned in earlier runs put in
 #               place or in the BAR are made there; the first run with it only learns). New, not run yet.
-# -Wave64       VICTORY_WAVE_WIDE=safe: the 64-lane compute programs (GPU particles, decals, water) that no
+# -Wave64       VICTORY_WAVE_WIDE=safe (now the default; kept for old scripts): the 64-lane compute programs (GPU particles, decals, water) that no
 #               other form gives on a GPU of 32-lane waves (NVIDIA) are translated with their branches taken
 #               by the whole console wave, the two halves of a console wave meeting through a bounded wait
 #               of their own (a meeting that does not come gives up: wrong results, no lost GPU). 24 of 26.

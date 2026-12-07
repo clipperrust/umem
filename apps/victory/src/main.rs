@@ -20,6 +20,7 @@ mod pipelines;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
 mod run;
+mod safe;
 mod shader;
 #[cfg(windows)]
 mod subrender;
@@ -290,7 +291,11 @@ fn preparation_workers(proposed: usize) -> usize {
 }
 
 fn main() -> Result<()> {
+    // Before any thread: it sets switches.
+    let safe = safe::apply();
+    victory_core::checkpoint::start();
     victory_core::logging::init("info");
+    safe::report(safe.as_deref());
     // The audio recorder `run` starts for `VICTORY_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]
     if victory_hle::modules::audio::capture::child() {

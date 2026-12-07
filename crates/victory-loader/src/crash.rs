@@ -108,10 +108,12 @@ pub fn note_title_output(line: &str) {
 /// The kept lines, one per report line; nothing if another thread holds
 /// them (it may be the one that faulted).
 fn title_output() -> String {
+    // How far the run got (`victory_core::checkpoint`): no lock.
+    let reached = format!("  last checkpoint: {}\n", victory_core::checkpoint::last());
     let Ok(said) = SAID.try_lock() else {
-        return String::new();
+        return reached;
     };
-    said.iter().map(|l| format!("  title said: {l}\n")).collect()
+    reached + &said.iter().map(|l| format!("  title said: {l}\n")).collect::<String>()
 }
 
 /// Installs the handlers; call once before running title code.

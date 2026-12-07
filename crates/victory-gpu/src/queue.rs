@@ -922,6 +922,29 @@ static FRAMES: AtomicU64 = AtomicU64::new(0);
 static ON_PRESENT: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 
 /// Sets what is called after each present.
+/// Start-up checkpoints at a present: the first frame, and the first with
+/// over [`WORLD_DRAWS`] draws (the world, not a menu or a loading screen).
+fn checkpoints(frame: u64) {
+    use victory_core::checkpoint::{Checkpoint, reach};
+    const WORLD_DRAWS: u64 = 1000;
+    static SEEN: AtomicU64 = AtomicU64::new(0);
+    static WORLD: AtomicBool = AtomicBool::new(false);
+    if frame == 1 {
+        reach(Checkpoint::FirstFrame);
+    }
+    if WORLD.load(Ordering::Relaxed) {
+        return;
+    }
+    #[cfg(windows)]
+    let drawn = crate::draw::drawn();
+    #[cfg(not(windows))]
+    let drawn = 0u64;
+    if drawn.saturating_sub(SEEN.swap(drawn, Ordering::Relaxed)) > WORLD_DRAWS {
+        WORLD.store(true, Ordering::Relaxed);
+        reach(Checkpoint::FirstWorldFrame);
+    }
+}
+
 pub fn on_present(hook: fn()) {
     let _ = ON_PRESENT.set(hook);
 }
@@ -969,6 +992,7 @@ extern "system" fn present(
         release_held(forces());
     }
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    checkpoints(frame);
     if frame.is_power_of_two() {
         let (draws, dispatches) = crate::list::take_counts();
         #[cfg(windows)]

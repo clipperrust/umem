@@ -166,6 +166,50 @@ impl Shader {
         self.translated_as(false)
     }
 
+    /// This mesh shader translated for a pipeline with pixel shader `ps`,
+    /// when its outputs pass D3D12's 32 KiB and `ps` declares less of them
+    /// (`victory_shader::emit::mesh_keep_for`): only what `ps` declares,
+    /// with the same bindings. `None`: use [`Self::translated`] as it is.
+    /// Made once per mesh shader and set of kept outputs.
+    #[cfg(windows)]
+    pub(crate) fn mesh_for_pixel(&self, ps: &Shader) -> Option<Arc<Vec<u8>>> {
+        use std::collections::HashMap;
+        use victory_shader::emit::{MESH_OUTPUT_LIMIT, interface, mesh_keep_for, mesh_output_size, translate_mesh_keeping};
+        type Made = HashMap<(String, String), Option<Arc<Vec<u8>>>>;
+        static MADE: std::sync::Mutex<Option<Made>> = std::sync::Mutex::new(None);
+        let ms = self.translated()?;
+        let keep = mesh_keep_for(&ms.host.dxil, &ps.translated()?.host.dxil)?;
+        let key = (self.hash.clone(), format!("{keep:?}"));
+        if let Some(made) = MADE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().get(&key) {
+            return made.clone();
+        }
+        let before = mesh_output_size(&ms.host.dxil).unwrap_or(0);
+        let made = match translate_mesh_keeping(&self.container, keep) {
+            Ok(t) if interface(&t) != interface(&ms.host) => {
+                tracing::warn!(hash = %self.hash, pixel = %ps.hash, "mesh outputs cut for a pixel stage: bindings differ, not used");
+                None
+            }
+            Ok(t) => {
+                let after = mesh_output_size(&t.dxil).unwrap_or(u64::MAX);
+                tracing::info!(
+                    hash = %self.hash,
+                    pixel = %ps.hash,
+                    before,
+                    after,
+                    fits = after <= MESH_OUTPUT_LIMIT,
+                    "mesh outputs cut to what the pixel stage declares"
+                );
+                (after < before).then(|| Arc::new(t.dxil))
+            }
+            Err(e) => {
+                tracing::warn!(hash = %self.hash, error = %e, "mesh outputs cut for a pixel stage: no translation");
+                None
+            }
+        };
+        MADE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(key, made.clone());
+        made
+    }
+
     /// [`Self::translated`], or with `es` a vertex shader's translation as
     /// the export program of a pipeline with a geometry stage.
     pub(crate) fn translated_as(&self, es: bool) -> Option<&Translated> {

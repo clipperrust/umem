@@ -443,13 +443,122 @@ pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
     translate_stage(container, None)
 }
 
+thread_local! {
+    /// Pixel inputs marked unread were left out of this translation.
+    static UNREAD_DROPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Translate pixel programs with every input they declare.
+    static KEEP_UNREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Each element's read mask (byte 25 of its 32) in a signature part.
+fn read_masks(part: &[u8], count: usize) -> Option<Vec<u8>> {
+    let base = crate::dxbc::u32_at(part, 4).ok()? as usize;
+    (0..count).map(|i| part.get(base + 32 * i + 25).copied()).collect()
+}
+
+/// A mesh program translated for a pipeline whose pixel stage declares only
+/// `keep` (semantic name and index) of its vertex outputs: the others are
+/// left out, so outputs past D3D12's 32 KiB ([`mesh_output_size`]) can fit.
+/// Bindings and user data are those of [`translate_stage`]'s translation.
+pub fn translate_mesh_keeping(container: &[u8], keep: Vec<(String, u32, u8, u8)>) -> Result<HostShader, ShaderError> {
+    lower::with_mesh_keep(keep, || translate_stage(container, Some(HwStage::Ms)))
+}
+
+/// A translated mesh shader's outputs in bytes as D3D12 measures them
+/// against [`MESH_OUTPUT_LIMIT`] (`None`: not a mesh shader).
+pub fn mesh_output_size(dxil: &[u8]) -> Option<u64> {
+    let c = Container::parse(dxil).ok()?;
+    let psv = c.part(FourCC::PSV0)?.data;
+    let size = u32::from_le_bytes(psv.get(..4)?.try_into().ok()?) as usize;
+    let info = psv.get(4..4 + size)?;
+    // PSV shader kind 13: mesh.
+    if info.len() < 25 || info[24] != 13 {
+        return None;
+    }
+    let max_vertices = u32::from(u16::from_le_bytes([info[12], info[13]]));
+    let max_primitives = u32::from(u16::from_le_bytes([info[14], info[15]]));
+    let outputs = signature(c.part(FourCC::OSG1)?.data).ok()?;
+    let prims = match c.part(FourCC::PSG1) {
+        Some(p) => signature(p.data).ok()?,
+        None => Vec::new(),
+    };
+    Some(container::mesh_output_bytes(&outputs, &prims, max_vertices, max_primitives))
+}
+
+/// D3D12's cap on a mesh shader's outputs, in bytes.
+pub const MESH_OUTPUT_LIMIT: u64 = container::MESH_OUTPUT_LIMIT;
+
+/// The vertex outputs a pipeline of mesh shader `ms` and pixel shader `ps`
+/// (both translated) needs, if `ms`'s outputs pass [`MESH_OUTPUT_LIMIT`] and
+/// `ps` declares less: semantic name, index, and the first column and the
+/// one past the last that `ps` declares, for [`translate_mesh_keeping`].
+pub fn mesh_keep_for(ms: &[u8], ps: &[u8]) -> Option<Vec<(String, u32, u8, u8)>> {
+    if mesh_output_size(ms)? <= MESH_OUTPUT_LIMIT {
+        return None;
+    }
+    let read = |dxil: &[u8], fourcc| -> Option<Vec<container::SigElement>> {
+        let c = Container::parse(dxil).ok()?;
+        c.part(fourcc).map_or(Some(Vec::new()), |p| signature(p.data).ok())
+    };
+    let inputs = read(ps, FourCC::ISG1)?;
+    let outputs = read(ms, FourCC::OSG1)?;
+    let declared = |o: &container::SigElement| {
+        inputs.iter().find(|i| i.name.eq_ignore_ascii_case(&o.name) && i.index == o.index)
+    };
+    let mut less = false;
+    let mut keep = Vec::new();
+    for o in outputs.iter().filter(|o| o.kind == 0) {
+        match declared(o) {
+            Some(i) => {
+                // The input's columns, within the output's.
+                let start = i.col.clamp(o.col, o.col + o.cols - 1);
+                let end = (i.col + i.cols).clamp(start + 1, o.col + o.cols);
+                less |= start > o.col || end < o.col + o.cols;
+                keep.push((o.name.clone(), o.index, start, end));
+            }
+            None => less = true,
+        }
+    }
+    less.then_some(keep)
+}
+
+/// The user (non system-value) elements of a container's input (`ISG1`) or
+/// output (`OSG1`) signature: semantic name and index.
+pub fn user_semantics(dxil: &[u8], input: bool) -> Option<Vec<(String, u32)>> {
+    let c = Container::parse(dxil).ok()?;
+    let fourcc = if input { FourCC::ISG1 } else { FourCC::OSG1 };
+    let elements = c.part(fourcc).map_or(Ok(Vec::new()), |p| signature(p.data)).ok()?;
+    Some(elements.into_iter().filter(|e| e.kind == 0).map(|e| (e.name, e.index)).collect())
+}
+
+/// The user elements of a container's input (`ISG1`) or output (`OSG1`)
+/// signature: semantic name, index, first column and the column past its
+/// last (what pipeline linking compares).
+pub fn user_columns(dxil: &[u8], input: bool) -> Option<Vec<(String, u32, u8, u8)>> {
+    let c = Container::parse(dxil).ok()?;
+    let fourcc = if input { FourCC::ISG1 } else { FourCC::OSG1 };
+    let elements = c.part(fourcc).map_or(Ok(Vec::new()), |p| signature(p.data)).ok()?;
+    Some(elements.into_iter().filter(|e| e.kind == 0).map(|e| (e.name, e.index, e.col, e.col + e.cols)).collect())
+}
+
 /// [`translate`] of the program of `stage` in the container; `None`: its
 /// vertex, pixel, compute, mesh or geometry program. A vertex shader's
 /// container carries an export program ([`HwStage::Es`]) beside the plain
 /// one for pipelines with a geometry stage (`crate::merged`): the vertex
 /// shader of such a pipeline is the translation of that one.
 pub fn translate_stage(container: &[u8], stage: Option<HwStage>) -> Result<HostShader, ShaderError> {
+    UNREAD_DROPPED.set(false);
     let first = translate_retried(container, stage);
+    // A pixel program that left out the inputs its console compiler marks
+    // unread and then read one after all: as it was, with every input.
+    let first = if first.is_err() && UNREAD_DROPPED.get() {
+        KEEP_UNREAD.set(true);
+        let again = translate_retried(container, stage);
+        KEEP_UNREAD.set(false);
+        again
+    } else {
+        first
+    };
     // On an AMD RDNA host (64-lane waves, 32 too): a program that does not
     // translate for 64 lanes is translated once more with the forms for 32
     // lanes, the ones tested on NVIDIA (from larp-amd). Every program that
@@ -673,10 +782,12 @@ pub fn emit(
                 [0x58, 0x1d, 0xab, 0x2c, 0xd8, 0xbc, 0xf2, 0x2e, 0x5c, 0x96, 0x4b, 0x98, 0xe9, 0x03, 0x48, 0xd1]
                     | [0x24, 0x31, 0xbb, 0xe7, 0xdc, 0x15, 0x4a, 0xd7, 0x59, 0xd2, 0x0b, 0xc9, 0x54, 0x82, 0x9c, 0x1c]
             );
-        // `VICTORY_WAVE_WIDE=safe`: the forms as without it, then, for a program none of
-        // them gives, its branches wave-wide with the halves meeting through a bounded wait of
-        // their own (`lower::with_pair_syncs`), which cannot hold the card.
-        let wide_safe = wide_option.as_ref().is_some_and(|v| v == "safe");
+        // Unset or `VICTORY_WAVE_WIDE=safe`: the other forms first, then, for a program none
+        // of them gives, its branches wave-wide with the halves meeting through a bounded wait
+        // of their own (`lower::with_pair_syncs`), which cannot hold the card. Without it
+        // those programs do not translate and their draws are dropped. `0` (or any other
+        // value) leaves the bounded form out.
+        let wide_safe = wide_option.as_ref().is_none_or(|v| v == "safe");
         let wide_on = match &wide_option {
             None => scene_kernel,
             Some(_) if wide_safe => scene_kernel,
@@ -685,7 +796,7 @@ pub fn emit(
         // A single guest wave can iterate an active-lane loop until both host
         // halves have finished. The precise latch and convergence conditions
         // for the driver compute route are checked by widen().
-        let driver_loop = wide_option.is_none()
+        let driver_loop = wide_safe
             && c.part(FourCC::DXIL).is_none()
             && c.part(FourCC::ACCC).is_some()
             && matches!(&original, Err(ShaderError::Unsupported { what, .. })
@@ -970,6 +1081,44 @@ fn emit_program(
     let pixel = native.stage == HwStage::Ps;
     let mut inputs = sig(FourCC::ISG1)?;
     let mut outputs = sig(FourCC::OSG1)?;
+    // A pixel program declares no input its console compiler marks unread
+    // (read mask 0), and each other one from its first to its last read
+    // channel: the stage before need not write the rest, which lets a mesh
+    // stage past D3D12's 32 KiB of outputs leave it out (`mesh_keep_for`).
+    // 16-bit ones share dwords and stay. A read outside what is declared
+    // fails the translation, which is made again with every input as the
+    // console declares it (`translate_stage`).
+    if pixel
+        && !KEEP_UNREAD.get()
+        && let Some(part) = c.part(FourCC::ISG1)
+        && let Some(reads) = read_masks(part.data, inputs.len())
+        // Masks filled in: some input is marked read.
+        && reads.iter().zip(&inputs).any(|(&r, e)| e.kind == 0 && r != 0)
+    {
+        let before = inputs.len();
+        let mut cut = false;
+        let mut k = 0;
+        inputs.retain_mut(|e| {
+            let read = reads[k];
+            k += 1;
+            if e.kind != 0 || e.half {
+                return true;
+            }
+            if read == 0 {
+                return false;
+            }
+            let (first, end) = (read.trailing_zeros() as u8, 8 - read.leading_zeros() as u8);
+            if first >= e.col && end <= e.col + e.cols && (first, end) != (e.col, e.col + e.cols) {
+                e.col = first;
+                e.cols = end - first;
+                cut = true;
+            }
+            true
+        });
+        if cut || inputs.len() < before {
+            UNREAD_DROPPED.set(true);
+        }
+    }
     // An export or geometry program's LDS accesses that are its I/O.
     let merged = crate::merged::analyze(p, native.stage)?;
     // A geometry program's inputs carry the modes of the vertex outputs
@@ -3073,7 +3222,8 @@ mod barycentric_tests {
         let shader = pixel_with_inputs(&words, PERSP_CENTER, &[xy, zw]).unwrap();
         let c = Container::parse(&shader.dxil).unwrap();
         let psv = c.part(FourCC::PSV0).unwrap().data;
-        for columns in [0x42, 0x62] {
+        // NORMAL is declared from z up to what is read (z alone).
+        for columns in [0x42, 0x61] {
             let record = [1, 0, columns, 0, 3, 1];
             assert!(psv.windows(record.len()).any(|w| w == record));
         }
@@ -3353,12 +3503,12 @@ mod barycentric_tests {
         assert_eq!(inputs.iter().filter(|e| e.kind == 28).count(), 1);
         validate(&shader);
     }
-    /// The `PSV0` interpolation mode of TEXCOORD0 (row 0, x-w, float).
+    /// The `PSV0` interpolation mode of TEXCOORD0 (row 0 from x, float; as
+    /// many columns as the program reads).
     fn texcoord_mode(shader: &HostShader) -> u8 {
         let c = Container::parse(&shader.dxil).unwrap();
         let psv = c.part(FourCC::PSV0).unwrap().data;
-        let row = [1, 0, 0x44, 0, 3];
-        let at = psv.windows(5).position(|w| w == row).unwrap();
+        let at = psv.windows(5).position(|w| w[..2] == [1, 0] && w[2] & 0xF0 == 0x40 && w[3..] == [0, 3]).unwrap();
         psv[at + 5]
     }
 

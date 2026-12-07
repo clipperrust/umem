@@ -133,6 +133,8 @@ pub(super) fn lower_counted(parts: &Parts, counted: bool) -> Result<Lowered, Sha
 }
 
 const TWO_PI: f32 = std::f32::consts::TAU;
+/// The most group-shared memory a host program may declare, in bytes (D3D12).
+const GROUP_SHARED_LIMIT: u64 = 32 * 1024;
 /// `s_sendmsg` id of a mesh or NGG stage's output allocation request.
 const GS_ALLOC_REQ: u16 = 9;
 /// `s_sendmsg` id that ends a pixel wave's ordered section.
@@ -1701,6 +1703,25 @@ pub fn set_thread_max_wave(lanes: Option<u32>) {
     THREAD_MAX_WAVE.set(lanes);
 }
 
+thread_local! {
+    /// See [`with_mesh_keep`].
+    static MESH_KEEP: std::cell::RefCell<Option<Vec<(String, u32, u8, u8)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `translate` with a mesh program's vertex outputs cut to `keep`
+/// (semantic name, index, first column and the one past the last kept; system
+/// values always stay), put back after, a panic's way out too.
+pub(super) fn with_mesh_keep<R>(keep: Vec<(String, u32, u8, u8)>, translate: impl FnOnce() -> R) -> R {
+    struct Back(Option<Vec<(String, u32, u8, u8)>>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            MESH_KEEP.set(self.0.take());
+        }
+    }
+    let _back = Back(MESH_KEEP.replace(Some(keep)));
+    translate()
+}
+
 /// Runs `translate` with the forms for 32-lane waves on an AMD RDNA host
 /// (whose widest waves are 64 lanes and which runs waves of 32 too): the
 /// worker's override as it was is put back after.
@@ -1935,6 +1956,31 @@ impl<'a> Lower<'a> {
         let mut s = Shader::new(x.native.stage == HwStage::Ps);
         s.inputs = x.inputs.clone();
         s.outputs = x.outputs.clone();
+        // A mesh program translated for one pipeline: only the vertex
+        // outputs its pixel stage declares, and every system value
+        // ([`with_mesh_keep`]). An export to a dropped element finds none
+        // and is not stored.
+        if x.native.stage == HwStage::Ms {
+            MESH_KEEP.with_borrow(|keep| {
+                let Some(keep) = keep else { return };
+                s.outputs.retain_mut(|o| {
+                    if o.kind != 0 {
+                        return true;
+                    }
+                    let Some(&(_, _, start, end)) =
+                        keep.iter().find(|(n, i, _, _)| n.eq_ignore_ascii_case(&o.name) && *i == o.index)
+                    else {
+                        return false;
+                    };
+                    // The columns the pixel stage declares.
+                    if start >= o.col && end <= o.col + o.cols && start < end {
+                        o.col = start;
+                        o.cols = end - start;
+                    }
+                    true
+                });
+            });
+        }
         let insts = || p.blocks.iter().flat_map(|b| &b.insts);
         let writes_uavs = insts().any(|i| {
             matches!(i.fields, Fields::Image { .. } | Fields::Buffer { .. })
@@ -3009,6 +3055,25 @@ impl<'a> Lower<'a> {
             self.exit(b)?;
         }
         self.fill_phis()?;
+        // A pixel program declares each input only up to the last channel
+        // it reads: what it declares must be within what the stage before
+        // writes, so a smaller declaration links with more of them (a mesh
+        // stage cut to its pixel stage's columns, `MESH_KEEP`).
+        if self.x.native.stage == HwStage::Ps {
+            for e in &mut self.s.inputs {
+                let read = 8 - e.usage.leading_zeros() as u8;
+                if e.kind == 0 && e.usage != 0 && read < e.cols {
+                    e.cols = read;
+                }
+            }
+        }
+        // D3D12's group-shared memory cap: the program's own LDS plus what a
+        // form added (exchange dwords, pair counters) must fit, or the driver
+        // refuses the pipeline. Checked last, so any other refusal (which
+        // picks the next form) is the one reported.
+        if u64::from(self.s.lds_dwords) * 4 > GROUP_SHARED_LIMIT {
+            return Err(unsupported(0, "group-shared memory past the host's 32 KiB"));
+        }
         let user_data = self.user_reads.values().copied().collect();
         self.s.samplers = self.samplers.len() as u32;
         let root_cbvs = self.s.root_cbvs.iter().map(|r| r.0).collect();
@@ -13523,8 +13588,10 @@ impl<'a> Lower<'a> {
                 .iter()
                 .any(|o| o.param & 0x80 == 0 && o.usage != Usage::Other(0) && u32::from(o.row) == r)
         };
+        // All the program's outputs, not those a pipeline kept: the row is
+        // the same in every translation of it.
         let free: std::collections::BTreeSet<u32> = self
-            .s
+            .x
             .outputs
             .iter()
             .filter(|o| o.kind == 0)

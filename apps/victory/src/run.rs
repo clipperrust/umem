@@ -157,6 +157,7 @@ pub fn run(
     let image_name = prepared.file_name();
     drop(prepared);
     drop(original);
+    victory_core::checkpoint::reach(victory_core::checkpoint::Checkpoint::ImageLoaded);
     victory_hle::runtime::set_main_image(image.base());
     victory_hle::runtime::set_image_path(image.base(), exe);
     println!(
@@ -277,6 +278,7 @@ pub fn run(
         victory_hle::settings::load(settings_file.clone());
         crate::hooks::place(&hash, image.base());
         crate::hooks::input(&hash, image.base());
+        victory_core::checkpoint::reach(victory_core::checkpoint::Checkpoint::HooksPlaced);
         // Hardware ray tracing (`VICTORY_HOST_RT=1`, from Larp): the title's
         // structures are host DXR structures.
         if victory_shader::emit::sites::host_rt() {

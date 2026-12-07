@@ -39,6 +39,11 @@ pub fn place(blake3_hex: &str, base: usize) {
 /// view; the world map's mouse, the direct mouse camera, keyboard driving
 /// and the vehicle camera. Each checks the build's bytes first.
 pub fn input(blake3_hex: &str, base: usize) {
+    // `VICTORY_INPUT_HOOKS=0` (the safe preset): none of these.
+    if std::env::var("VICTORY_INPUT_HOOKS").is_ok_and(|v| v.trim() == "0") {
+        println!("input hooks: off (VICTORY_INPUT_HOOKS=0): no F10 menu, mouse hooks, post-processing patches");
+        return;
+    }
     // Vignette and depth of field (`VICTORY_VIGNETTE`, `VICTORY_DOF`, on
     // unless `0`; the F10 menu switches them live; from ReVIctory).
     {
