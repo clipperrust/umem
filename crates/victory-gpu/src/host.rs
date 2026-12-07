@@ -1135,6 +1135,11 @@ fn create() -> windows::core::Result<Host> {
         }
         let device = device.ok_or_else(windows::core::Error::empty)?;
         victory_core::checkpoint::reach(victory_core::checkpoint::Checkpoint::DeviceMade);
+        if !cfg!(test)
+            && !(cfg!(feature = "diagnostics") && crate::switch::on("VICTORY_D3D12_WARP"))
+        {
+            check_title_raytracing(&device);
+        }
         // Before anything is made with it (`VICTORY_RECORD`).
         #[cfg(feature = "diagnostics")]
         crate::replay::record::from_env(&device);
@@ -1246,6 +1251,30 @@ fn create() -> windows::core::Result<Host> {
             fallback_view: OnceLock::new(),
             fallback_sampler: OnceLock::new(),
         })
+    }
+}
+
+/// Reject unsupported title adapters before the first 3D scene, keeping
+/// shader preparation (which uses its own device) and diagnostics WARP usable.
+fn check_title_raytracing(device: &ID3D12Device) {
+    // The launcher displays an adapter-specific message for this status.
+    const EXIT_UNSUPPORTED_GPU: i32 = 78;
+    let Some(tier) = crate::rt::raytracing_tier(device) else {
+        tracing::warn!("host device: could not query DirectX Raytracing support");
+        return;
+    };
+    let hardware = victory_shader::emit::sites::host_rt();
+    if hardware && tier.0 < D3D12_RAYTRACING_TIER_1_1.0 {
+        tracing::error!(tier = tier.0, "Hardware ray tracing needs DXR tier 1.1. Turn off Hardware ray tracing in the launcher or set VICTORY_HOST_RT=0.");
+        std::process::exit(EXIT_UNSUPPORTED_GPU);
+    }
+    if tier == D3D12_RAYTRACING_TIER_NOT_SUPPORTED {
+        if crate::switch::on("VICTORY_ALLOW_NO_RT") {
+            tracing::warn!("host device: no DXR, continuing with VICTORY_ALLOW_NO_RT=1. Mesh shaders and the other GPU requirements still apply.");
+        } else {
+            tracing::error!("Unsupported GPU: no DirectX Raytracing (DXR). Use a DXR-capable GPU or set VICTORY_ALLOW_NO_RT=1 for an unsupported test with Hardware ray tracing off.");
+            std::process::exit(EXIT_UNSUPPORTED_GPU);
+        }
     }
 }
 
@@ -11171,6 +11200,7 @@ impl Host {
                 )
                 .and_then(|()| {
                     let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
+                    crate::residency::prioritize(&self.device, b);
                     resident(&self.device, b)?;
                     mapped(&self.device)?;
                     b.Map(0, None, Some(&mut data))
@@ -11224,7 +11254,10 @@ impl Host {
         if let Some(b) = &buffer {
             crate::book::made(b, || "an unordered access buffer".into());
         }
-        let made = made.and_then(|()| buffer.as_ref().map_or(Ok(()), |b| resident(&self.device, b))).and_then(|()| mapped(&self.device));
+        let made = made.and_then(|()| buffer.as_ref().map_or(Ok(()), |b| {
+            crate::residency::prioritize(&self.device, b);
+            resident(&self.device, b)
+        })).and_then(|()| mapped(&self.device));
         match made {
             Ok(()) => buffer,
             Err(e) => {

@@ -744,6 +744,9 @@ impl Launcher {
                     .try_wait()
                     .context("Could not check the engine process")?
                 {
+                    if status.code() == Some(78) {
+                        bail!("The selected GPU does not meet the DirectX Raytracing requirements. Open the session log for the detected capability and available options.");
+                    }
                     if !status.success() {
                         bail!(
                             "The engine exited with {status}. Open the session logs for details."

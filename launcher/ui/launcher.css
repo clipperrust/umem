@@ -281,7 +281,6 @@ h2 { font-size: 18px; font-weight: 680; letter-spacing: -0.025em; }
 .update-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
 #update-error { color: var(--error); }
 .update-notice { color: #d3f1ff; border-color: #3a647a; background: #172b3c; }
-#session-error { margin: 10px 0 5px; color: var(--error); }
 .notice, .session { margin-top: 16px; }
 .technical-tools { margin-top: 16px; padding: 16px 19px; background: var(--panel); }
 .technical-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 12px; }

@@ -774,6 +774,38 @@ fn queue_drag(dx: i32, dy: i32, prev_norm: [f32; 2], cur_norm: [f32; 2]) {
     }
 }
 
+/// On the HID thread, use the last confirmed map-camera update without
+/// reading title-owned pointers from another thread.
+pub(crate) fn touchpad_map_active() -> bool {
+    let last = LAST_MAP_UPDATE_US.load(Ordering::Acquire);
+    last != 0 && now_us().saturating_sub(last) <= MAP_UPDATE_STALE_US && !crate::settings::is_open()
+}
+
+pub(crate) fn on_touchpad([x, y]: [f32; 2], zoom: i32) {
+    if (x == 0.0 && y == 0.0 && zoom == 0) || !touchpad_map_active() {
+        return;
+    }
+    CURSOR_ACTIVE.store(false, Ordering::Relaxed);
+    CURSOR_NX.store(0.5_f32.to_bits(), Ordering::Relaxed);
+    CURSOR_NY.store(0.5_f32.to_bits(), Ordering::Relaxed);
+    if x != 0.0 || y != 0.0 {
+        let mut slot = lock(&DRAG_STEP);
+        let step = slot.get_or_insert(DragStep {
+            prev_norm: [0.5, 0.5],
+            cur_norm: [0.5, 0.5],
+            dx_px: 0,
+            dy_px: 0,
+        });
+        step.cur_norm[0] = (step.cur_norm[0] + x).clamp(0.05, 0.95);
+        step.cur_norm[1] = (step.cur_norm[1] + y).clamp(0.15, 0.95);
+        step.dx_px = step.dx_px.saturating_add((x * 1280.0).round() as i32);
+        step.dy_px = step.dy_px.saturating_add((y * 1280.0).round() as i32);
+    }
+    if zoom != 0 && ZOOM_OK.load(Ordering::Relaxed) {
+        WHEEL_DELTA.fetch_add(zoom, Ordering::Relaxed);
+    }
+}
+
 /// The window's mouse messages (its thread). The title still gets them.
 pub(crate) fn on_message(hwnd: HWND, message: u32, wparam: usize, lparam: isize) {
     if BASE.load(Ordering::Relaxed) == 0 {

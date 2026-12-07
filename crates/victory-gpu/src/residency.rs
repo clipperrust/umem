@@ -12,9 +12,44 @@
 //! refused memory (E_OUTOFMEMORY) the texture pass stops ([`upload_refused`]).
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use windows::Win32::Graphics::Direct3D12::*;
+use windows::core::Interface;
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
 const MIB: u64 = 1 << 20;
+
+/// A WDDM eviction hint for host render targets, depth textures and
+/// device-local buffers. Ordinary textures keep their default priority.
+/// The target must be a committed resource or its owning heap.
+pub(crate) fn prioritize<T: Interface>(device: &ID3D12Device, target: &T) {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    static UNSUPPORTED: AtomicBool = AtomicBool::new(false);
+    if UNSUPPORTED.load(Ordering::Relaxed)
+        || !*ENABLED.get_or_init(|| std::env::var_os("VICTORY_RESIDENCY_PRIORITY").is_none_or(|v| v != "0"))
+    {
+        return;
+    }
+    let result = (|| {
+        let device: ID3D12Device1 = device.cast()?;
+        let target: ID3D12Pageable = target.cast()?;
+        // SAFETY: one live pageable and one priority, valid through the call.
+        unsafe { device.SetResidencyPriority(1, [Some(target)].as_ptr(), [D3D12_RESIDENCY_PRIORITY_HIGH].as_ptr()) }
+    })();
+    match result {
+        Ok(()) => {
+            static SAID: OnceLock<()> = OnceLock::new();
+            SAID.get_or_init(|| tracing::info!("residency: high priority for render targets, depth buffers and device-local buffers"));
+        }
+        Err(e) => {
+            use windows::Win32::Foundation::{E_NOINTERFACE, E_NOTIMPL};
+            if matches!(e.code(), E_NOINTERFACE | E_NOTIMPL) {
+                UNSUPPORTED.store(true, Ordering::Relaxed);
+            }
+            static SAID: OnceLock<()> = OnceLock::new();
+            SAID.get_or_init(|| tracing::debug!(error = %e, "residency: priority hint failed"));
+        }
+    }
+}
 
 /// `VICTORY_RESIDENCY=1`: the memory budgets of this module (off by default).
 pub(crate) fn on() -> bool {

@@ -122,6 +122,13 @@ Send these to the developer (a GitHub issue on the release page, or wherever you
 
 The reports can contain folder paths from your PC, such as your Windows user name. Look through them before posting publicly if that matters to you.
 
+### Long-session memory, audio, and pipeline checks
+
+1. In **Tester runs**, choose **Record long-session memory and stutter**. Repeat the same open-world route for 60–70 minutes. Note the times of audio crackle, slow frames, or missing textures. Quit normally and save the report.
+2. In the session log, check for **ownerless fallback entries**. If the table fills, the kept count should level off while the recycled count rises. Include the log and peak memory in your report.
+3. To isolate startup or first-use hitches, record the same shorter route twice with **Record a detailed test**. Use **Prepare graphics** between runs. Keep other settings the same and compare the `ms waiting for pipelines` figures. Note which hitches, if any, repeat at the same locations.
+4. If sound crackles under paging pressure, repeat the affected route through **Play** with **Keep audio pages in RAM (test only)** enabled. Save both reports and check for `audio heap pages locked` in the second session log.
+
 ## Part 3. Detailed tests (only if the developer asks)
 
 These runs compare one setting at a time. Open **Help & tests → Tester runs** and pick the named test: the launcher applies the right preset and suggests the report name when you click **Save report**. The tables below also let you set them up by hand.

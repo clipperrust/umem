@@ -60,6 +60,8 @@ impl TestRun {
             keyboard_mouse: saved.keyboard_mouse,
             invert_mouse: saved.invert_mouse,
             mouse_sensitivity: saved.mouse_sensitivity.clone(),
+            dualsense_touchpad: saved.dualsense_touchpad.clone(),
+            dualsense_trigger_strength: saved.dualsense_trigger_strength.clone(),
             panel: saved.panel,
             ..Options::default()
         };

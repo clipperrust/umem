@@ -32,6 +32,8 @@ mod ps5_trigger;
 mod script;
 mod sdl;
 mod stats;
+#[cfg(any(windows, test))]
+mod touchpad;
 
 /// Asks every open PlayStation pad to stop its motors (the title is
 /// ending: a pad left rumbling would run on until switched off).
@@ -869,10 +871,15 @@ impl State {
 /// The host's input: pads from SDL when it starts, else from XInput; the
 /// keyboard either way.
 fn host() -> Box<dyn Source> {
+    #[cfg(windows)]
+    if playstation::mode() == playstation::Mode::Both {
+        tracing::info!("host pads: native PlayStation HID and XInput selected (VICTORY_DUALSENSE=1)");
+        return Box::new(host::Host::default());
+    }
     match sdl::start() {
         Ok(sdl) => sdl,
         Err(why) => {
-            tracing::warn!("host pads: from XInput, which sees no DualShock 4 or DualSense: {why}");
+            tracing::warn!("host pads: using XInput and native PlayStation HID instead of SDL: {why}");
             Box::new(host::Host::default())
         }
     }

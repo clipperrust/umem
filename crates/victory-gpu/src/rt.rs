@@ -216,18 +216,22 @@ fn made() -> Option<&'static Ready> {
     READY.get().and_then(Option::as_ref)
 }
 
-fn make_ready() -> Option<Ready> {
-    let host = host()?;
+pub(crate) fn raytracing_tier(device: &ID3D12Device) -> Option<D3D12_RAYTRACING_TIER> {
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
     // SAFETY: a plain query into a struct of its size.
     let asked = unsafe {
-        host.device.CheckFeatureSupport(
+        device.CheckFeatureSupport(
             D3D12_FEATURE_D3D12_OPTIONS5,
             (&raw mut options).cast(),
             size_of_val(&options) as u32,
         )
     };
-    let tier = if asked.is_ok() { options.RaytracingTier.0 } else { 0 };
+    asked.is_ok().then_some(options.RaytracingTier)
+}
+
+fn make_ready() -> Option<Ready> {
+    let host = host()?;
+    let tier = raytracing_tier(&host.device).map_or(0, |tier| tier.0);
     TIER.store(tier as u64, Ordering::Relaxed);
     tracing::info!(tier = format_args!("{}.{}", tier / 10, tier % 10), "host ray tracing: the device's ray-tracing tier");
     if tier < D3D12_RAYTRACING_TIER_1_1.0 {

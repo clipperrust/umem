@@ -176,7 +176,7 @@ function render() {
     session.dataset.outcome = outcome || "running";
     byId("session-title").textContent = snapshot.run.testTitle || actionNames[action];
     const message = outcome === "failed"
-      ? "This session ended unexpectedly. Save a report or open Help & tests."
+      ? stage || "This session ended unexpectedly. Save a report or open Help & tests."
       : outcome === "complete" && action === "memoryTest"
       ? "Test finished. Save the report and send it to the person helping you."
       : stage;
@@ -187,8 +187,6 @@ function render() {
     checkpointLabel.hidden = !checkpoint;
     const checkpointMessage = checkpoint ? `Last startup checkpoint · ${checkpoint}` : "";
     if (checkpointLabel.textContent !== checkpointMessage) checkpointLabel.textContent = checkpointMessage;
-    byId("session-error").hidden = outcome !== "failed";
-    byId("session-error").textContent = outcome === "failed" ? stage : "";
     byId("save-report").hidden = !snapshot.reportReady;
     byId("save-report").disabled = pending;
   }

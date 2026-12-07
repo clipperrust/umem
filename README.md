@@ -646,6 +646,14 @@ processor numbers are not applied (`VICTORY_AFFINITY`).
 | `VICTORY_MAP_MOUSE=0` | Turns off the mouse on the world map (click sets a waypoint, drag pans, wheel zooms; `VICTORY_MAP_DRAG_SENS`, `VICTORY_MAP_DRAG_INVERT`, `VICTORY_MAP_WHEEL_INVERT`) |
 | `VICTORY_PROMPTS=auto` | Button prompts: `auto` (default) picks key caps for mouse and keyboard, PlayStation symbols for a DualSense or DualShock 4, else Xbox; or `keys`, `playstation`, `xbox` |
 | `VICTORY_DS_TRIGGERS=auto` | Sends the game's adaptive-trigger and light-bar effects when a PlayStation controller is connected. Use `0` to disable, `1` to force on, or `2` and `3` for trigger demos. |
+| `VICTORY_DS_TRIGGER_STRENGTH=strong` | DualSense adaptive trigger intensity. Choose `medium`, `weak`, or `off` to reduce or release trigger effects. |
+| `VICTORY_DS_TOUCHPAD=auto` | PlayStation HID touchpad drags and pinches the map and sends D-pad taps on gameplay swipes. Use `map` for map gestures only, `split` to also send Options from right-half clicks, or `off` for a physical click only. If you installed SDL3 separately, `VICTORY_DUALSENSE=1` selects native HID and XInput. |
+| `VICTORY_AUDIO_LOCK=1` | Opt-in Windows audio test. Locks up to 1 GiB of dedicated APU pages. Falls back to ordinary allocations if Windows declines. |
+| `VICTORY_OWNERLESS_VIEWS` | Limit on fallback table entries for placed and constant views. Default 1,048,576. `0` restores unbounded retention for diagnostics. |
+| `VICTORY_RESIDENCY_PRIORITY=0` | Disables the default Windows high-priority hint for render targets, depth buffers and device-local buffers. |
+| `VICTORY_KEPT_MIPS_MB` | Override the idle mip-chain cache limit in MiB. Defaults to 1/24 of the GPU budget, clamped to 128–512 MiB. `0` retires eligible idle mip copies without retaining a cache. |
+| `VICTORY_BORDERLESS_EXACT=1` | Covers the whole monitor in borderless mode, the default. Takes precedence over the one-pixel `VICTORY_BORDERLESS_COMPOSED=1` workaround. |
+| `VICTORY_ALLOW_NO_RT=1` | Attempts an unsupported run on a GPU that reports no DXR, with hardware RT off. Mesh shader and other GPU requirements still apply. Hardware RT requires DXR tier 1.1. |
 | `VICTORY_DS_TRIGGER_RUMBLE`, `VICTORY_DS_LIGHTBAR` | Trigger rumble defaults to vibration. Use `wall` for resistance or `0` to disable scalar trigger rumble. The light bar follows the game unless you set a named color, six hexadecimal digits, or `off`. |
 | `VICTORY_DS_RUMBLE_CURVE=0`, `VICTORY_DS_VEHICLE_NOTCH=0` | Disable the DualSense motor curve or R2 throttle notch. Both follow the adaptive-effects setting by default. |
 | `VICTORY_WALK_KEY`, `VICTORY_WALK_SCALE` | Hold the configured key to walk. Unbound by default and the stick scale defaults to `0.4`. In `controls.ini`, use `walk` and `walk_scale`. |

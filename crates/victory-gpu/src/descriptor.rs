@@ -1081,9 +1081,9 @@ impl View {
 /// entries any more: their records name them whole ([`constant_words`],
 /// [`placed_words`]), and the table holds only what is bounded: views of
 /// resource objects (freed with the resource), samplers (as many as there
-/// are sampler states), and the shapes of placed views (their descriptions
-/// without the address: as many as the title has kinds of textures and
-/// buffers, however often it moves them).
+/// are sampler states), and the shapes of placed views. Once the shape
+/// table fills, limit fallback entries for constants and placed views to
+/// the newest `VICTORY_OWNERLESS_VIEWS` entries.
 /// `VICTORY_VIEW_INLINE=0`: every view is an entry, as before.
 struct Views {
     /// Each entry's view and generation.
@@ -1092,6 +1092,8 @@ struct Views {
     /// Entries naming each resource.
     by_resource: std::collections::BTreeMap<usize, Vec<u32>>,
     free: Vec<u32>,
+    ownerless: std::collections::VecDeque<u32>,
+    ownerless_recycled: u64,
     /// The shapes of views of placed memory, and where each is.
     shapes: Vec<Shape>,
     shape_index: std::collections::BTreeMap<Shape, u32>,
@@ -1101,14 +1103,7 @@ struct Views {
 /// table is looked up here, on several recording threads at once in the
 /// world. Readers share it; only a view not seen before (a new table entry
 /// or shape) and a released resource take it alone.
-static VIEWS: std::sync::RwLock<Views> = std::sync::RwLock::new(Views {
-    list: Vec::new(),
-    index: std::collections::BTreeMap::new(),
-    by_resource: std::collections::BTreeMap::new(),
-    free: Vec::new(),
-    shapes: Vec::new(),
-    shape_index: std::collections::BTreeMap::new(),
-});
+static VIEWS: std::sync::RwLock<Views> = std::sync::RwLock::new(Views::new());
 pub(crate) const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
 
 /// A record is the tag and two words, `i` and `generation` (the host keeps
@@ -1140,6 +1135,16 @@ type Shape = (bool, [u32; 14], [u32; 14]);
 fn inline() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_VIEW_INLINE").is_none_or(|v| v != "0"))
+}
+
+fn ownerless_cap() -> usize {
+    static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| {
+        std::env::var("VICTORY_OWNERLESS_VIEWS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(1 << 20)
+    })
 }
 
 /// Views named whole in their records since the start: constant buffer
@@ -1201,6 +1206,19 @@ fn placed_words(shape: u32, address: u64) -> [u32; 2] {
 }
 
 impl Views {
+    const fn new() -> Self {
+        Self {
+            list: Vec::new(),
+            index: std::collections::BTreeMap::new(),
+            by_resource: std::collections::BTreeMap::new(),
+            free: Vec::new(),
+            ownerless: std::collections::VecDeque::new(),
+            ownerless_recycled: 0,
+            shapes: Vec::new(),
+            shape_index: std::collections::BTreeMap::new(),
+        }
+    }
+
     /// The number of `shape`, a new one if it is not there yet; `None` when
     /// the shapes are full (the view is then a table entry).
     fn shape(&mut self, shape: Shape) -> Option<u32> {
@@ -1237,9 +1255,26 @@ impl Views {
     /// The record words of `view` as a table entry: its entry (a new or a
     /// freed one if the view is not there yet) and that entry's generation.
     fn entry(&mut self, view: View) -> [u32; 2] {
+        self.entry_kept(view, ownerless_cap())
+    }
+
+    fn entry_kept(&mut self, view: View, cap: usize) -> [u32; 2] {
         let i = match self.index.get(&view) {
             Some(&i) => i,
             None => {
+                let bounded = cap != 0 && matches!(view, View::Constant(..) | View::Placed(..));
+                // Only these entries enter the queue and none has a resource
+                // that can free it first. A copied old record goes stale when
+                // its generation changes. Published host slots are untouched.
+                if bounded && self.ownerless.len() >= cap
+                    && let Some(i) = self.ownerless.pop_front()
+                {
+                    if self.ownerless_recycled == 0 {
+                        tracing::info!(cap, "ownerless view table reached its cap; oldest fallback entries will be reused");
+                    }
+                    self.ownerless_recycled += 1;
+                    self.recycle(i);
+                }
                 let i = match self.free.pop() {
                     Some(i) => {
                         self.list[i as usize].0 = view.clone();
@@ -1254,11 +1289,56 @@ impl Views {
                     self.by_resource.entry(r).or_default().push(i);
                 }
                 self.index.insert(view, i);
+                if bounded {
+                    self.ownerless.push_back(i);
+                }
                 i
             }
         };
         [i, self.list[i as usize].1]
     }
+
+    fn recycle(&mut self, i: u32) {
+        let (view, generation) = &mut self.list[i as usize];
+        self.index.remove(view);
+        *generation = ((*generation + 1) & GENERATIONS).max(1);
+        self.free.push(i);
+    }
+
+    fn table_view(&self, i: u32, generation: u32) -> Option<View> {
+        let (view, current) = self.list.get(i as usize)?;
+        (*current == generation).then(|| view.clone())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn fallback_view_table_recycles_oldest_without_aliasing_copied_records() {
+    let mut views = Views::new();
+    let owned = views.entry_kept(View::Shader(1, None), 2);
+    let sampler = views.entry_kept(View::Sampler([0; 13]), 2);
+    let old = views.entry_kept(View::Constant(100, 64), 2);
+    let placed = views.entry_kept(View::Placed(false, [0; 14], [0; 16]), 2);
+    assert_eq!(views.entry_kept(View::Constant(100, 64), 2), old);
+    let fresh = views.entry_kept(View::Constant(200, 64), 2);
+    assert_eq!(old[0], fresh[0]);
+    assert_ne!(old[1], fresh[1]);
+    assert!(views.table_view(old[0], old[1]).is_none());
+    for [i, g] in [owned, sampler, placed, fresh] {
+        assert!(views.table_view(i, g).is_some());
+    }
+    for addr in 201..10_000 {
+        views.entry_kept(View::Constant(addr, 64), 2);
+    }
+    assert_eq!((views.list.len(), views.index.len(), views.ownerless.len()), (4, 4, 2));
+
+    let mut unlimited = Views::new();
+    let [i, g] = unlimited.entry_kept(View::Constant(0, 64), 0);
+    for addr in 1..100 {
+        unlimited.entry_kept(View::Constant(addr, 64), 0);
+    }
+    assert!(unlimited.table_view(i, g).is_some());
+    assert!(unlimited.ownerless.is_empty());
 }
 
 /// The two words that name `view` in a record: the view itself where its
@@ -1310,9 +1390,10 @@ fn views_write() -> std::sync::RwLockWriteGuard<'static, Views> {
 /// buffer views and views of placed memory (those that did not fit a
 /// record, or all of them with `VICTORY_VIEW_INLINE=0`), the shapes of
 /// placed views kept, and the views named whole in their records since the
-/// start: constant buffer views, views of placed memory.
+/// start: constant buffer views, views of placed memory. The final two
+/// numbers count the ownerless entries retained and recycled.
 #[cfg(all(windows, feature = "diagnostics"))]
-pub(crate) fn views_kept() -> [u64; 8] {
+pub(crate) fn views_kept() -> [u64; 10] {
     use std::sync::atomic::Ordering::Relaxed;
     let views = views_read();
     let each = size_of::<(View, u32)>() as u64;
@@ -1330,6 +1411,7 @@ pub(crate) fn views_kept() -> [u64; 8] {
         views.free.len() as u64,
         views.list.capacity() as u64 * each
             + views.index.len() as u64 * each * 3 / 2
+            + (views.ownerless.capacity() * size_of::<u32>()) as u64
             + views.shapes.capacity() as u64 * shape
             + views.shape_index.len() as u64 * shape * 3 / 2,
         constants,
@@ -1337,6 +1419,8 @@ pub(crate) fn views_kept() -> [u64; 8] {
         views.shapes.len() as u64,
         NAMED_WHOLE[0].load(Relaxed),
         NAMED_WHOLE[1].load(Relaxed),
+        if ownerless_cap() == 0 { constants + placed } else { views.ownerless.len() as u64 },
+        views.ownerless_recycled,
     ]
 }
 
@@ -1477,18 +1561,15 @@ pub(crate) fn forget(resource: usize) {
         return;
     };
     for i in entries {
-        let (view, generation) = views.list[i as usize].clone();
+        let view = &views.list[i as usize].0;
         // Entries freed through a view's other resource may hold another
         // view by now.
-        if views.index.get(&view) != Some(&i) || !view.resources().contains(&resource) {
+        if views.index.get(view) != Some(&i) || !view.resources().contains(&resource) {
             continue;
         }
-        views.index.remove(&view);
-        // (Below the bits that say a record is no table entry.)
-        views.list[i as usize].1 = ((generation + 1) & GENERATIONS).max(1);
         // The view's other resource (a counter) keeps a stale entry, which
         // `forget` of that resource skips.
-        views.free.push(i);
+        views.recycle(i);
     }
 }
 
@@ -1496,11 +1577,7 @@ pub(crate) fn forget(resource: usize) {
 /// whole, or the view of entry `i` if `generation` is still its own.
 fn view_at(i: u32, generation: u32) -> Option<View> {
     match generation >> KIND_SHIFT {
-        0 => {
-            let views = views_read();
-            let (view, current) = views.list.get(i as usize)?;
-            (*current == generation).then(|| view.clone())
-        }
+        0 => views_read().table_view(i, generation),
         CONSTANT => Some(constant_of(i, generation)),
         PLACED => views_read().placed_of(i, generation),
         _ => None,

@@ -13,6 +13,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dxgi::{DXGI_MWA_NO_ALT_ENTER, IDXGIFactory1, IDXGISwapChain3};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
+    HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, WA_INACTIVE, WM_ACTIVATE, WS_EX_TOPMOST,
     GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, GetWindowPlacement, HWND_TOP, PostMessageW, SWP_FRAMECHANGED, SWP_NOMOVE,
     SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, WINDOWPLACEMENT,
     WM_SYSCHAR, WM_SYSKEYDOWN, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_STATICEDGE, WS_EX_WINDOWEDGE,
@@ -67,6 +68,19 @@ pub fn set_borderless(on: bool) -> bool {
 /// or one of the posts of [`set_borderless`], which then go no further.
 pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> bool {
     let borderless = || WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+    if message == WM_ACTIVATE {
+        let composed = WINDOWED.lock().unwrap_or_else(|e| e.into_inner())
+            .as_ref().is_some_and(|w| w.hwnd == hwnd as usize && w.composed);
+        if composed {
+            let z = if wparam as u16 == WA_INACTIVE as u16 { HWND_NOTOPMOST } else { HWND_TOPMOST };
+            // SAFETY: the window's own message, without its state lock held.
+            unsafe {
+                let _ = SetWindowPos(HWND(hwnd), Some(z), 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            }
+        }
+        return false;
+    }
     if message == WM_APP_BORDERLESS {
         if !borderless() {
             switch(HWND(hwnd));
@@ -105,6 +119,7 @@ struct Windowed {
     style: isize,
     ex_style: isize,
     placement: WINDOWPLACEMENT,
+    composed: bool,
 }
 
 // SAFETY: a window's handle as a number and plain values.
@@ -123,14 +138,20 @@ fn switch(hwnd: HWND) {
             SetWindowLongPtrW(hwnd, GWL_STYLE, was.style);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, was.ex_style);
             let _ = SetWindowPlacement(hwnd, &was.placement);
+            let z = was.composed.then_some(if was.ex_style & WS_EX_TOPMOST.0 as isize != 0 {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            });
+            let z_flags = if z.is_none() { SWP_NOZORDER } else { SWP_NOOWNERZORDER };
             let _ = SetWindowPos(
                 hwnd,
-                None,
+                z,
                 0,
                 0,
                 0,
                 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+                SWP_NOMOVE | SWP_NOSIZE | z_flags | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
             );
             tracing::info!("window: back as it was");
             return;
@@ -150,17 +171,21 @@ fn switch(hwnd: HWND) {
         SetWindowLongPtrW(hwnd, GWL_STYLE, style & !frame);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style & !edges);
         let m = monitor.rcMonitor;
+        // Keep exact coverage for the default and for high-refresh DSC.
+        let composed = crate::switch::on("VICTORY_BORDERLESS_COMPOSED")
+            && !crate::switch::on("VICTORY_BORDERLESS_EXACT");
+        let height = (m.bottom - m.top).saturating_sub(i32::from(composed));
         let _ = SetWindowPos(
             hwnd,
-            Some(HWND_TOP),
+            Some(if composed { HWND_TOPMOST } else { HWND_TOP }),
             m.left,
             m.top,
             m.right - m.left,
-            m.bottom - m.top,
+            height,
             SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
         );
         *WINDOWED.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(Windowed { hwnd: hwnd.0 as usize, style, ex_style, placement });
-        tracing::info!(width = m.right - m.left, height = m.bottom - m.top, "window: borderless over its monitor");
+            Some(Windowed { hwnd: hwnd.0 as usize, style, ex_style, placement, composed });
+        tracing::info!(width = m.right - m.left, height, composed, "window: borderless over its monitor");
     }
 }

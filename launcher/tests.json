@@ -29,11 +29,16 @@
       {
         "id": "controller-check",
         "title": "Check your controller",
-        "instructions": "Connect the controller before starting. Check both sticks, triggers, shoulder buttons and menus. On a PlayStation controller, check the button prompts too.",
+        "instructions": "Connect the controller before starting. Check sticks, triggers, and prompts. On a PlayStation controller, drag and pinch the map, then try a swipe in gameplay. Test DualSense trigger strength separately over USB.",
         "action": "play",
         "settings": {
           "keyboardMouse": false
         }
+      },
+      {
+        "id": "long-session-memory",
+        "title": "Record long-session memory and stutter",
+        "instructions": "Play for 60 to 70 minutes in the open world. Repeat the same route and note when stutter, audio crackle, or missing textures appear. Quit normally and save the report."
       }
     ]
   },

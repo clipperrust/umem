@@ -47,6 +47,8 @@ pub struct Options {
     pub renderer: bool,
     pub precise_barriers: bool,
     pub textures: bool,
+    pub residency_priority: bool,
+    pub audio_lock: bool,
     pub wave64: bool,
     pub memory: bool,
     pub census: bool,
@@ -59,9 +61,41 @@ pub struct Options {
     pub keyboard_mouse: bool,
     pub invert_mouse: bool,
     pub dualsense_haptics: bool,
+    pub dualsense_touchpad: String,
+    pub dualsense_trigger_strength: String,
+    pub borderless_mode: String,
     pub skip_intro: bool,
     pub mouse_sensitivity: String,
     pub more: String,
+}
+
+#[cfg(test)]
+#[test]
+fn larp_controls_preserve_old_defaults_and_emit_selected_switches() {
+    let old: Options = serde_json::from_str("{}").unwrap();
+    assert!(old.residency_priority);
+    assert!(!old.audio_lock);
+    assert_eq!(old.dualsense_touchpad, "auto");
+    assert_eq!(old.dualsense_trigger_strength, "strong");
+    let options = Options {
+        residency_priority: false,
+        audio_lock: true,
+        dualsense_touchpad: "split".into(),
+        dualsense_trigger_strength: "weak".into(),
+        borderless_mode: "exact".into(),
+        ..old
+    };
+    let env = options.environment(Action::Play, false, Path::new(".")).unwrap();
+    for (key, value) in [
+        ("VICTORY_RESIDENCY_PRIORITY", "0"),
+        ("VICTORY_AUDIO_LOCK", "1"),
+        ("VICTORY_DS_TOUCHPAD", "split"),
+        ("VICTORY_DS_TRIGGER_STRENGTH", "weak"),
+        ("VICTORY_BORDERLESS", "1"),
+        ("VICTORY_BORDERLESS_EXACT", "1"),
+    ] {
+        assert_eq!(env.get(key).map(String::as_str), Some(value));
+    }
 }
 
 impl Default for Options {
@@ -102,6 +136,8 @@ impl Default for Options {
             renderer: false,
             precise_barriers: false,
             textures: false,
+            residency_priority: true,
+            audio_lock: false,
             wave64: false,
             memory: false,
             census: false,
@@ -114,6 +150,9 @@ impl Default for Options {
             keyboard_mouse: false,
             invert_mouse: false,
             dualsense_haptics: false,
+            dualsense_touchpad: "auto".into(),
+            dualsense_trigger_strength: "strong".into(),
+            borderless_mode: String::new(),
             skip_intro: false,
             mouse_sensitivity: String::new(),
             more: String::new(),
@@ -178,6 +217,9 @@ impl Options {
             ("Game streaming workers", &self.storage_workers, &["", "2", "4", "8"]),
             ("Identical pipeline reuse", &self.ready_pipelines, &["", "measure", "reuse"]),
             ("Graphics preparation workers", &self.preparation_workers, &["", "1", "2", "4"]),
+            ("PlayStation touchpad", &self.dualsense_touchpad, &["auto", "map", "split", "off"]),
+            ("DualSense adaptive trigger strength", &self.dualsense_trigger_strength, &["strong", "medium", "weak", "off"]),
+            ("Borderless display", &self.borderless_mode, &["", "exact", "composed"]),
         ] {
             ensure!(allowed.contains(&value.as_str()), "Invalid {name} option.");
         }
@@ -307,6 +349,11 @@ impl Options {
             (self.hardware_ray_tracing, "VICTORY_HOST_RT", "1"),
             (self.precise_barriers, "VICTORY_PRECISE_BARRIERS", "1"),
             (self.textures, "VICTORY_BCPACK_CACHE", "1"),
+            (!self.residency_priority || safe_mode, "VICTORY_RESIDENCY_PRIORITY", "0"),
+            (self.audio_lock, "VICTORY_AUDIO_LOCK", "1"),
+            (!self.borderless_mode.is_empty(), "VICTORY_BORDERLESS", "1"),
+            (self.borderless_mode == "exact", "VICTORY_BORDERLESS_EXACT", "1"),
+            (self.borderless_mode == "composed", "VICTORY_BORDERLESS_COMPOSED", "1"),
             (self.wave64, "VICTORY_WAVE_WIDE", "safe"),
             (self.alloc_hook, "VICTORY_ALLOC_HOOK", "1"),
             (self.panel, "VICTORY_PANEL", "1"),
@@ -356,6 +403,8 @@ impl Options {
             ("VICTORY_DSTORAGE_WORKERS", self.storage_workers.as_str()),
             ("VICTORY_READY_PIPELINES", self.ready_pipelines.as_str()),
             ("VICTORY_MOUSE_SENS", self.mouse_sensitivity.as_str()),
+            ("VICTORY_DS_TOUCHPAD", self.dualsense_touchpad.as_str()),
+            ("VICTORY_DS_TRIGGER_STRENGTH", self.dualsense_trigger_strength.as_str()),
             ("VICTORY_LOG", if self.debug { "debug" } else { "info" }),
         ] {
             if !value.is_empty() {

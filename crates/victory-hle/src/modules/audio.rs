@@ -42,6 +42,8 @@ struct Block {
     size: usize,
     apu: u32,
     layout: Layout,
+    #[cfg(windows)]
+    locked: usize,
 }
 
 struct Heap {
@@ -53,6 +55,8 @@ struct Heap {
     free: BTreeMap<u32, u32>,
     /// Set by `ApuCreateHeap` or the first allocation: the heap exists.
     created: bool,
+    #[cfg(windows)]
+    locked: usize,
 }
 
 static HEAP: Mutex<Heap> = Mutex::new(Heap {
@@ -60,6 +64,8 @@ static HEAP: Mutex<Heap> = Mutex::new(Heap {
     by_apu: BTreeMap::new(),
     free: BTreeMap::new(),
     created: false,
+    #[cfg(windows)]
+    locked: 0,
 });
 
 /// Device addresses start above 0, which means "none" to titles.
@@ -105,14 +111,25 @@ fn heap_alloc(size: usize, align: usize) -> Option<(*mut u8, u32)> {
     let layout = Layout::from_size_align(size.max(1), align.max(16)).ok()?;
     let mut heap = lock(&HEAP);
     let apu = heap.take(u32::try_from(layout.size()).ok()?, align as u32)?;
+    #[cfg(windows)]
+    let (ptr, locked) = lock_audio_block(layout, heap.locked).unwrap_or_else(|| {
+        // SAFETY: non-zero size.
+        (unsafe { std::alloc::alloc_zeroed(layout) }, 0)
+    });
+    #[cfg(not(windows))]
     // SAFETY: non-zero size.
     let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
     if ptr.is_null() {
         heap.give_back(apu, apu + layout.size() as u32);
         return None;
     }
-    heap.blocks
-        .insert(ptr as usize, Block { size, apu, layout });
+    #[cfg(windows)]
+    { heap.locked += locked; }
+    heap.blocks.insert(ptr as usize, Block {
+        size, apu, layout,
+        #[cfg(windows)]
+        locked,
+    });
     heap.by_apu.insert(apu, ptr as usize);
     // The big ones are named in the log: they are the title's audio memory
     // given out of our allocator, which the memory line counts as ours.
@@ -129,9 +146,75 @@ fn heap_free(ptr: *mut u8) {
     };
     heap.by_apu.remove(&block.apu);
     heap.give_back(block.apu, block.apu + block.layout.size() as u32);
+    #[cfg(windows)]
+    if block.locked != 0 {
+        use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
+        // SAFETY: base of a dedicated allocation. Releasing also unlocks its pages.
+        if unsafe { VirtualFree(ptr.cast(), 0, MEM_RELEASE) } != 0 {
+            heap.locked -= block.locked;
+        }
+        return;
+    }
     drop(heap);
     // SAFETY: allocated by `heap_alloc` with this layout.
     unsafe { std::alloc::dealloc(ptr, block.layout) };
+}
+
+/// Use private pages for the opt-in lock so releasing one APU block
+/// cannot unlock a page shared by another allocation.
+#[cfg(windows)]
+fn lock_audio_block(layout: Layout, held: usize) -> Option<(*mut u8, usize)> {
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualLock};
+    use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessWorkingSetSize, SetProcessWorkingSetSize};
+
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_AUDIO_LOCK").is_some_and(|v| v == "1")) {
+        return None;
+    }
+    static PAGE: OnceLock<(usize, usize)> = OnceLock::new();
+    let (page, alignment) = *PAGE.get_or_init(|| {
+        // SAFETY: GetSystemInfo fills the entire structure.
+        let mut info: SYSTEM_INFO = unsafe { std::mem::zeroed() };
+        unsafe { GetSystemInfo(&mut info) };
+        (info.dwPageSize as usize, info.dwAllocationGranularity as usize)
+    });
+    if layout.align() > alignment || layout.size() < page {
+        return None;
+    }
+    let bytes = layout.size().checked_next_multiple_of(page)?;
+    let total = held.checked_add(bytes)?;
+    if total > 1 << 30 {
+        return None;
+    }
+    // SAFETY: new zeroed pages, no requested address, and an owned process handle.
+    let ptr = unsafe { VirtualAlloc(std::ptr::null(), bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
+    if ptr.is_null() {
+        return None;
+    }
+    let locked = unsafe {
+        VirtualLock(ptr, bytes) != 0 || {
+            let process = GetCurrentProcess();
+            let (mut min, mut max) = (0usize, 0usize);
+            let need = total + (64 << 20);
+            GetProcessWorkingSetSize(process, &mut min, &mut max) != 0
+                && min < need
+                && SetProcessWorkingSetSize(process, need, max.max(need + (64 << 20))) != 0
+                && VirtualLock(ptr, bytes) != 0
+        }
+    };
+    if locked {
+        if held == 0 {
+            tracing::info!(bytes, "audio heap pages locked (VICTORY_AUDIO_LOCK)");
+        }
+        Some((ptr.cast(), bytes))
+    } else {
+        // SAFETY: this allocation is ours and has not been published.
+        unsafe { VirtualFree(ptr, 0, MEM_RELEASE) };
+        static SAID: OnceLock<()> = OnceLock::new();
+        SAID.get_or_init(|| tracing::warn!("Windows declined to lock APU heap pages"));
+        None
+    }
 }
 
 /// Sizes the heap once, before anything is allocated from it. The console

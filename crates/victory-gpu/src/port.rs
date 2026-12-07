@@ -286,6 +286,7 @@ fn open_region(device: &ID3D12Device, at: u64, end: u64, low: bool, exact: bool)
     }
     match crate::inplace::open(device, crate::inplace::From::Part(view, bytes as usize)) {
         Ok(heap) => {
+            crate::residency::prioritize(device, &heap);
             tracing::info!(
                 start = format_args!("{first:#x}"),
                 bytes,

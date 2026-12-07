@@ -291,7 +291,13 @@ pub(super) fn triggers() -> Triggers {
     let built = lock_triggers(&HOOKED);
     let levels = lock_triggers(&LEVELS);
     let pick = |own: Trigger, level: Trigger| if own[0] != 0 { own } else { level };
-    Triggers { left: pick(built.left, levels.left), right: pick(built.right, levels.right) }
+    use super::ps5_trigger::{Intensity, scale_encoded};
+    static STRENGTH: std::sync::LazyLock<Intensity> =
+        std::sync::LazyLock::new(|| Intensity::parse(std::env::var("VICTORY_DS_TRIGGER_STRENGTH").ok().as_deref()));
+    Triggers {
+        left: scale_encoded(pick(built.left, levels.left), *STRENGTH),
+        right: scale_encoded(pick(built.right, levels.right), *STRENGTH),
+    }
 }
 
 /// Resolves the hardware report triggers from the previous sent state and the
@@ -568,14 +574,7 @@ const BUTTONS: [(usize, u8, u32); 11] = [
 pub(super) fn parse(pad: Sony, report: &[u8], bluetooth: bool) -> Option<PadState> {
     // Offsets of the sticks (LX LY RX RY), the triggers (L2 R2) and the
     // three button bytes.
-    let (sticks, triggers, buttons) = match (pad, report.first()?, bluetooth) {
-        (Sony::DualSense, 0x01, false) => (1, 5, 8),
-        (Sony::DualSense, 0x31, true) => (2, 6, 9),
-        (Sony::DualSense, 0x01, true) => (1, 8, 5),
-        (Sony::DualShock4, 0x01, _) => (1, 8, 5),
-        (Sony::DualShock4, 0x11, _) => (3, 10, 7),
-        _ => return None,
-    };
+    let (sticks, triggers, buttons) = report_offsets(pad, *report.first()?, bluetooth)?;
     if report.len() < sticks + 4 || report.len() < triggers + 2 || report.len() < buttons + 3 {
         return None;
     }
@@ -593,6 +592,16 @@ pub(super) fn parse(pad: Sony, report: &[u8], bluetooth: bool) -> Option<PadStat
         left_y: -axis(report[sticks + 1]),
         right_x: axis(report[sticks + 2]),
         right_y: -axis(report[sticks + 3]),
+    })
+}
+
+fn report_offsets(pad: Sony, report_id: u8, bluetooth: bool) -> Option<(usize, usize, usize)> {
+    Some(match (pad, report_id, bluetooth) {
+        (Sony::DualSense, 0x01, false) => (1, 5, 8),
+        (Sony::DualSense, 0x31, true) => (2, 6, 9),
+        (Sony::DualSense, 0x01, true) | (Sony::DualShock4, 0x01, _) => (1, 8, 5),
+        (Sony::DualShock4, 0x11, _) => (3, 10, 7),
+        _ => return None,
     })
 }
 
@@ -846,7 +855,7 @@ pub(super) fn slots(
 mod host {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{LazyLock, Mutex, PoisonError};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
         DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, SP_DEVICE_INTERFACE_DATA,
@@ -898,6 +907,7 @@ mod host {
         mac: Option<[u8; 6]>,
         /// `None` until the first report, and while the pad is silent.
         state: Option<PadState>,
+        touch_pulse: Option<(u32, Instant)>,
         /// The motor speeds (low, high) the title asked for last; the
         /// reader sends them when they change.
         rumble: (u16, u16),
@@ -928,9 +938,18 @@ mod host {
             });
         });
         LazyLock::force(&STARTED);
+        let now = Instant::now();
         lock()
             .iter()
-            .filter_map(|pad| Some((pad.id, pad.state?)))
+            .filter_map(|pad| {
+                let mut state = pad.state?;
+                if let Some((buttons, end)) = pad.touch_pulse
+                    && now < end
+                {
+                    state.buttons |= buttons;
+                }
+                Some((pad.id, state))
+            })
             .collect()
     }
 
@@ -1131,6 +1150,7 @@ mod host {
                         path: path.clone(),
                         mac,
                         state: None,
+                        touch_pulse: None,
                         rumble: (0, 0),
                     });
                     set_connected(true);
@@ -1185,12 +1205,18 @@ mod host {
             bluetooth,
         } = link;
         // Sets the state, and tells the motor speeds the title wants.
-        let set = |state: Option<PadState>| {
+        let set = |state: Option<PadState>, pulse: Option<Option<(u32, Instant)>>| {
             lock().iter_mut().find(|pad| pad.id == id).map(|pad| {
                 pad.state = state;
+                if let Some(pulse) = pulse {
+                    pad.touch_pulse = pulse;
+                }
                 pad.rumble
             })
         };
+        use super::super::touchpad;
+        let touchpad_mode = touchpad::mode();
+        let mut tracker = touchpad::TouchpadTracker::new();
         // SAFETY: unnamed manual-reset events; no security attributes.
         let (event, wrote) = unsafe {
             (
@@ -1272,7 +1298,8 @@ mod host {
                 }
                 // Silent: whatever was held is not held any more, and the
                 // pad may be gone without the read failing.
-                set(None);
+                tracker.reset();
+                set(None, Some(None));
                 if !full_reports(handle, kind, &mut reports.feature) {
                     // SAFETY: cancel the read and wait for it to end, so
                     // nothing writes into the input buffer once we return.
@@ -1285,13 +1312,41 @@ mod host {
             }
             let report = &reports.input[..got as usize];
             // The adapter without a pad: nothing held, and no pad listed.
+            let mut pulse = None;
             let state = if dongle && dongle_empty(report) {
+                tracker.reset();
+                pulse = Some(None);
                 Some(None)
             } else {
-                parse(kind, report, bluetooth).map(Some)
+                parse(kind, report, bluetooth).map(|mut state| {
+                    if touchpad_mode != touchpad::TouchpadMode::Off {
+                        let packets = touchpad::parse_report(kind, report, bluetooth);
+                        // A parsed gamepad report always contains these three bytes.
+                        let (_, _, buttons) = super::report_offsets(kind, report[0], bluetooth).unwrap();
+                        let now = Instant::now();
+                        let output = tracker.update(
+                            touchpad_mode, &packets, report[buttons + 2] & 2 != 0,
+                            crate::mapmouse::touchpad_map_active(), crate::settings::is_open(), now,
+                        );
+                        if output.click_as_menu {
+                            if report[buttons + 1] & 0x10 == 0 {
+                                state.buttons &= !super::VIEW;
+                            }
+                            state.buttons |= super::MENU;
+                        }
+                        crate::mapmouse::on_touchpad(output.map_pan, output.map_zoom);
+                        if output.clear_pulse {
+                            pulse = Some(None);
+                        }
+                        if output.pulse_buttons != 0 {
+                            pulse = Some(Some((output.pulse_buttons, now + touchpad::PULSE_DURATION)));
+                        }
+                    }
+                    Some(state)
+                })
             };
             if let Some(state) = state
-                && let Some(asked) = set(state)
+                && let Some(asked) = set(state, pulse)
             {
                 wanted = asked;
             }

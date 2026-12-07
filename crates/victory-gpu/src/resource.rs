@@ -515,6 +515,7 @@ fn twin_texture(
         TWINS[1].fetch_add(1, Relaxed);
         return None;
     };
+    crate::residency::prioritize(&host.device, &texture);
     let _ = crate::host::resident(&host.device, &texture);
     crate::host::name(&texture, || {
         format!("depth twin {}x{} f{}", d.width, d.height, d.format)
@@ -576,6 +577,7 @@ fn twin_texture(
             tracing::warn!(error = %e, desc = ?d, "no twin for a depth plane");
         }
         texture.map(|texture| {
+            crate::residency::prioritize(&host.device, &texture);
             let _ = crate::host::resident(&host.device, &texture);
             crate::host::name(&texture, || {
                 format!("depth plane twin {}x{} f{}", d.width, d.height, d.format)
@@ -2131,6 +2133,8 @@ pub(crate) fn let_go_idle() {
         }
     }
     let memory = crate::host::host().and_then(|h| h.video_memory());
+    let all = textures();
+    trim_idle_mips(&all, memory.map_or(0, |[budget, ..]| budget));
     static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let keep = *KEEP
         .get_or_init(|| !matches!(std::env::var("VICTORY_TEXTURE_KEEP").as_deref(), Ok("0") | Ok("1")));
@@ -2146,7 +2150,6 @@ pub(crate) fn let_go_idle() {
     // For the trail (`crate::host::trail`): how many went, their bytes,
     // and the first one.
     let (mut went, mut bytes, mut first) = (0u64, 0u64, None);
-    let all = textures();
     // With a limit, the longest idle first.
     let mut by_age: Vec<(u64, usize)> = Vec::new();
     if most != u64::MAX {
@@ -2195,20 +2198,7 @@ pub(crate) fn let_go_idle() {
         }
         let gone = {
             let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
-            let idle = made.as_ref().is_some_and(|(host, _)| {
-                crate::host::long_ago(r.host.used.load(Relaxed), idle_ms, IDLE_FRAMES)
-                    && std::sync::Arc::strong_count(host) == 1
-                    && crate::host::references(&host.texture) == 1
-            });
-            if idle {
-                // Under the lock: the next use must not find the staging
-                // state of the texture let go (it says "uploaded").
-                crate::texture::unstage(at as This);
-                r.host.wanted.store(u32::MAX, Relaxed);
-                made.take()
-            } else {
-                None
-            }
+            take_idle_copy(r, at, &mut made, idle_ms)
         };
         if let Some((host, _)) = gone {
             r.host.gone.store(true, Relaxed);
@@ -2233,6 +2223,116 @@ pub(crate) fn let_go_idle() {
                 first.unwrap_or(0)
             )
         });
+    }
+}
+
+#[cfg(windows)]
+fn idle_copy<'a>(resource: &Resource, made: &'a Option<Made>, idle_ms: u64) -> Option<&'a HostTexture> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (host, _) = made.as_ref()?;
+    if !crate::host::long_ago(resource.host.used.load(Relaxed), idle_ms, 4)
+        || std::sync::Arc::strong_count(host) != 1
+        || crate::host::references(&host.texture) != 1
+    {
+        return None;
+    }
+    Some(host)
+}
+
+#[cfg(windows)]
+fn take_idle_copy(resource: &Resource, at: usize, made: &mut Option<Made>, idle_ms: u64) -> Option<Made> {
+    idle_copy(resource, made, idle_ms)?;
+    // Under the lock: the next use must not find the staging state of
+    // the texture let go (it says "uploaded").
+    crate::texture::unstage(at as This);
+    resource.host.wanted.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
+    made.take()
+}
+
+#[cfg(any(windows, test))]
+fn kept_mips_limit(budget: u64, override_mib: Option<u64>) -> u64 {
+    const MIB: u64 = 1 << 20;
+    override_mib.map_or_else(|| (budget / 24).clamp(128 * MIB, 512 * MIB), |mib| mib.saturating_mul(MIB))
+}
+
+#[cfg(test)]
+#[test]
+fn kept_mips_limit_uses_budget_and_allows_zero() {
+    assert_eq!(kept_mips_limit(0, None), 128 << 20);
+    assert_eq!(kept_mips_limit(7680 << 20, None), 320 << 20);
+    assert_eq!(kept_mips_limit(u64::MAX, None), 512 << 20);
+    assert_eq!(kept_mips_limit(u64::MAX, Some(0)), 0);
+    assert_eq!(kept_mips_limit(0, Some(u64::MAX)), u64::MAX);
+}
+
+/// Cap the cache of idle, title-filled mip chains. Victory keeps them in
+/// host texture copies, so use the existing whole-copy retirement rules.
+#[cfg(windows)]
+fn trim_idle_mips(all: &std::collections::BTreeSet<usize>, budget: u64) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    const GRACE_MS: u64 = 5_000;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    static CAP: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let now = crate::host::now_ms();
+    if now < NEXT.load(Relaxed) {
+        return;
+    }
+    NEXT.store(now.saturating_add(GRACE_MS), Relaxed);
+    let override_mib = *CAP.get_or_init(|| {
+        std::env::var("VICTORY_KEPT_MIPS_MB").ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+    });
+    let limit = kept_mips_limit(budget, override_mib);
+    let mut candidates = Vec::new();
+    let mut bytes = 0u64;
+    for &at in all {
+        // SAFETY: the caller holds the live texture table's read lock.
+        let resource = unsafe { &*(at as *const Resource) };
+        let used = resource.host.used.load(Relaxed);
+        if used == 0 || resource.desc.mip_levels < 2 || !fills(&resource.desc)
+            || !crate::host::long_ago(used, GRACE_MS, 4) || crate::texture::host_wrote(at)
+        {
+            continue;
+        }
+        if let Ok(made) = resource.host.made.try_lock()
+            && let Some(host) = idle_copy(resource, &made, GRACE_MS)
+        {
+            let size = host.bytes + host.tiled.as_ref().map_or(0, crate::tiles::Tiled::given_bytes);
+            if size != 0 {
+                bytes = bytes.saturating_add(size);
+                candidates.push((used & 0xffff_ffff, at, size));
+            }
+        }
+    }
+    if bytes <= limit {
+        return;
+    }
+    candidates.sort_unstable();
+    let mut released = 0;
+    for (_, at, size) in candidates {
+        if bytes <= limit {
+            break;
+        }
+        if crate::texture::host_wrote(at) {
+            continue;
+        }
+        // SAFETY: as in the first pass.
+        let resource = unsafe { &*(at as *const Resource) };
+        let gone = {
+            let Ok(mut made) = resource.host.made.try_lock() else { continue };
+            take_idle_copy(resource, at, &mut made, GRACE_MS)
+        };
+        if let Some((host, _)) = gone {
+            resource.host.gone.store(true, Relaxed);
+            KINDS[2].fetch_add(1, Relaxed);
+            KINDS[3].fetch_add(host.bytes, Relaxed);
+            crate::host::retire(host);
+            bytes = bytes.saturating_sub(size);
+            released += size;
+        }
+    }
+    if released != 0 {
+        crate::host::trail(|| format!("idle mip cache: {released} bytes retired, cap {limit} bytes"));
     }
 }
 
@@ -2649,6 +2749,9 @@ fn host_texture_as(
         texture = None;
     }
     if let Some(t) = &texture {
+        if !reserved && d.flags & (TARGET | DEPTH) != 0 {
+            crate::residency::prioritize(&host.device, t);
+        }
         crate::host::name(t, || {
             format!("texture {}x{} f{} flags {:#x}", d.width, d.height, d.format, d.flags)
         });
