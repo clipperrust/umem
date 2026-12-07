@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 use windows::core::Interface;
 
-use crate::host::HostList;
+use crate::host::{HostList, transition};
 use crate::object::This;
 use crate::pipeline::host::HostPipeline;
 
@@ -1522,6 +1522,9 @@ impl State {
         if kind == victory_shader::emit::USER_DISPATCH_THREADS_X {
             return 0;
         }
+        if matches!(kind, victory_shader::emit::USER_WAVE_GROUPS_X | victory_shader::emit::USER_WAVE_GROUPS_Y) {
+            return 0;
+        }
         if kind == USER_ROOT_ADDRESS || kind == USER_ROOT_ADDRESS + 1 {
             return match self.roots_ref(compute).get(usize::from(slot)) {
                 Some(&Root::View(address)) if kind == USER_ROOT_ADDRESS => address as u32,
@@ -2082,6 +2085,10 @@ impl State {
                 }
             }
             for &(slot, param) in &stage.root_uavs {
+                if slot == victory_shader::emit::SLOT_WAVE_SCRATCH {
+                    // Bound at dispatch, where the group dimensions are known.
+                    continue;
+                }
                 if crate::rt::is_positions_slot(slot) || slot == victory_shader::emit::sites::SLOT_RT_COUNTS {
                     let address = if let Some(k) = crate::rt::instances_view(slot) {
                         instance_arrays[k]
@@ -3504,10 +3511,46 @@ impl State {
                 unsafe { list.list.SetComputeRoot32BitConstant(param, threads[0], word) };
             }
         }
+        let scratch = if let Some(param) = wave_scratch_param(p) {
+            if x == 0 || y == 0 || z == 0 {
+                return;
+            }
+            let Some(buffer) = wave_scratch_bytes([x, y, z]).and_then(|bytes| list.wave_scratch(bytes)) else {
+                tracing::warn!(pipeline = p.name, x, y, z, "could not allocate wave meeting scratch");
+                DROPPED.fetch_add(1, Ordering::Relaxed);
+                return;
+            };
+            let Some((px, wx)) = compute_word(p, victory_shader::emit::USER_WAVE_GROUPS_X) else {
+                return;
+            };
+            let Some((py, wy)) = compute_word(p, victory_shader::emit::USER_WAVE_GROUPS_Y) else {
+                return;
+            };
+            // SAFETY: an open list, a live buffer and the shader's root parameters.
+            unsafe {
+                list.list.barriers(&[transition(
+                    &buffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                )]);
+                list.list.SetComputeRootUnorderedAccessView(param, buffer.GetGPUVirtualAddress());
+                list.list.SetComputeRoot32BitConstant(px, x, wx);
+                list.list.SetComputeRoot32BitConstant(py, y, wy);
+            }
+            Some(buffer)
+        } else {
+            None
+        };
         #[cfg(feature = "diagnostics")]
         let pass = list.gpu_pass("dispatch", || Some(&p.name));
         // SAFETY: an open list with everything set.
         unsafe { list.list.Dispatch(x, y, z) };
+        if let Some(buffer) = &scratch {
+            // SAFETY: the list just used this buffer as a UAV.
+            unsafe {
+                list.list.barriers(&[transition(
+                    buffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON,
+                )]);
+            }
+        }
         #[cfg(feature = "diagnostics")]
         drop(pass);
         if let Some(generation) = generation
@@ -5180,8 +5223,9 @@ impl State {
             why("mesh draws are switched off (VICTORY_MESH_TEST=skip)");
             return false;
         }
+        let wave_scratch = (kind == DISPATCH).then(|| wave_scratch_param(p)).flatten();
         // One record without a count: clamped in a batch (`batches`).
-        let batch = if batches() > 0 && max == 1 && count.is_none() {
+        let batch = if wave_scratch.is_none() && batches() > 0 && max == 1 && count.is_none() {
             args.refresh(list, arguments, len);
             self.batched(list, &args, arguments, kind)
         } else {
@@ -5247,7 +5291,9 @@ impl State {
                 let count_arg = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
                 // More than the record asked for: a window clamped ahead,
                 // whose unfilled slots must not spend the list's budget.
-                let bounded = if windowed && records > 1 {
+                let bounded = if wave_scratch.is_some() {
+                    crate::indirect::bound_wave_dispatches(list, (&args.buffer, offset), count_arg, step, records)
+                } else if windowed && records > 1 {
                     crate::indirect::bound_ahead(list, (&args.buffer, offset), (kind, step, records))
                 } else {
                     crate::indirect::bound(list, (&args.buffer, offset), count_arg, (kind, step, records))
@@ -5299,18 +5345,28 @@ impl State {
             },
             || Some(&p.name),
         );
-        // SAFETY: an open list with everything set; the scratch buffer and
-        // host copies are kept alive by the list, and the signature is cached.
-        unsafe {
-            list.list.ExecuteIndirect(
-                &signature,
-                max,
-                &bounded,
-                at,
-                counter.as_ref().map(|(s, _)| &s.buffer),
-                counter.as_ref().map_or(0, |(s, at)| s.offset(*at)),
-            )
-        };
+        if let Some(param) = wave_scratch {
+            let Some(buffer) = wave_scratch_bytes([crate::indirect::DISPATCH_GROUP_LIMIT, 1, 1])
+                .and_then(|bytes| list.wave_scratch(bytes)) else {
+                tracing::warn!(pipeline = p.name, "could not allocate indirect wave meeting scratch");
+                why("could not allocate wave meeting scratch");
+                return false;
+            };
+            record_wave_dispatches(list, &signature, (&bounded, at), &buffer, param, stride, max);
+        } else {
+            // SAFETY: an open list with everything set; the scratch buffer and
+            // host copies are kept alive by the list, and the signature is cached.
+            unsafe {
+                list.list.ExecuteIndirect(
+                    &signature,
+                    max,
+                    &bounded,
+                    at,
+                    counter.as_ref().map(|(s, _)| &s.buffer),
+                    counter.as_ref().map_or(0, |(s, at)| s.offset(*at)),
+                )
+            };
+        }
         #[cfg(feature = "diagnostics")]
         drop(pass);
         if kind == MESH {
@@ -5359,6 +5415,56 @@ fn compute_word(p: &HostPipeline, kind: u32) -> Option<(u32, u32)> {
     Some((param, word.index))
 }
 
+fn wave_scratch_param(p: &HostPipeline) -> Option<u32> {
+    p.stages.first()?.root_uavs.iter().find_map(|&(slot, param)| {
+        (slot == victory_shader::emit::SLOT_WAVE_SCRATCH).then_some(param)
+    })
+}
+
+fn wave_scratch_bytes(groups: [u32; 3]) -> Option<u64> {
+    use victory_shader::emit::{WAVE_SCRATCH_HEADER, WAVE_SCRATCH_STRIDE};
+    let records = groups.into_iter()
+        .try_fold(1u64, |n, side| n.checked_mul(u64::from(side)))?;
+    let bytes = records.checked_mul(u64::from(WAVE_SCRATCH_STRIDE))?
+        .checked_add(u64::from(WAVE_SCRATCH_HEADER))?;
+    // DXIL raw buffer offsets are 32-bit, including the last dword.
+    (bytes <= u64::from(u32::MAX) + 1).then_some(bytes)
+}
+
+fn record_wave_dispatches(
+    list: &HostList,
+    signature: &ID3D12CommandSignature,
+    (args, base): (&ID3D12Resource, u64),
+    scratch: &ID3D12Resource,
+    param: u32,
+    stride: u32,
+    records: u32,
+) {
+    let common = D3D12_RESOURCE_STATE_COMMON;
+    let copy_dest = D3D12_RESOURCE_STATE_COPY_DEST;
+    let indirect = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
+    let arg_state = indirect | D3D12_RESOURCE_STATE_COPY_SOURCE;
+    let uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    // SAFETY: the list owns both buffers. The clamp bounded the group count
+    // and zeroed records outside the title's count. Restoring the argument
+    // state keeps the list's clamp state tracking valid.
+    unsafe {
+        list.list.SetComputeRootUnorderedAccessView(param, scratch.GetGPUVirtualAddress());
+        list.list.barriers(&[transition(args, indirect, arg_state)]);
+        for record in 0..records {
+            let at = base + u64::from(record) * u64::from(stride);
+            list.list.barriers(&[transition(scratch, common, copy_dest)]);
+            list.list.CopyBufferRegion(scratch, 0, args, at, 8);
+            list.list.barriers(&[transition(scratch, copy_dest, uav)]);
+            list.list.ExecuteIndirect(signature, 1, args, at, None, 0);
+            // This also orders one record's shader writes before the next
+            // dispatch reuses the same scratch addresses.
+            list.list.barriers(&[transition(scratch, uav, common)]);
+        }
+        list.list.barriers(&[transition(args, arg_state, indirect)]);
+    }
+}
+
 #[cfg(test)]
 mod thread_tests {
     use super::*;
@@ -5369,6 +5475,13 @@ mod thread_tests {
         assert_eq!(dispatch_groups([74, 1, 1], [64, 1, 1]), [2, 1, 1]);
         assert_eq!(dispatch_groups([32, 1, 1], [32, 1, 1]), [1, 1, 1]);
         assert_eq!(dispatch_groups([0, 12, 9], [64, 4, 4]), [0, 3, 3]);
+    }
+
+    #[test]
+    fn wave_scratch_sizes_every_group_and_rejects_offset_overflow() {
+        assert_eq!(wave_scratch_bytes([4, 3, 2]), Some(16 + 24 * 196));
+        assert_eq!(wave_scratch_bytes([65_535; 3]), None);
+        assert_eq!(wave_scratch_bytes([u32::MAX; 3]), None);
     }
 }
 

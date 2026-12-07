@@ -140,6 +140,7 @@ pub use sampler::StaticSampler;
 pub use lower::{host_settings, set_host_max_wave, set_host_rdna, set_thread_max_wave};
 pub use rect::rect_list_gs;
 pub use shader::{
+    SLOT_WAVE_SCRATCH, USER_WAVE_GROUPS_X, USER_WAVE_GROUPS_Y, WAVE_SCRATCH_HEADER, WAVE_SCRATCH_STRIDE,
     MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES,
     SLOT_STRIDES_BYTES, SLOT_STRIDES_COUNT, SLOT_TABLE_STRIDES, VIEW_ADDRESSES, USER_DATA_SPACE, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, USER_DISPATCH_THREADS_X, USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
     constants_raw, raw_views, set_raw_views, set_view_heap_limit, view_heap_limit,
@@ -933,14 +934,79 @@ pub fn emit(
         return original;
     }
     let edges = threading::constant_edges(p, st);
-    if edges.is_empty() {
+    let original = if edges.is_empty() {
+        original
+    } else {
+        let threaded = ir::thread_edges(p, &edges)?;
+        let st = structure::structure(&threaded)?;
+        let io = io::raise(&threaded, native)?;
+        let res = resource::track(&threaded, &native.layout, native.stage, Some(&st))?;
+        emit_program(c, native, &threaded, &st, &io, &res).and_then(supported)
+    };
+    if !matches!(original, Err(ShaderError::Unsupported { .. }))
+        || !native.wave64
+        || lower::host_max_wave() != 32
+        || std::env::var_os("VICTORY_WAVE_WIDE").is_some_and(|v| v != "safe")
+    {
         return original;
     }
-    let p = ir::thread_edges(p, &edges)?;
-    let st = structure::structure(&p)?;
-    let io = io::raise(&p, native)?;
-    let res = resource::track(&p, &native.layout, native.stage, Some(&st))?;
-    emit_program(c, native, &p, &st, &io, &res).and_then(supported)
+    let why = std::env::var_os("VICTORY_WAVE_WHY").is_some();
+    if let crate::native::StageIo::Cs(cs) = native.io {
+        if cs.lds_bytes() == 32 * 1024 {
+            for form in [ir::without_skips(p, true), ir::without_skips(p, false), None] {
+                let attempt = lower::with_pair_scratch(|| widen(c, native, form.as_ref().unwrap_or(p), why, false, true));
+                if let Ok(shader) = attempt.and_then(supported) {
+                    if why {
+                        eprintln!("WAVE64-RETRY bounded meetings in a scratch UAV: translated");
+                    }
+                    return Ok(shader);
+                }
+            }
+        }
+        if let Some(sites) = decal_control(c.digest, native, cs) {
+            let attempt = lower::with_decal_control(sites, || widen(c, native, p, why, false, true));
+            if let Ok(shader) = attempt.and_then(supported) {
+                if why {
+                    eprintln!("WAVE64-RETRY group-uniform decal scan with bounded meetings: translated");
+                }
+                return Ok(shader);
+            }
+        }
+    }
+    original
+}
+
+/// The decal scan takes its barrier branches after all 512 threads restore
+/// EXEC and read a common count. The count lives at LDS byte 0x1004 for
+/// projection boxes and 0x1008 for trail vertices. In each case the preceding
+/// group barrier publishes it. A temporary masked path before the read writes
+/// a different dword. The following VCC predicates and first-lane reads
+/// consume only that count and its power-of-two rounding. The scan loops
+/// then branch on scalar induction values derived from the same count,
+/// irrespective of the per-lane masks on their vector stores.
+///
+/// The exact machine code pins this proof to the two audited kernels. A
+/// container header alone is insufficient to certify group uniformity.
+fn decal_control(
+    digest: [u8; 16],
+    native: &NativeProgram,
+    compute: crate::native::ComputeIo,
+) -> Option<lower::DecalControl> {
+    if compute.threads != [512, 1, 1] || compute.rsrc2 != 1_343_630 {
+        return None;
+    }
+    let (hash, branches, broadcasts) = match digest {
+        [0x2c, 0xdc, 0x63, 0xc7, 0xd2, 0x2a, 0x4d, 0x1e, 0x2a, 0xc4, 0xb3, 0xf5, 0x78, 0xd0, 0x18, 0xe4] => (
+            "f5ec6f5cc6753b6ddc762d3222a2ba5a173f1ef61cd5dcbc4cf0a5a66b887ff2",
+            [0x318, 0x328], [0x314, 0x344],
+        ),
+        [0x76, 0x89, 0x2e, 0x3e, 0x72, 0xc3, 0x2c, 0x65, 0x00, 0x24, 0x11, 0xc5, 0x53, 0x84, 0x09, 0x28] => (
+            "ac8a6f54ab40aa495cf07a97cc46e044ddc0c8645a22aa384e4c51cafb846ecf",
+            [0x37c, 0x38c], [0x378, 0x3a8],
+        ),
+        _ => return None,
+    };
+    (blake3::hash(&native.code).to_hex().as_str() == hash).then_some(lower::DecalControl { branches, broadcasts })
 }
 
 /// Prefer local-wave allocation lowering with the original EXEC exits.
@@ -956,8 +1022,8 @@ pub fn wave_local_early() -> bool {
 /// wave: with several, the waves of a group would decide differently and a barrier inside
 /// such a branch would wait for threads that never come.
 /// With `pairs` ([`lower::with_pair_syncs`]): the two host waves of each console wave meet on
-/// their own, through a bounded wait, so any group size will do; a title barrier must then not
-/// stand in a branch taken wave-wide when the group holds several console waves.
+/// their own, through a bounded wait. In groups of several console waves,
+/// a title barrier inside a widened branch requires group-uniform control.
 fn widen(
     c: &Container,
     native: &NativeProgram,

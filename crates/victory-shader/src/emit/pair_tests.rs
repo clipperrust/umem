@@ -87,6 +87,14 @@ fn lowered(
     p: &ir::Program,
     wide: &HashSet<usize>,
 ) -> Result<Vec<u8>, ShaderError> {
+    Ok(lowered_shader(native, p, wide)?.dxil)
+}
+
+fn lowered_shader(
+    native: &NativeProgram,
+    p: &ir::Program,
+    wide: &HashSet<usize>,
+) -> Result<lower::Lowered, ShaderError> {
     let st = structure::structure_wide(p, wide)?;
     let res = resource::track(p, &native.layout, native.stage, Some(&st))?;
     let io = io::raise(p, native)?;
@@ -104,7 +112,45 @@ fn lowered(
         merged: Default::default(),
     });
     lower::THREAD_MAX_WAVE.set(was);
-    Ok(l?.dxil)
+    l
+}
+
+#[test]
+fn a_full_lds_group_binds_wave_meetings_in_the_scratch_uav() {
+    let mut native = program();
+    let StageIo::Cs(cs) = &mut native.io else { unreachable!() };
+    cs.rsrc2 |= 64 << 15;
+    cs.threads = [1024, 1, 1];
+    let p = ir::build(&native.code, native.wave64, native.vgprs).unwrap();
+    let wide = HashSet::from([0]);
+    let old = lower::with_pair_syncs(|| lowered_shader(&native, &p, &wide));
+    assert!(matches!(old, Err(ShaderError::Unsupported { what: "group-shared memory past the host's 32 KiB", .. })));
+    let scratch = lower::with_pair_scratch(|| lowered_shader(&native, &p, &wide)).unwrap();
+    assert_eq!(scratch.wave_size, Some(32));
+    assert_eq!(scratch.root_uavs, [super::SLOT_WAVE_SCRATCH]);
+    for kind in [super::USER_WAVE_GROUPS_X, super::USER_WAVE_GROUPS_Y] {
+        assert!(scratch.user_data.iter().any(|u| u.root == RootType::Other(kind)));
+    }
+    #[cfg(windows)]
+    if let Ok(mut validator) = super::validator::Validator::load(super::validator::Validator::default_path().as_deref()) {
+        validator.validate(&mut scratch.dxil.clone()).expect("validate wave meeting scratch");
+    }
+}
+
+#[test]
+fn a_title_barrier_in_a_wave_branch_requires_group_uniform_control() {
+    let native = native_of(&[
+        0x7e00_0200, // v_mov_b32 v0, s0 (the same root constant across the group)
+        0x7d88_0080, // v_cmp_gt_u32 vcc, 0, v0
+        0xbf87_0001, // s_cbranch_vccnz past the barrier
+        0xbf8a_0000, // s_barrier
+    ], true, 512);
+    let p = ir::build(&native.code, native.wave64, native.vgprs).unwrap();
+    let st = structure::structure_wide(&p, &HashSet::from([0])).unwrap();
+    assert!(lower::barrier_in_wide_region(&p, &st));
+    let fixture = lower::DecalControl { branches: [20, usize::MAX], broadcasts: [usize::MAX; 2] };
+    lower::with_decal_control(fixture, || assert!(!lower::barrier_in_wide_region(&p, &st)));
+    assert!(lower::barrier_in_wide_region(&p, &st));
 }
 
 #[test]

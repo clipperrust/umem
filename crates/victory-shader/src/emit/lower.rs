@@ -336,12 +336,12 @@ struct Lower<'a> {
     /// loop a lane can be cut out of): the barrier there keeps its fences
     /// and does not wait for the group ([`super::group_sync`]).
     fence_only: HashSet<usize>,
-    /// A group barrier before every LDS access (a console wave run as two host waves).
+    /// A meeting before every LDS access (a console wave run as two host waves).
     split_lds: bool,
     /// With `split_lds`, LDS accesses in lane branches: per IR block whether every lane runs
     /// it, and whether the host waves meet at its start and before its exit ([`lds_meetings`]).
     lds_meet: Option<(Vec<bool>, Vec<(bool, bool)>)>,
-    /// A console wave64 program run as two host waves of 32 that exchange through LDS: the first
+    /// A console wave64 program run as two host waves of 32 that exchange through memory: the first
     /// of two exchange dwords, whether the group has no upper half (32 threads or fewer), and per
     /// IR block whether every lane runs it (exchanges need both halves there).
     exchange: Option<(u32, bool, Vec<bool>)>,
@@ -364,14 +364,17 @@ struct Lower<'a> {
     clane: Option<V>,
     /// The first exchange dword of this thread's console wave ([`Self::exchange_pair`]).
     pair: Option<V>,
-    /// A console wave64 program in host waves of 32: the LDS dword counting the console threads
+    /// A console wave64 program in host waves of 32: the dword counting the console threads
     /// handed to host waves (`wave_base`), and the base made in the entry block.
     halves: Option<u32>,
-    /// With [`with_pair_syncs`]: the LDS dword of the first console wave's meeting counter
+    /// With [`with_pair_syncs`]: the dword of the first console wave's meeting counter
     /// and the number of counters (a power of two), and the counter's index once made.
     pair_counters: Option<(u32, u32)>,
     pair_index: Option<V>,
     wave_base: Option<V>,
+    /// Byte offset of this group's wave meeting record when title LDS is full.
+    scratch_base: Option<V>,
+    scratch: bool,
     /// A partial final group (`USER_DISPATCH_THREADS_X`) whose console waves are two host
     /// waves: the threads past the count stay for the exchange's group barriers, so they
     /// cannot leave at entry; this says which threads the console launched, and memory,
@@ -479,8 +482,31 @@ pub(super) fn barrier_in_wide_region(p: &Program, st: &Structured) -> bool {
     let Some(regions) = branch_regions(st, true) else {
         return true;
     };
-    regions.iter().any(|(_, region)| {
-        (0..p.blocks.len()).any(|b| region.get(b).copied().unwrap_or(false) && p.blocks[b].insts.iter().any(|i| i.name() == "s_barrier"))
+    regions.iter().any(|(branch, region)| {
+        if group_branch(p, *branch) {
+            return false;
+        }
+        (0..p.blocks.len()).any(|b| {
+            let found = region.get(b).copied().unwrap_or(false)
+                && p.blocks[b].insts.iter().any(|i| i.name() == "s_barrier");
+            if found && std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+                eprintln!(
+                    "WAVE64-WHY branch B{branch} ({:#x}) controls title barrier B{b} ({:#x})",
+                    p.blocks[*branch].offset, p.blocks[b].offset,
+                );
+            }
+            found
+        })
+    })
+}
+
+fn group_branch(p: &Program, block: usize) -> bool {
+    DECAL_CONTROL.with(|control| {
+        control.get().is_some_and(|sites| {
+            p.blocks[block].insts.last().is_some_and(|branch| {
+                branch.name() == "s_cbranch_vccnz" && sites.branches.contains(&branch.machine.offset)
+            })
+        })
     })
 }
 
@@ -1635,6 +1661,8 @@ thread_local! {
     /// Whether the two host waves of a console wave meet through a bounded
     /// wait of their own ([`with_pair_syncs`]).
     static PAIR_SYNCS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PAIR_SCRATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DECAL_CONTROL: std::cell::Cell<Option<DecalControl>> = const { std::cell::Cell::new(None) };
 }
 
 /// Runs `translate` with the two host waves of each console wave meeting
@@ -1656,6 +1684,35 @@ pub(super) fn with_pair_syncs<R>(translate: impl FnOnce() -> R) -> R {
     }
     let _back = Back(PAIR_SYNCS.replace(true));
     translate()
+}
+
+pub(super) fn with_pair_scratch<R>(translate: impl FnOnce() -> R) -> R {
+    struct Back(bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            PAIR_SCRATCH.set(self.0);
+        }
+    }
+    let _back = Back(PAIR_SCRATCH.replace(true));
+    with_pair_syncs(translate)
+}
+
+/// Control decisions based on the shared count in a verified decal kernel.
+#[derive(Clone, Copy)]
+pub(super) struct DecalControl {
+    pub branches: [usize; 2],
+    pub broadcasts: [usize; 2],
+}
+
+pub(super) fn with_decal_control<R>(sites: DecalControl, translate: impl FnOnce() -> R) -> R {
+    struct Back(Option<DecalControl>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            DECAL_CONTROL.set(self.0);
+        }
+    }
+    let _back = Back(DECAL_CONTROL.replace(Some(sites)));
+    with_pair_syncs(translate)
 }
 
 /// Rounds a host wave waits at a meeting for the other half of its console wave.
@@ -1998,6 +2055,7 @@ impl<'a> Lower<'a> {
         let mut halves: Option<u32> = None;
         // (with `with_pair_syncs`: the console waves' meeting counters)
         let mut pair_counters: Option<(u32, u32)> = None;
+        let mut scratch = false;
         if let StageIo::Cs(cs) = x.native.io {
             s.threads = Some(cs.threads);
             s.lds_dwords = cs.lds_bytes() / 4;
@@ -2129,6 +2187,21 @@ impl<'a> Lower<'a> {
                     let n = group.div_ceil(64).next_power_of_two();
                     pair_counters = Some((s.lds_dwords, n));
                     s.lds_dwords += n;
+                }
+                if PAIR_SCRATCH.get()
+                    && group <= 1024
+                    && u64::from(s.lds_dwords) * 4 > GROUP_SHARED_LIMIT
+                {
+                    // The group gets its own record, so writes to the title's LDS never
+                    // alias a meeting, even for guest addresses computed at runtime.
+                    scratch = true;
+                    let title = cs.lds_bytes() / 4;
+                    if let Some((slot, _, _)) = &mut exchange {
+                        *slot -= title;
+                    }
+                    halves = halves.map(|slot| slot - title);
+                    pair_counters = pair_counters.map(|(slot, count)| (slot - title, count));
+                    s.lds_dwords = title;
                 }
             }
             if console_lanes || one_wave && s.lds_dwords > 0 {
@@ -2310,6 +2383,8 @@ impl<'a> Lower<'a> {
             pair_index: None,
             partial_active: None,
             wave_base: None,
+            scratch_base: None,
+            scratch,
             flat: None,
             no_barrier,
             fence_only,
@@ -4863,22 +4938,114 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// A console wave64 program in host waves of 32: the first console thread of this host wave
-    /// (0, 32, 64, ...). A GPU need not give a host wave consecutive thread indices (NVIDIA's
-    /// 8 x 8 groups), so each wave takes the next 32 from an LDS counter instead: every thread
-    /// zeroes it, the group meets, each wave's first lane adds 32 and the wave takes what it
-    /// found. Branch-free, in the entry block, which every thread runs.
+    fn scratch_load(&mut self, at: usize, h: V, byte: V, mask: u8) -> V {
+        let undef = self.s.m.undef(self.s.t.i32);
+        let mask = self.s.m.i8(mask);
+        let align = self.s.m.i32(4);
+        let result = self.s.m.named_struct("dx.types.ResRet.i32", vec![self.s.t.i32; 5]);
+        self.s.op(
+            at, "rawBufferLoad.i32", Attr::ReadOnly, result, 139,
+            &[h, byte, undef, mask, align],
+        )
+    }
+
+    fn scratch_address(&mut self, at: usize, index: V) -> (V, V) {
+        use super::shader::{USER_WAVE_GROUPS_X, USER_WAVE_GROUPS_Y, WAVE_SCRATCH_HEADER, WAVE_SCRATCH_STRIDE};
+        let h = self.s.root_uav_handle(super::shader::SLOT_WAVE_SCRATCH);
+        let base = if let Some(base) = self.scratch_base {
+            base
+        } else {
+            let e = self.s.entry;
+            let x = self.host_word(RootType::Other(USER_WAVE_GROUPS_X), 0, 0);
+            let y = self.host_word(RootType::Other(USER_WAVE_GROUPS_Y), 0, 0);
+            let zero = self.s.m.i32(0);
+            let indirect = self.s.m.cmp(e, pred::EQ, x, zero);
+            let args = self.scratch_load(e, h, zero, 3);
+            let ix = self.s.m.extract(e, args, 0);
+            let iy = self.s.m.extract(e, args, 1);
+            let width = self.s.m.select(e, indirect, ix, x);
+            let height = self.s.m.select(e, indirect, iy, y);
+            let [gx, gy, gz] = [0, 1, 2].map(|component| {
+                let Val::I32(id) = self.compute_id("groupId.i32", 94, component) else {
+                    unreachable!()
+                };
+                id
+            });
+            let layer = self.s.m.bin(e, Bin::Mul, gz, height);
+            let row = self.s.m.bin(e, Bin::Add, layer, gy);
+            let row = self.s.m.bin(e, Bin::Mul, row, width);
+            let group = self.s.m.bin(e, Bin::Add, row, gx);
+            let stride = self.s.m.i32(WAVE_SCRATCH_STRIDE);
+            let header = self.s.m.i32(WAVE_SCRATCH_HEADER);
+            let base = self.s.m.bin(e, Bin::Mul, group, stride);
+            let base = self.s.m.bin(e, Bin::Add, base, header);
+            self.scratch_base = Some(base);
+            base
+        };
+        let four = self.s.m.i32(4);
+        let offset = self.s.m.bin(at, Bin::Mul, index, four);
+        (h, self.s.m.bin(at, Bin::Add, base, offset))
+    }
+
+    fn meeting_atomic(&mut self, at: usize, index: V, op: Rmw, value: V) -> V {
+        if !self.scratch {
+            let lds = self.s.lds();
+            let ptr = self.s.m.element(at, lds, index);
+            return self.s.m.atomic(at, op, ptr, value);
+        }
+        let (h, byte) = self.scratch_address(at, index);
+        let op = self.s.m.i32(match op {
+            Rmw::Add => 0,
+            Rmw::Or => 2,
+            Rmw::Xchg => 8,
+            _ => unreachable!("wave meeting atomic"),
+        });
+        let undef = self.s.m.undef(self.s.t.i32);
+        self.s.op(
+            at, "atomicBinOp.i32", Attr::NoUnwind, self.s.t.i32, 78,
+            &[h, op, byte, undef, undef, value],
+        )
+    }
+
+    fn meeting_store(&mut self, at: usize, index: V, value: V) {
+        if self.scratch {
+            // All lanes of a half can publish the same value to one dword.
+            // An atomic keeps these identical writes well-defined.
+            self.meeting_atomic(at, index, Rmw::Xchg, value);
+        } else {
+            let lds = self.s.lds();
+            let ptr = self.s.m.element(at, lds, index);
+            self.s.m.store(at, ptr, value);
+        }
+    }
+
+    fn meeting_load(&mut self, at: usize, index: V) -> V {
+        if self.scratch {
+            let (h, byte) = self.scratch_address(at, index);
+            let value = self.scratch_load(at, h, byte, 1);
+            self.s.m.extract(at, value, 0)
+        } else {
+            let lds = self.s.lds();
+            let ptr = self.s.m.element(at, lds, index);
+            self.s.m.load(at, ptr)
+        }
+    }
+
+    /// Assign consecutive console lane ranges to host waves, even when
+    /// a wave's native thread indices are interleaved. Every group thread
+    /// reaches this prologue and each host wave adds 32 once.
     fn wave_base(&mut self) -> Option<V> {
         let slot = self.halves?;
         if let Some(v) = self.wave_base {
             return Some(v);
         }
         let (e, i32t) = (self.s.entry, self.s.t.i32);
-        let lds = self.s.lds();
+        if !self.scratch {
+            self.s.lds();
+        }
         let k = self.s.m.i32(slot);
-        let ptr = self.s.m.element(e, lds, k);
         let zero = self.s.m.i32(0);
-        self.s.m.store(e, ptr, zero);
+        self.meeting_store(e, k, zero);
         if let Some((first, n)) = self.pair_counters {
             // each thread clears one console wave's meeting counter (a group has more
             // threads than counters)
@@ -4887,16 +5054,30 @@ impl<'a> Lower<'a> {
             let own = self.s.m.bin(e, Bin::And, flat, mask);
             let first = self.s.m.i32(first);
             let at = self.s.m.bin(e, Bin::Add, first, own);
-            let ptr = self.s.m.element(e, lds, at);
-            self.s.m.store(e, ptr, zero);
+            self.meeting_store(e, at, zero);
+            if self.scratch && let Some((slot, _, _)) = self.exchange {
+                // A bounded wait can time out. Initialize the exchange words
+                // as well so a missed publication cannot read a prior dispatch.
+                let log2 = self.s.m.i32(1);
+                let doubled = self.s.m.bin(e, Bin::Shl, own, log2);
+                let slot = self.s.m.i32(slot);
+                let lo = self.s.m.bin(e, Bin::Add, slot, doubled);
+                let hi = self.s.m.bin(e, Bin::Add, lo, log2);
+                self.meeting_store(e, lo, zero);
+                self.meeting_store(e, hi, zero);
+            }
         }
-        self.group_sync(e);
+        if self.scratch {
+            let mode = self.s.m.i32(meeting_mode() | 4);
+            self.s.op(e, "barrier", Attr::NoDuplicate, self.s.t.void, 80, &[mode]);
+        } else {
+            self.group_sync(e);
+        }
         let lane = self.s.op(e, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, &[]);
         let first = self.s.m.cmp(e, pred::EQ, lane, zero);
         let k32 = self.s.m.i32(32);
         let add = self.s.m.select(e, first, k32, zero);
-        let ptr = self.s.m.element(e, lds, k);
-        let old = self.s.m.atomic(e, Rmw::Add, ptr, add);
+        let old = self.meeting_atomic(e, k, Rmw::Add, add);
         let base = self.s.op(e, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[old]);
         self.s.flags |= flags::WAVE_OPS;
         self.wave_base = Some(base);
@@ -4977,15 +5158,14 @@ impl<'a> Lower<'a> {
                 *b = Some(at);
             }
         }
-        let lds = self.s.lds();
         let (zero, one) = (self.s.m.i32(0), self.s.m.i32(1));
         // what this half wrote before is seen by the other after
-        let fence = self.s.m.i32(8);
+        let fence = self.s.m.i32(if self.scratch { 8 | 4 } else { 8 });
         self.s.op(at, "barrier", Attr::NoDuplicate, void, 80, &[fence]);
-        let ptr = self.s.m.element(at, lds, index);
+        let ptr = (!self.scratch).then(|| { let lds = self.s.lds(); self.s.m.element(at, lds, index) });
         let lead = self.s.op(at, "waveIsFirstLane", Attr::NoUnwind, i1t, 110, &[]);
         let add = self.s.m.select(at, lead, one, zero);
-        let old = self.s.m.atomic(at, Rmw::Add, ptr, add);
+        let old = if let Some(ptr) = ptr { self.s.m.atomic(at, Rmw::Add, ptr, add) } else { self.meeting_atomic(at, index, Rmw::Add, add) };
         let old = self.s.op(at, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[old]);
         let odd = self.s.m.bin(at, Bin::Or, old, one);
         let target = self.s.m.bin(at, Bin::Add, odd, one);
@@ -5000,8 +5180,7 @@ impl<'a> Lower<'a> {
         );
         self.s.m.terminate(at, Term::CondBr(skip, exit, head));
         let round = self.s.m.phi(head, i32t);
-        let ptr = self.s.m.element(head, lds, index);
-        let now = self.s.m.atomic(head, Rmw::Add, ptr, zero);
+        let now = self.meeting_atomic(head, index, Rmw::Add, zero);
         let now = self.s.op(head, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[now]);
         let met = self.s.m.cmp(head, pred::IUGE, now, target);
         let next = self.s.m.bin(head, Bin::Add, round, one);
@@ -5014,9 +5193,13 @@ impl<'a> Lower<'a> {
         let missed = self.s.m.bin(tail, Bin::Xor, met, yes);
         let ran_out = self.s.m.bin(tail, Bin::And, out, missed);
         self.s.m.terminate(tail, Term::CondBr(ran_out, mark, exit));
-        let ptr = self.s.m.element(mark, lds, index);
+        let ptr = (!self.scratch).then(|| { let lds = self.s.lds(); self.s.m.element(mark, lds, index) });
         let broken = self.s.m.i32(PAIR_BROKEN);
-        self.s.m.atomic(mark, Rmw::Or, ptr, broken);
+        if let Some(ptr) = ptr {
+            self.s.m.atomic(mark, Rmw::Or, ptr, broken);
+        } else {
+            self.meeting_atomic(mark, index, Rmw::Or, broken);
+        }
         self.s.m.terminate(mark, Term::Br(exit));
         // and what the other half wrote is seen here
         self.s.op(exit, "barrier", Attr::NoDuplicate, void, 80, &[fence]);
@@ -5058,16 +5241,18 @@ impl<'a> Lower<'a> {
         let five = self.s.m.i32(5);
         let half = self.s.m.bin(at, Bin::LShr, cl, five);
         let index = self.s.m.bin(at, Bin::Add, pair, half);
-        let lds = self.s.lds();
-        let ptr = self.s.m.element(at, lds, index);
-        self.s.m.store(at, ptr, mine);
+        self.meeting_store(at, index, mine);
         self.pair_sync(at)?;
         let one = self.s.m.i32(1);
         let k1 = self.s.m.bin(at, Bin::Add, pair, one);
-        let p0 = self.s.m.element(at, lds, pair);
-        let p1 = self.s.m.element(at, lds, k1);
-        let lo = self.s.m.load(at, p0);
-        let hi = self.s.m.load(at, p1);
+        let (lo, hi) = if self.scratch {
+            (self.meeting_load(at, pair), self.meeting_load(at, k1))
+        } else {
+            let lds = self.s.lds();
+            let p0 = self.s.m.element(at, lds, pair);
+            let p1 = self.s.m.element(at, lds, k1);
+            (self.s.m.load(at, p0), self.s.m.load(at, p1))
+        };
         // the slots are written again only after every thread read them
         self.pair_sync(at)?;
         Ok((lo, hi))
@@ -9784,15 +9969,12 @@ impl<'a> Lower<'a> {
                     let is = self.s.m.cmp(self.cur, pred::EQ, cl, lane);
                     let k = self.exchange_pair(slot);
                     let at = self.begin_guarded(Some(is));
-                    let lds = self.s.lds();
-                    let ptr = self.s.m.element(self.cur, lds, k);
-                    self.s.m.store(self.cur, ptr, a);
+                    self.meeting_store(self.cur, k, a);
                     self.end_guarded(at, &[]);
                     let c2 = self.cur;
                     self.pair_sync(c2)?;
                     let c2 = self.cur;
-                    let ptr = self.s.m.element(c2, lds, k);
-                    let r = self.s.m.load(c2, ptr);
+                    let r = self.meeting_load(c2, k);
                     self.pair_sync(c2)?;
                     return int(self, r);
                 }
@@ -9839,6 +10021,13 @@ impl<'a> Lower<'a> {
             }
             "v_readfirstlane_b32" => {
                 let a = s(self, 0)?;
+                if DECAL_CONTROL.with(|control| control.get().is_some_and(|sites| {
+                    sites.broadcasts.contains(&inst.machine.offset)
+                })) {
+                    // The count (or its next power of two) was read from
+                    // the same group-shared dword by every lane in EXEC.
+                    return int(self, a);
+                }
                 let (mine, any) = self.first_lane(a, guard);
                 // two host waves that exchange: the console's first lane may be in the other
                 // one, unless every lane holds the same value
@@ -13626,6 +13815,10 @@ impl<'a> Lower<'a> {
             } => {
                 // A negated condition branches the other way round.
                 let (cond, taken, not_taken) = match self.x.st.bools.node(when) {
+                    _ if self.x.st.wide.contains(&b) && group_branch(self.x.p, b) => {
+                        let c = self.boolean(when, self.cur).map_err(|w| unsupported(offset, w))?;
+                        (c, taken, not_taken)
+                    }
                     _ if self.x.st.wide.contains(&b) => {
                         let c = self.wave_wide(b, when).map_err(|w| unsupported(offset, w))?;
                         (c, taken, not_taken)

@@ -564,7 +564,10 @@ impl HostPipeline {
                     // table of strides, the directory of title memory by
                     // address and its fault notes.
                     let ours = if uav {
-                        slot == victory_shader::emit::SLOT_FAULTS || slot == victory_shader::emit::sites::SLOT_RT_COUNTS || crate::rt::is_positions_slot(slot)
+                        slot == victory_shader::emit::SLOT_FAULTS
+                            || slot == victory_shader::emit::SLOT_WAVE_SCRATCH
+                            || slot == victory_shader::emit::sites::SLOT_RT_COUNTS
+                            || crate::rt::is_positions_slot(slot)
                     } else {
                         slot == victory_shader::emit::SLOT_STRIDES
                             || slot == victory_shader::emit::SLOT_TABLE_STRIDES

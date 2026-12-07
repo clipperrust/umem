@@ -109,6 +109,18 @@ pub const USER_ROOT_ADDRESS: u32 = 0x104;
 /// ([`crate::spill::is_spilled`]).
 pub const USER_DISPATCH_THREADS_X: u32 = 0x106;
 
+/// Translator-private wave64 scratch, one record per dispatched thread group.
+pub const SLOT_WAVE_SCRATCH: u8 = 247;
+/// Direct dispatch dimensions X and Y. A zero X selects the indirect argument
+/// dimensions in the scratch buffer's header.
+pub const USER_WAVE_GROUPS_X: u32 = 0x116;
+pub const USER_WAVE_GROUPS_Y: u32 = 0x117;
+/// Scratch header containing the first two dwords of an indirect dispatch.
+pub const WAVE_SCRATCH_HEADER: u32 = 16;
+/// Two exchange dwords and one meeting counter per console wave, plus one
+/// dword for assigning thread indices. The largest group has 16 console waves.
+pub const WAVE_SCRATCH_STRIDE: u32 = 49 * 4;
+
 /// `ShaderFlags` bits (metadata) and their `SFI0` feature bits.
 pub(crate) mod flags {
     pub const RAW_BUFFERS: u64 = 1 << 4;

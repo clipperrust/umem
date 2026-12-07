@@ -1492,6 +1492,8 @@ pub(crate) struct HostList {
     /// Device-local scratch buffer for clamped indirect arguments (`indirect`),
     /// grown to the largest indirect execution recorded on the list.
     indirect_args: Mutex<Option<(ID3D12Resource, u64)>>,
+    /// Per-list scratch for compute shaders that use all of group-shared memory.
+    wave_scratch: Mutex<Option<(ID3D12Resource, u64)>>,
     /// Scratch buffers of the batched clamps (`crate::indirect::batch`), and
     /// how many batches of this recording have a place in them.
     batch_args: Mutex<(Vec<ID3D12Resource>, u32)>,
@@ -4749,6 +4751,7 @@ impl Host {
                 budget: OnceLock::new(),
                 card_budget: OnceLock::new(),
                 indirect_args: Mutex::default(),
+                wave_scratch: Mutex::default(),
                 batch_args: Mutex::default(),
                 coming: Mutex::default(),
                 epoch: std::sync::atomic::AtomicU64::new(next_epoch()),
@@ -7303,6 +7306,16 @@ impl HostList {
                 give_batch_buffers(buffers);
             }
         }
+        {
+            let mut scratch = self.wave_scratch.lock().unwrap_or_else(|e| e.into_inner());
+            let indirect_bytes = u64::from(crate::indirect::DISPATCH_GROUP_LIMIT)
+                * u64::from(victory_shader::emit::WAVE_SCRATCH_STRIDE);
+            if scratch.as_ref().is_some_and(|(_, bytes)| *bytes >= indirect_bytes) {
+                // The worst-case indirect allocation is large. Drop it once
+                // all submissions finish so idle lists do not pin it in VRAM.
+                *scratch = None;
+            }
+        }
         let mut allocator = self.allocator.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: all submissions using this allocator have finished.
         let reset = unsafe { reset_list_allocator(&self.list, &mut allocator, &ALLOCATORS_TRIMMED) };
@@ -8173,6 +8186,25 @@ impl HostList {
             // It ends the list common, as every scratch buffer does.
             self.indirect_common(&old_buf);
             self.keep(&old_buf);
+        }
+        Some(buffer)
+    }
+
+    /// A scratch buffer starts and ends in COMMON around each use. The GPU
+    /// cannot touch it after this list resets, and old buffers stay alive
+    /// through execution if a later dispatch needs a larger one.
+    pub(crate) fn wave_scratch(&self, size: u64) -> Option<ID3D12Resource> {
+        let mut slot = self.wave_scratch.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((buffer, cap)) = &*slot
+            && *cap >= size
+        {
+            return Some(buffer.clone());
+        }
+        let alloc = size.next_multiple_of(64 << 10);
+        let buffer = host()?.uav_buffer(alloc)?;
+        name(&buffer, || format!("wave meeting scratch {alloc:#x}"));
+        if let Some((old, _)) = slot.replace((buffer.clone(), alloc)) {
+            self.keep(&old);
         }
         Some(buffer)
     }
