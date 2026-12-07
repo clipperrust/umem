@@ -57,7 +57,12 @@ pub fn input(blake3_hex: &str, base: usize) {
         unsafe { victory_loader::postfx::apply_asked(base, size, on("VICTORY_VIGNETTE"), on("VICTORY_DOF")) };
         // DualSense haptics through its USB audio (`VICTORY_HAPTICS=1`).
         // SAFETY: as above.
-        unsafe { victory_loader::haptics::apply_asked(base, size) };
+        if let Some(build) = victory_game::hooks::for_build(blake3_hex) {
+            unsafe {
+                victory_loader::haptics::apply_asked(base, size);
+                victory_hle::modules::gameinput::install_dualsense_triggers(base, size, build);
+            }
+        }
     }
     settings(blake3_hex, base);
     first_person(blake3_hex, base);
@@ -341,7 +346,7 @@ extern "system" fn settings_asked(manager: usize) -> u64 {
 /// Detours the title's settings apply and its settings manager's update
 /// in the image at `base`, if it is a build we have them for: the layer's
 /// settings (the settings file and the menu, `victory_hle::settings`,
-/// among them the frame-rate cap of `LARP_FRAME_RATE`) reach the title
+/// among them the frame-rate cap of `VICTORY_FRAME_RATE`) reach the title
 /// at its own points. Call before the title runs, after the settings are
 /// loaded.
 pub fn settings(blake3_hex: &str, base: usize) {

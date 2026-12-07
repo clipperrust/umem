@@ -828,7 +828,7 @@ fn menu_choices(settings: &Path) {
             "keys" => Some("keys"),
             _ => None,
         }),
-        ("ds_triggers", "VICTORY_DS_TRIGGERS", |v| (v == "1").then_some("1")),
+        ("ds_triggers", "VICTORY_DS_TRIGGERS", |v| match v { "0" => Some("0"), "1" => Some("1"), _ => None }),
         ("perf_overlay", "VICTORY_PERF_OVERLAY", |v| (v == "1").then_some("1")),
         ("display_mode", "VICTORY_BORDERLESS", |v| (v == "borderless").then_some("1")),
         ("vignette", "VICTORY_VIGNETTE", |v| (v == "0").then_some("0")),
@@ -883,7 +883,6 @@ fn prompts(image: &victory_loader::LoadedImage, hash: &str) {
             None => println!("prompts        {label}: not this build, stock prompts"),
         }
     }
-    victory_hle::modules::gameinput::install_dualsense_triggers();
 }
 
 /// The prompt style `VICTORY_PROMPTS=auto` picks, once at start.

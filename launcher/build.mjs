@@ -101,6 +101,10 @@ try {
     if (existsSync(resolve(sourceDir, `${stem}.interface`))) {
       files.push(`${stem}.interface`);
     }
+    if (stem === "191ecaed66eea3b1.compute") {
+      const variant = `nvidia-od/${stem}.dxil`;
+      if (requireShaders || existsSync(resolve(shaderDir, variant))) files.push(variant);
+    }
     const missing = files.find((file) => {
       const stat = statSync(resolve(shaderDir, file), { throwIfNoEntry: false });
       return !stat?.isFile() || stat.size === 0;

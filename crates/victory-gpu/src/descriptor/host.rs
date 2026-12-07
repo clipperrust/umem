@@ -3093,6 +3093,11 @@ impl HostHeap {
         let Some(at) = first.checked_sub(self.count) else {
             return;
         };
+        if victory_shader::emit::sites::host_rt() {
+            for slot in first..first.saturating_add(n).min(victory_shader::emit::SLOT_STRIDES_COUNT) {
+                self.clear_structure(slot);
+            }
+        }
         self.next.lock().unwrap_or_else(|e| e.into_inner()).release(at, n);
     }
 
@@ -3164,6 +3169,7 @@ impl HostHeap {
     /// As [`HostHeap::copy_to`], from the slot `from`, which the card does not
     /// see.
     fn copy_from(&self, to: u32, from: D3D12_CPU_DESCRIPTOR_HANDLE) {
+        self.clear_structure(to);
         self.null_unknown(to);
         #[cfg(feature = "diagnostics")]
         if let Some(written) = self.written.get(to as usize) {
@@ -3460,8 +3466,28 @@ impl HostHeap {
     /// a slot of this thread's in a heap the card does not see
     /// ([`staged`]), or the slot itself.
     fn at(&self, index: u32) -> D3D12_CPU_DESCRIPTOR_HANDLE {
+        self.clear_structure(index);
         self.null_unknown(index);
         staged(self.sampler, 0).unwrap_or_else(|| self.cpu(index))
+    }
+
+    fn clear_structure(&self, index: u32) {
+        use crate::shader_replace::clear_structure_stride;
+        if !victory_shader::emit::sites::host_rt()
+            || index >= victory_shader::emit::SLOT_STRIDES_COUNT
+        {
+            return;
+        }
+        let Some((_, _, data)) = &self.strides else { return };
+        let word = self.stride_shadow.get(index as usize).map_or_else(
+            // SAFETY: the index is in the persistently mapped stride table.
+            || unsafe { (*data as *const u32).add(index as usize).read_volatile() },
+            |word| word.load(std::sync::atomic::Ordering::Relaxed),
+        );
+        let cleared = clear_structure_stride(word);
+        if cleared != word {
+            self.write_stride(index, cleared);
+        }
     }
 
     /// Slot `index` is about to be written with something: its null kind is
@@ -3590,6 +3616,15 @@ impl HostHeap {
 
     pub(crate) fn remake_structure(&self, index: u32, handle: u64) {
         self.mirror_slot(index, handle, true, true);
+    }
+
+    /// The title can release a view before it writes a new descriptor into
+    /// the slot. Recheck under the same lock that publishes the mark.
+    pub(crate) fn clear_released_structure(&self, index: u32, handle: u64) {
+        let _held = self.made.lock(index);
+        if super::view(handle).as_ref().and_then(crate::bvh::structure_view).is_none() {
+            self.clear_structure(index);
+        }
     }
 
     fn mirror_slot(&self, index: u32, handle: u64, for_draw: bool, remake: bool) -> Option<View> {
@@ -3757,6 +3792,9 @@ impl HostHeap {
                 }
             } else if kept.is_some() {
                 self.put(index);
+                if structure.is_some() {
+                    self.write_stride(index, crate::shader_replace::STRUCTURE_STRIDE);
+                }
             }
             if same_null {
                 NULL_SKIPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

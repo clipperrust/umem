@@ -2035,6 +2035,7 @@ impl State {
                                     l.SetGraphicsRootShaderResourceView(param, gpu);
                                 }
                             },
+                            None if t.heap_structures => return false,
                             None => once!("a shader inspects table view kinds without a view heap set"),
                         }
                         continue;

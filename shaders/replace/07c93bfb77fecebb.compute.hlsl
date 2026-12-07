@@ -1026,7 +1026,7 @@ void comp_main()
                 precise float _1280 = _534 * _343;
                 precise float _1281 = _1280 + _661;
                 uint _1282 = uint(_1281);
-                uint _1291 = (1u << (_1282 & 31u)) & asuint(heap_buf(min(asuint(asfloat(victory_table_index((min((((_119 + 416u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), VICTORY_NULL_SLOT)).Load(min((_1282 >> 5u), 134217727u)).x);
+                uint _1291 = (1u << (_1282 & 31u)) & victory_uint_buffer(min(asuint(asfloat(victory_table_index((min((((_119 + 416u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), VICTORY_NULL_SLOT)).Load(min((_1282 >> 5u), 134217727u));
                 uint _1292 = 8192u & _766;
                 bool _1294 = 0u != _1291;
                 bool _1295 = 0u == _1292;
@@ -1766,7 +1766,7 @@ void comp_main()
                     uint _1981 = asuint(asfloat(heap_srv_raw(_1936).Load<uint>(shifted(_1936, (min(_1938, 2147483584u) >> 2u) * 4 + 0))));
                     uint _1988 = asuint(asfloat(heap_srv_raw(_1936).Load<uint>(shifted(_1936, (min((_1938 + 4u), 2147483584u) >> 2u) * 4 + 0))));
                     uint _2013 = min((((_119 + 1344u) >> 5u) << 2u), 2147483584u);
-                    uint _2027 = asuint(heap_buf(min(asuint(asfloat(victory_table_index((min((((_119 + 1312u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), VICTORY_NULL_SLOT)).Load(min((((16256u & (uint(_663) << 7u)) | (127u & uint(_667))) | ((_324 << 14u) & 114688u)), 134217727u)).x);
+                    uint _2027 = victory_uint_buffer(min(asuint(asfloat(victory_table_index((min((((_119 + 1312u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), VICTORY_NULL_SLOT)).Load(min((((16256u & (uint(_663) << 7u)) | (127u & uint(_667))) | ((_324 << 14u) & 114688u)), 134217727u));
                     uint _2032 = min((((_119 + 224u) >> 5u) << 2u), 2147483584u);
                     uint _2043 = min(asuint(asfloat(victory_table_index((min((((_119 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), VICTORY_NULL_SLOT);
                     uint _2050 = asuint(asfloat(heap_srv_raw(_1936).Load<uint>(shifted(_1936, (min((_219 + 128u), 2147483584u) >> 2u) * 4 + 0))));
@@ -2763,9 +2763,9 @@ void comp_main()
                                             {
                                                 uint _13294 = ((_13287 << 1u) + _13287) + (2147483647u & _13286);
                                                 uint _13297 = min(min((_13285 >> 5u), VICTORY_NULL_SLOT), VICTORY_NULL_SLOT);
-                                                _13314 = asuint(heap_buf(NonUniformResourceIndex(_13297)).Load(min(_13294, 134217727u)).x);
-                                                _13315 = asuint(heap_buf(NonUniformResourceIndex(_13297)).Load(min((2u + _13294), 134217727u)).x);
-                                                _13316 = asuint(heap_buf(NonUniformResourceIndex(_13297)).Load(min((1u + _13294), 134217727u)).x);
+                                                _13314 = victory_uint_buffer(NonUniformResourceIndex(_13297)).Load(min(_13294, 134217727u));
+                                                _13315 = victory_uint_buffer(NonUniformResourceIndex(_13297)).Load(min((2u + _13294), 134217727u));
+                                                _13316 = victory_uint_buffer(NonUniformResourceIndex(_13297)).Load(min((1u + _13294), 134217727u));
                                             }
                                             uint _13322 = min(asuint(asfloat(victory_table_index((_12887 >> 2u) * 4 + 0))), VICTORY_NULL_SLOT);
                                             uint _13326 = min((_12905 + 28u), 2147483584u) >> 2u;
@@ -2773,7 +2773,7 @@ void comp_main()
                                             uint _13335 = asuint(_13333.x);
                                             uint _13337 = asuint(_13333.y);
                                             uint _13344 = min(min(((_13011 << 5u) >> 5u), VICTORY_NULL_SLOT), VICTORY_NULL_SLOT);
-                                            uint _13350 = asuint(heap_buf(NonUniformResourceIndex(_13344)).Load(min((1u + ((_13314 + _13335) * _13337)), 134217727u)).x);
+                                            uint _13350 = victory_uint_buffer(NonUniformResourceIndex(_13344)).Load(min((1u + ((_13314 + _13335) * _13337)), 134217727u));
                                             uint _13353 = _13350 >> 9u;
                                             uint _13354 = _13350 >> 18u;
                                             bool _13367 = _12920 && (_12986 && (_13012 && (1u == (1u & _13350))));
@@ -2792,7 +2792,7 @@ void comp_main()
                                             precise float _13401 = _13400 + 0.0f;
                                             precise float _13403 = _13019 * _13397;
                                             precise float _13404 = _13403 + 0.0f;
-                                            uint _13408 = asuint(heap_buf(NonUniformResourceIndex(_13344)).Load(min((1u + ((_13316 + _13335) * _13337)), 134217727u)).x);
+                                            uint _13408 = victory_uint_buffer(NonUniformResourceIndex(_13344)).Load(min((1u + ((_13316 + _13335) * _13337)), 134217727u));
                                             uint _13411 = _13408 >> 18u;
                                             uint _13412 = _13408 >> 9u;
                                             bool _13425 = _12920 && (_12986 && (_13012 && (1u == (1u & _13408))));
@@ -2816,7 +2816,7 @@ void comp_main()
                                             _16048 = _12904;
                                             _16058 = asuint(_13464);
                                             _16068 = asuint(_13458);
-                                            _16078 = asuint(heap_buf(NonUniformResourceIndex(_13344)).Load(min((1u + ((_13315 + _13335) * _13337)), 134217727u)).x);
+                                            _16078 = victory_uint_buffer(NonUniformResourceIndex(_13344)).Load(min((1u + ((_13315 + _13335) * _13337)), 134217727u));
                                             _16088 = _8307;
                                             _16098 = asuint(_13461);
                                             _16456 = false;
@@ -2930,9 +2930,9 @@ void comp_main()
                         // translation clamps view slots) is not traced: the ray misses.
                         uint _rsH = asuint(asfloat(heap_srv_raw(_1936).Load<uint>(shifted(_1936, (min((_219 + 96u), 2147483584u) >> 2u) * 4 + 0)))) & 16777215u;
                         ShadowRaysHit _rhH = shadow_rays_miss(asfloat(_2934));
-                        if (_rsH < VICTORY_NULL_SLOT)
+                        if (victory_shows_structure(_rsH))
                         {
-                            RaytracingAccelerationStructure _rsS = ResourceDescriptorHeap[_rsH];
+                            RaytracingAccelerationStructure _rsS = ResourceDescriptorHeap[NonUniformResourceIndex(_rsH)];
                             _rhH = shadow_rays_trace(_rsS, float3(asfloat(_2878), asfloat(_2879), asfloat(_2880)), _2912, float3(asfloat(_2768), asfloat(_2770), asfloat(_2772)), asfloat(_2934), _rpH, _74);
                         }
                         uint _3010 = asuint(_rhH.t); // t, else t max
@@ -3197,9 +3197,9 @@ void comp_main()
                                             {
                                                 uint _8056 = ((_8049 << 1u) + _8049) + (2147483647u & _8048);
                                                 uint _8059 = min(min((_8047 >> 5u), VICTORY_NULL_SLOT), VICTORY_NULL_SLOT);
-                                                _8076 = asuint(heap_buf(NonUniformResourceIndex(_8059)).Load(min(_8056, 134217727u)).x);
-                                                _8077 = asuint(heap_buf(NonUniformResourceIndex(_8059)).Load(min((2u + _8056), 134217727u)).x);
-                                                _8078 = asuint(heap_buf(NonUniformResourceIndex(_8059)).Load(min((1u + _8056), 134217727u)).x);
+                                                _8076 = victory_uint_buffer(NonUniformResourceIndex(_8059)).Load(min(_8056, 134217727u));
+                                                _8077 = victory_uint_buffer(NonUniformResourceIndex(_8059)).Load(min((2u + _8056), 134217727u));
+                                                _8078 = victory_uint_buffer(NonUniformResourceIndex(_8059)).Load(min((1u + _8056), 134217727u));
                                             }
                                             uint _8084 = min(asuint(asfloat(victory_table_index((_7647 >> 2u) * 4 + 0))), VICTORY_NULL_SLOT);
                                             uint _8088 = min((_7665 + 28u), 2147483584u) >> 2u;
@@ -3207,7 +3207,7 @@ void comp_main()
                                             uint _8097 = asuint(_8095.x);
                                             uint _8099 = asuint(_8095.y);
                                             uint _8106 = min(min(((_7773 << 5u) >> 5u), VICTORY_NULL_SLOT), VICTORY_NULL_SLOT);
-                                            uint _8112 = asuint(heap_buf(NonUniformResourceIndex(_8106)).Load(min((1u + ((_8076 + _8097) * _8099)), 134217727u)).x);
+                                            uint _8112 = victory_uint_buffer(NonUniformResourceIndex(_8106)).Load(min((1u + ((_8076 + _8097) * _8099)), 134217727u));
                                             uint _8115 = _8112 >> 9u;
                                             uint _8116 = _8112 >> 18u;
                                             bool _8129 = _7681 && (_7748 && (_7774 && (1u == (1u & _8112))));
@@ -3226,7 +3226,7 @@ void comp_main()
                                             precise float _8163 = _8162 + 0.0f;
                                             precise float _8165 = _7781 * _8159;
                                             precise float _8166 = _8165 + 0.0f;
-                                            uint _8170 = asuint(heap_buf(NonUniformResourceIndex(_8106)).Load(min((1u + ((_8078 + _8097) * _8099)), 134217727u)).x);
+                                            uint _8170 = victory_uint_buffer(NonUniformResourceIndex(_8106)).Load(min((1u + ((_8078 + _8097) * _8099)), 134217727u));
                                             uint _8173 = _8170 >> 18u;
                                             uint _8174 = _8170 >> 9u;
                                             bool _8187 = _7681 && (_7748 && (_7774 && (1u == (1u & _8170))));
@@ -3250,7 +3250,7 @@ void comp_main()
                                             _16043 = _7664;
                                             _16053 = asuint(_8226);
                                             _16063 = asuint(_8220);
-                                            _16073 = asuint(heap_buf(NonUniformResourceIndex(_8106)).Load(min((1u + ((_8077 + _8097) * _8099)), 134217727u)).x);
+                                            _16073 = victory_uint_buffer(NonUniformResourceIndex(_8106)).Load(min((1u + ((_8077 + _8097) * _8099)), 134217727u));
                                             _16083 = _3014;
                                             _16093 = asuint(_8223);
                                             _16451 = false;

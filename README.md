@@ -645,16 +645,24 @@ processor numbers are not applied (`VICTORY_AFFINITY`).
 | `VICTORY_KEYBOARD_DRIVING=1` | At the wheel: W/S are gas and brake, Shift/Ctrl lean. `VICTORY_VEHICLE_AUTO_CENTER=0` keeps the vehicle camera where you left it |
 | `VICTORY_MAP_MOUSE=0` | Turns off the mouse on the world map (click sets a waypoint, drag pans, wheel zooms; `VICTORY_MAP_DRAG_SENS`, `VICTORY_MAP_DRAG_INVERT`, `VICTORY_MAP_WHEEL_INVERT`) |
 | `VICTORY_PROMPTS=auto` | Button prompts: `auto` (default) picks key caps for mouse and keyboard, PlayStation symbols for a DualSense or DualShock 4, else Xbox; or `keys`, `playstation`, `xbox` |
-| `VICTORY_DS_TRIGGERS=1` | DualSense adaptive triggers from the title's effects (`VICTORY_DS_LIGHTBAR`). PlayStation pads come through SDL3 when `SDL3.dll` is beside the program (`VICTORY_SDL_PATH`), else the pad's own HID reports |
+| `VICTORY_DS_TRIGGERS=auto` | Sends the game's adaptive-trigger and light-bar effects when a PlayStation controller is connected. Use `0` to disable, `1` to force on, or `2` and `3` for trigger demos. |
+| `VICTORY_DS_TRIGGER_RUMBLE`, `VICTORY_DS_LIGHTBAR` | Trigger rumble defaults to vibration. Use `wall` for resistance or `0` to disable scalar trigger rumble. The light bar follows the game unless you set a named color, six hexadecimal digits, or `off`. |
+| `VICTORY_DS_RUMBLE_CURVE=0`, `VICTORY_DS_VEHICLE_NOTCH=0` | Disable the DualSense motor curve or R2 throttle notch. Both follow the adaptive-effects setting by default. |
+| `VICTORY_WALK_KEY`, `VICTORY_WALK_SCALE` | Hold the configured key to walk. Unbound by default and the stick scale defaults to `0.4`. In `controls.ini`, use `walk` and `walk_scale`. |
+| `VICTORY_LMB_MELEE=1`, `VICTORY_ADS_SENS` | Enable left-click melee while unarmed and on foot, or scale mouse sensitivity while aiming a weapon. Defaults are off and `1.0`. |
+| `VICTORY_FLIGHT_MOUSE=1`, `VICTORY_STICK_DRAG_RANGE` | Use the mouse for aircraft pitch and roll when `flight_*` keys are bound. Off by default. Stick drags use `left_stick_drag` and `right_stick_drag`, unbound by default, with a range of 400 mouse counts. |
+| `VICTORY_VEHICLE_AUTO_CENTER=auto` | Holds the vehicle camera free for 1.5 seconds after mouse motion. Defaults to `1` for stock behavior. Set `0` to disable auto-centering. |
 | `VICTORY_FIRST_PERSON=1` | The title's first-person view (F7 or the menu switch it too) |
-| `VICTORY_RESOLUTION`, `VICTORY_FRAME_RATE`, `VICTORY_LANGUAGE` | The menu's resolution, frame-rate cap (30/40/60) and language, from the environment |
+| `VICTORY_RESOLUTION`, `VICTORY_FRAME_RATE`, `VICTORY_LANGUAGE` | Override the saved resolution, frame-rate cap and language at startup. The cap accepts a whole number from 1 to 1000. Use `ru` to select Russian. |
 | `VICTORY_NO_MODS=1` | Turns off the mod loader: every `.dll` and `.asi` in `mods\` beside the program, its parent folder's `mods\`, and `%LOCALAPPDATA%\victory\mods` is loaded before the title starts, after a `winmm.dll` beside the program. `VICTORY_HOST_NAME=<name>.exe` shows the program under that name while they load |
 | `VICTORY_TRAINER=1` | Shares a page of the pad's buttons with a mod menu (Z-ROX), so its navigation is not given to the title |
 | `VICTORY_INPUT_SCRIPT=<path>` | Plays a script of timed pad presses on pad slot 0 (runs nobody plays) |
-| `Alt+Enter` | Borderless window over the monitor and back (also F10, display mode; `VICTORY_BORDERLESS=1` at the start) |
+| `Alt+Enter`, `VICTORY_DISPLAY_MODE=borderless` | Switch borderless mode live with Alt+Enter or F10. At startup, `VICTORY_DISPLAY_MODE=borderless` is an alias for `VICTORY_BORDERLESS=1`. |
+| `VICTORY_NO_TEARING=1`, `VICTORY_STRETCH=1` | Disable tearing flags on the native swap chain or fill the client window without preserving the picture's aspect ratio. Both switches default off. |
 | `VICTORY_HEAP_FIRST_LANE=0` | On AMD (on by default there): heap indices are read as one value per wave before their handle is made, against the RX 6000 "device removed" seconds into the world (from larp-amd). `1` turns it on elsewhere |
 | `VICTORY_HOST_RT=1` | Opt in to DXR 1.1 on RTX or RDNA2+. Seven shaders have translator ray-query rules. Another 57 use compiled Larp AMD replacements for shadows, GI and reflections. The session log identifies missing or refused replacements and dropped console BVH walks. Hardware results are untested. |
-| `VICTORY_SHADER_REPLACE` | With host RT enabled, defaults to the compiled `shader-replace` directory beside the executable or in the build tree. Set a directory to test another build, or `0` to disable replacements. Building the engine compiles the HLSL with DXC when available. |
+| `VICTORY_SHADER_REPLACE` | Uses the compiled `shader-replace` directory beside the executable or in the build tree. The water-tile and tiled-cascade replacements also load with host RT off. Set a directory to test another build or `0` to disable replacements. |
+| `VICTORY_NVIDIA_SHADOW_REPLACE=auto` | Selects the tiled-cascade shadow build. Automatic mode uses `-Od` for NVIDIA Blackwell driver versions 616.00–620.99 and `-O3` elsewhere. Use `1` or `o3`, `od`, or `0` to override. |
 | `victory translate <shader archive> --hash <hash> --list` | Prints the program’s runtime translation interface, including user-data dwords, root views and immediate sampler count. |
 | `VICTORY_WAVE32_RETRY=0` | On AMD: a shader refused at 64 lanes is no longer tried again with the 32-lane forms tested on NVIDIA |
 | `VICTORY_DSP_GAIN=0.5` | The audio DSP's convolutions (reverb, speakers in the world: TVs, phone calls), computed on worker threads (ReVIctory; `VICTORY_DSP_ASYNC=0`, `VICTORY_DSP_THREADS`, Opus likewise `VICTORY_APU_ASYNC=0`, `VICTORY_APU_THREADS`), scaled 0 to 4; `VICTORY_DSP_CONVOLUTION=0` makes them silent as before (`dry`, `samples`, `auto`) |
@@ -662,7 +670,7 @@ processor numbers are not applied (`VICTORY_AFFINITY`).
 | `VICTORY_SKIP_BINK=intro` | Skips the startup intro movie only (`1` every 4K non-looping movie, `all` menu backgrounds too); launcher: Skip the intro movie |
 | `VICTORY_VIGNETTE=0`, `VICTORY_DOF=0` | Turn off the screen-edge vignette and depth of field (F10 switches both live) |
 | `VICTORY_HANG_DUMP=20` | A minidump in `dumps` beside the crash log when the frames stop that many seconds (0 off), and on every crash. `VICTORY_DUMP=0` none, `full` whole memory |
-| `VICTORY_HAPTICS=1` | Plays supported game effects through a wired DualSense. In umemVI, enable **DualSense haptics (USB)** under Controls. `VICTORY_HAPTICS_GAIN_DB` defaults to 8. |
+| `VICTORY_DS_HAPTICS=auto` | Plays supported game effects through a wired DualSense. Auto starts on controller connection. Use `1` to force it or `0` to disable it. The existing `VICTORY_HAPTICS` switch and umemVI option still apply when this override is unset. `VICTORY_HAPTICS_GAIN_DB` defaults to 8. |
 | `VICTORY_RUMBLE_GAIN=2` | PlayStation pads' rumble strength (0.5 to 8, default 1) |
 | `VICTORY_AMBIENT=0`, `VICTORY_REFLECT_STANDIN=0` | Turn off the no-RT indirect light and reflection stand-ins (interiors, indoor glass, water; ReVIctory). `VICTORY_AMBIENT_KEYS=1` enables F6/F7 level, F8 crease shade, F9 reset (these keys are taken otherwise) |
 

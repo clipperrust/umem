@@ -46,6 +46,12 @@ RWByteAddressBuffer heap_uav_raw(uint i) { RWByteAddressBuffer r = ResourceDescr
 Texture2D<float4> heap_tex2d(uint i) { Texture2D<float4> r = ResourceDescriptorHeap[i]; return r; }
 Texture2DArray<float4> heap_tex2darray(uint i) { Texture2DArray<float4> r = ResourceDescriptorHeap[i]; return r; }
 Buffer<float4> heap_buf(uint i) { Buffer<float4> r = ResourceDescriptorHeap[i]; return r; }
+ByteAddressBuffer victory_view_strides : register(t252, space1);
+bool victory_shows_structure(uint slot) {
+    uint limit = min(VICTORY_NULL_SLOT, 2097151u);
+    // An exact sentinel from descriptor publication, outside ordinary view formats.
+    return slot < limit && victory_view_strides.Load(min(slot, limit) * 4u) == 0x40000000u;
+}
 RWTexture2D<float> heap_rwtex2d_float(uint i) { RWTexture2D<float> r = ResourceDescriptorHeap[i]; return r; }
 RWTexture2D<float4> heap_rwtex2d(uint i) { RWTexture2D<float4> r = ResourceDescriptorHeap[i]; return r; }
 RWBuffer<float> heap_rwbuf_float(uint i) { RWBuffer<float> r = ResourceDescriptorHeap[i]; return r; }

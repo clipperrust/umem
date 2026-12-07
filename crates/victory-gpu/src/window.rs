@@ -40,8 +40,12 @@ pub(crate) fn shown(hwnd: HWND, swap_chain: &IDXGISwapChain3) {
         tracing::warn!(error = %e, "window: DXGI still handles Alt+Enter");
     }
     SHOWN_IN.store(hwnd.0 as usize, Ordering::Release);
-    if std::env::var("VICTORY_BORDERLESS").is_ok_and(|v| v.trim() == "1") {
-        tracing::info!("window: borderless over its monitor (VICTORY_BORDERLESS)");
+    let borderless = std::env::var("VICTORY_BORDERLESS").map_or_else(
+        |_| std::env::var("VICTORY_DISPLAY_MODE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("borderless")),
+        |v| v.trim() == "1",
+    );
+    if borderless {
+        tracing::info!("window: borderless over its monitor");
         set_borderless(true);
     }
 }

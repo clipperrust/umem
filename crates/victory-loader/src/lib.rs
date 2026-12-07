@@ -44,6 +44,10 @@ mod minidump;
 #[cfg(windows)]
 pub mod haptics;
 #[cfg(windows)]
+pub mod ps5_rumble;
+#[cfg(windows)]
+pub mod vehicle_notch;
+#[cfg(windows)]
 pub use minidump::{watch_for_hangs, write_dumps_to};
 #[cfg(windows)]
 pub mod descriptor_sites;

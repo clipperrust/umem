@@ -132,6 +132,8 @@ pub struct Hooks {
     pub streamed: StreamedChunks,
     pub settings: SettingsManager,
     pub first_person: FirstPerson,
+    /// Vtable slot and expected function for DualSense effect capture.
+    pub dualsense_apply: [usize; 2],
     pub bvh: BvhMemory,
 }
 
@@ -157,6 +159,7 @@ pub struct BvhMemory {
 }
 
 const HOOKS: Hooks = Hooks {
+    dualsense_apply: [0x65f_1cf0, 0xc1_6250],
     constant_alignments: &[0x4D9_F530, 0x4EE_CCD0, 0x3_78DD, 0x4_C11D, 0x248_D6ED, 0x248_D79D],
     global_tables: GlobalTables {
         // Each begins with four pushes (r15, r14, r13, r12).

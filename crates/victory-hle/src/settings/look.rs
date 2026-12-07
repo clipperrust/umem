@@ -78,7 +78,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.controls",
         &[
-            ("look.section.mouse", &["+sensitivity", "+invert_y", "+wheel_invert"]),
+            ("look.section.mouse", &["+sensitivity", "+ads_sensitivity", "+invert_y", "+wheel_invert", "+walk_scale", "+lmb_melee", "+flight_mouse", "+stick_drag_range"]),
             ("look.section.camera", &["first_person", "+vehicle_auto_center"]),
             ("look.section.pad", &["+prompts", "+ds_triggers"]),
         ],
@@ -637,7 +637,11 @@ fn view(s: &State) -> View {
         Some(&Item::Start(i)) => {
             let o = &super::extra::STARTS[i];
             let at = super::extra::current(s, i);
-            let mut notes = if o.key == "display_mode" { Vec::new() } else { vec![t("look.console.next").to_owned()] };
+            let mut notes = if o.key == "display_mode" || super::extra::is_live_control(o.key) {
+                Vec::new()
+            } else {
+                vec![t("look.console.next").to_owned()]
+            };
             if super::extra::fixed(i) {
                 notes.push(victory_core::i18n::format("look.start.fixed_by", &[&o.first.unwrap_or("")]));
             }

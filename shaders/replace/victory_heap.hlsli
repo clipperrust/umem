@@ -6,6 +6,7 @@ uint victory_raw_slot(uint i) { return min(i, VICTORY_NULL_SLOT) + (victory_user
 uint victory_table_index(uint byte_offset) { return byte_offset >> 2u; }
 // The host does not round its view down to an earlier 16-byte boundary.
 uint victory_raw_shift(uint ignored) { return 0u; }
+Buffer<uint> victory_uint_buffer(uint slot) { Buffer<uint> buffer = ResourceDescriptorHeap[slot]; return buffer; }
 
 struct VictoryConstants { uint4 rows[4096]; };
 float4 table_cbv(uint slot, uint row) {

@@ -51,13 +51,18 @@ pub(super) const STARTS: &[Start] = &[
     },
     Start { key: "invert_y", store: Store::Controls, values: OFF_ON, first: Some("VICTORY_MOUSE_INVERT_Y") },
     Start { key: "wheel_invert", store: Store::Controls, values: OFF_ON, first: Some("VICTORY_WHEEL_SCROLL_INVERT") },
+    Start { key: "walk_scale", store: Store::Controls, values: &[("0.4", "0.4"), ("0.2", "0.2"), ("0.6", "0.6"), ("0.8", "0.8")], first: Some("VICTORY_WALK_SCALE") },
+    Start { key: "lmb_melee", store: Store::Controls, values: OFF_ON, first: Some("VICTORY_LMB_MELEE") },
+    Start { key: "ads_sensitivity", store: Store::Controls, values: &[("1", "1"), ("0.25", "0.25"), ("0.5", "0.5"), ("0.75", "0.75"), ("1.25", "1.25"), ("1.5", "1.5"), ("2", "2")], first: Some("VICTORY_ADS_SENS") },
+    Start { key: "flight_mouse", store: Store::Controls, values: OFF_ON, first: Some("VICTORY_FLIGHT_MOUSE") },
+    Start { key: "stick_drag_range", store: Store::Controls, values: &[("400", "400"), ("200", "200"), ("800", "800"), ("1200", "1200")], first: Some("VICTORY_STICK_DRAG_RANGE") },
     Start {
         key: "prompts",
         store: Store::Menu,
         values: &[("auto", "menu.choice.auto"), ("xbox", "Xbox"), ("playstation", "PlayStation"), ("keys", "look.prompts.keys")],
         first: Some("VICTORY_PROMPTS"),
     },
-    Start { key: "ds_triggers", store: Store::Menu, values: OFF_ON, first: Some("VICTORY_DS_TRIGGERS") },
+    Start { key: "ds_triggers", store: Store::Menu, values: &[("auto", "menu.choice.auto"), ("1", "menu.choice.on"), ("0", "menu.choice.off")], first: Some("VICTORY_DS_TRIGGERS") },
     Start {
         key: "display_mode",
         store: Store::Menu,
@@ -110,6 +115,10 @@ fn controls_value(key: &str) -> Option<String> {
     })
 }
 
+pub(super) fn is_live_control(key: &str) -> bool {
+    matches!(key, "walk_scale" | "lmb_melee" | "ads_sensitivity" | "flight_mouse" | "stick_drag_range")
+}
+
 /// `key = to` in `controls.ini`, its other lines kept.
 fn set_controls_value(key: &str, to: &str) -> std::io::Result<()> {
     let path = controls_path();
@@ -138,6 +147,7 @@ pub(super) fn current(s: &State, i: usize) -> usize {
     let o = &STARTS[i];
     let kept = match o.store {
         Store::Menu => menu::value(s, o.key),
+        Store::Controls if is_live_control(o.key) => crate::modules::gameinput::mouse::extra_control_value(o.key),
         Store::Controls => controls_value(o.key),
     };
     kept.and_then(|k| o.values.iter().position(|(v, _)| *v == k)).unwrap_or(0)
@@ -166,6 +176,12 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
     let value = o.values[to].0;
     match o.store {
         Store::Menu => menu::set_value(s, o.key, (to != 0 && !value.is_empty()).then_some(value)),
+        Store::Controls if is_live_control(o.key) => {
+            if let Err(e) = crate::modules::gameinput::mouse::set_extra_control(o.key, value) {
+                println!("settings       menu: controls.ini not written ({e})");
+            }
+            return;
+        }
         Store::Controls => {
             if let Err(e) = set_controls_value(o.key, value) {
                 println!("settings       menu: controls.ini not written ({e})");

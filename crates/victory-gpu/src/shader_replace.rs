@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use victory_shader::emit::sites::{RTAS_VIEWS, SLOT_RT_COUNTS, SLOT_RTAS, USER_RTAS, is_rtas_slot};
 use victory_shader::emit::{
-    HostShader, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_STRIDES, StaticSampler, USER_DATA_SPACE,
+    HostShader, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_STRIDES, SLOT_TABLE_STRIDES, StaticSampler, USER_DATA_SPACE,
     UserData,
 };
 use victory_shader::{
@@ -15,6 +15,18 @@ use victory_shader::{
 pub(crate) const SLOT_POOL: u8 = 254;
 pub(crate) const USER_NULL_SLOT: u32 = 0x114;
 pub(crate) const USER_RAW_TWINS: u32 = 0x115;
+const TILED_SHADOWS: &str = "191ecaed66eea3b1";
+const WATER_TILES: &str = "1aa247ed3653b616";
+
+// Signed without integer and with zero stride is impossible for an ordinary
+// view. The translator masks these high bits when it reads an element stride.
+#[cfg(any(windows, test))]
+pub(crate) const STRUCTURE_STRIDE: u32 = victory_shader::emit::VIEW_SIGNED;
+
+#[cfg(any(windows, test))]
+pub(crate) fn clear_structure_stride(word: u32) -> u32 {
+    if word == STRUCTURE_STRIDE { 0 } else { word }
+}
 
 /// A resource bound by register, as `PSV0` lists it.
 #[derive(Debug, Clone, Copy)]
@@ -98,8 +110,7 @@ struct Interface {
 pub fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
-        victory_shader::emit::sites::host_rt()
-            && std::env::var_os("VICTORY_SHADER_REPLACE").is_none_or(|v| v != "0")
+        std::env::var_os("VICTORY_SHADER_REPLACE").is_none_or(|v| v != "0")
     })
 }
 
@@ -120,16 +131,21 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
     if stage != "compute" || !enabled() {
         return None;
     }
+    if !matches!(hash, TILED_SHADOWS | WATER_TILES) && !victory_shader::emit::sites::host_rt() {
+        return None;
+    }
     static FILES: OnceLock<HashMap<String, File>> = OnceLock::new();
     FILES
         .get_or_init(|| {
             let mut files = HashMap::new();
             let dir = folder();
-            for hash in env!("VICTORY_RT_PROGRAMS").split_whitespace() {
+            for hash in env!("VICTORY_RT_PROGRAMS").split_whitespace().filter(|&hash| {
+                matches!(hash, TILED_SHADOWS | WATER_TILES) || victory_shader::emit::sites::host_rt()
+            }) {
                 let result = dir
                     .as_ref()
                     .map_err(Clone::clone)
-                    .and_then(|d| load(d, hash));
+                    .and_then(|d| if hash == TILED_SHADOWS { load_shadow(d) } else { load(d, hash) });
                 match result {
                     Ok(file) => {
                         files.insert(hash.to_owned(), file);
@@ -147,8 +163,67 @@ pub(crate) fn digest(hash: &str, stage: &str) -> Option<blake3::Hash> {
     file(hash, stage).map(|f| f.digest)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ShadowVariant {
+    O3,
+    Od,
+    Skip,
+}
+
+fn shadow_variant(value: &str, blackwell: bool, driver: Option<u32>) -> ShadowVariant {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "0" | "off" | "skip" => ShadowVariant::Skip,
+        "1" | "on" | "o3" => ShadowVariant::O3,
+        "od" => ShadowVariant::Od,
+        _ if blackwell && driver.is_some_and(|n| (61_600..62_100).contains(&n)) => ShadowVariant::Od,
+        _ => ShadowVariant::O3,
+    }
+}
+
+#[cfg(any(windows, test))]
+fn nvidia_shadow_adapter(name: &str, version: i64) -> (bool, Option<u32>) {
+    let name = name.to_ascii_uppercase();
+    let blackwell = name.contains("BLACKWELL")
+        || name.contains("RTX 50") && !name.contains("RTX 5000")
+            && !name.contains("QUADRO") && !name.contains("ADA");
+    let version = (version != 0).then(|| {
+        let words = version as u64;
+        (((words >> 16) & 0xffff) as u32 % 10) * 10_000 + (words & 0xffff) as u32
+    });
+    (blackwell, version)
+}
+
+fn load_shadow(dir: &Path) -> Result<File, String> {
+    let value = std::env::var("VICTORY_NVIDIA_SHADOW_REPLACE").unwrap_or_default();
+    #[cfg(windows)]
+    let (blackwell, driver) = crate::host::made_host().and_then(|h| h.nvidia_identity())
+        .map_or((false, None), |(name, ver)| nvidia_shadow_adapter(&name, ver));
+    #[cfg(not(windows))]
+    let (blackwell, driver) = (false, None);
+    match shadow_variant(&value, blackwell, driver) {
+        ShadowVariant::Skip => Err("disabled by VICTORY_NVIDIA_SHADOW_REPLACE".into()),
+        ShadowVariant::O3 => load(dir, TILED_SHADOWS),
+        ShadowVariant::Od => match load_from(&dir.join("nvidia-od"), dir, TILED_SHADOWS) {
+            Ok(file) => {
+                tracing::info!(hash = TILED_SHADOWS, ?driver, "shader replacement using -Od shadow variant");
+                Ok(file)
+            }
+            Err(e) if value.trim().eq_ignore_ascii_case("od") && !(blackwell && driver.is_some_and(|n| (61_600..62_100).contains(&n))) => {
+                tracing::warn!(hash = TILED_SHADOWS, "requested -Od shadow variant unavailable: {e}; using -O3");
+                load(dir, TILED_SHADOWS)
+            }
+            Err(e) => Err(format!("required -Od shadow variant unavailable: {e}")),
+        },
+    }
+}
+
 fn load(dir: &Path, hash: &str) -> Result<File, String> {
-    let path = dir.join(format!("{hash}.compute.dxil"));
+    load_from(dir, dir, hash)
+}
+
+fn load_from(dir: &Path, sidecars: &Path, hash: &str) -> Result<File, String> {
+    let name = format!("{hash}.compute");
+    let path = dir.join(format!("{name}.dxil"));
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
     let bytes = read(&path)?;
     let c = Container::parse(&bytes).map_err(|e| e.to_string())?;
@@ -166,11 +241,19 @@ fn load(dir: &Path, hash: &str) -> Result<File, String> {
         return Err("DXIL has no container digest; rebuild with validation enabled".into());
     }
     let bindings = bindings(&c)?;
-    let (views, heap, words) = views(&path.with_extension("views"))?;
-    if !bindings.iter().any(|b| b.structure) {
-        return Err("no inline RT structure declared by DXIL".into());
+    let (views, heap, words) = views(&sidecars.join(format!("{name}.views")))?;
+    let inline = bindings.iter().any(|b| b.structure);
+    if matches!(hash, TILED_SHADOWS | WATER_TILES) {
+        if inline || heap || !views.is_empty() {
+            return Err("unexpected RT binding in raster replacement".into());
+        }
+    } else if !inline || views.is_empty() {
+        return Err("missing inline RT structure binding or sidecar".into());
     }
-    let side = path.with_extension("interface");
+    if heap && !bindings.iter().any(|b| b.kind == 4 && b.space == ROOT_CBV_SPACE && b.lower == u32::from(SLOT_TABLE_STRIDES)) {
+        return Err("heap-picked RT replacement lacks structure slot validation".into());
+    }
+    let side = sidecars.join(format!("{name}.interface"));
     let interface = match std::fs::read_to_string(&side) {
         Ok(text) => Some(read_interface(&text)?),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -263,9 +346,6 @@ fn views(path: &Path) -> Result<(Vec<View>, bool, Vec<UserData>), String> {
             dword,
             positions,
         });
-    }
-    if views.is_empty() {
-        return Err("it declares no structure view".to_owned());
     }
     if !layout {
         return Err("missing CGBJ layout version".into());
@@ -464,6 +544,9 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<bool> {
     let mut with = with_views(host, &file.views)
         .map_err(|why| tracing::warn!(hash, "shader replacement refused: {why}"))
         .ok()?;
+    if file.heap && !with.root_srvs.contains(&SLOT_TABLE_STRIDES) {
+        with.root_srvs.push(SLOT_TABLE_STRIDES);
+    }
     let contract = host.stage == victory_shader::HwStage::Cs
         && host.user_data.iter().all(|u| u.index > 1)
         && file.words.iter().all(|u| host.user_data.contains(u));
@@ -584,6 +667,37 @@ pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> O
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn structure_slot_mark_is_installed_and_removed_without_changing_buffer_strides() {
+        let slot = std::cell::Cell::new(0);
+        let write_structure = || slot.set(super::STRUCTURE_STRIDE);
+        let clear = || slot.set(super::clear_structure_stride(slot.get()));
+        let typed = victory_shader::emit::VIEW_INTEGER | victory_shader::emit::VIEW_SIGNED | 4;
+
+        write_structure();
+        assert_eq!(slot.get(), 0x4000_0000);
+        clear(); // before publishing a non-structure descriptor
+        slot.set(typed);
+        clear();
+        assert_eq!(slot.get(), typed);
+        write_structure();
+        clear(); // releasing a slot
+        assert_eq!(slot.get(), 0);
+    }
+
+    #[test]
+    fn shadow_variant_uses_od_for_the_affected_blackwell_drivers() {
+        use super::{ShadowVariant, nvidia_shadow_adapter, shadow_variant};
+        let (blackwell, version) = nvidia_shadow_adapter("NVIDIA GeForce RTX 5090", (16 << 16) | 1642);
+        assert_eq!(version, Some(61642));
+        assert_eq!(shadow_variant("auto", blackwell, version), ShadowVariant::Od);
+        assert_eq!(shadow_variant("auto", blackwell, Some(62099)), ShadowVariant::Od);
+        assert_eq!(shadow_variant("auto", blackwell, Some(62100)), ShadowVariant::O3);
+        assert!(!nvidia_shadow_adapter("NVIDIA RTX 5000 Ada", 0).0);
+        assert_eq!(shadow_variant("o3", blackwell, version), ShadowVariant::O3);
+        assert_eq!(shadow_variant("od", false, None), ShadowVariant::Od);
+        assert_eq!(shadow_variant("0", blackwell, version), ShadowVariant::Skip);
+    }
     use super::*;
     use std::io::Write;
 

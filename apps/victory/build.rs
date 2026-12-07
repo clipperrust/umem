@@ -85,7 +85,7 @@ fn dxc() -> PathBuf {
 
 /// One file compiled; written beside the output and renamed, so a reader
 /// never sees half a file, and on failure the old output stays.
-fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str) -> Result<(), String> {
+fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str, optimization: &str) -> Result<(), String> {
     let part = to.with_extension(format!("dxil.{}.part", std::process::id()));
     let run = Command::new(dxc)
         .args([
@@ -96,7 +96,7 @@ fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str) -> Result<(), Stri
             "main",
             "-HV",
             "2021",
-            "-O3",
+            optimization,
             "-Qstrip_reflect",
         ])
         .arg(from)
@@ -192,12 +192,20 @@ fn replacements() {
             }
             continue;
         }
-        let to = out.join(format!("{name}.dxil"));
-        if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
-            continue;
-        }
-        if let Err(e) = compile(&compiler, path, &to, profile) {
-            failed.push(e);
+        let od = out.join("nvidia-od");
+        let variants = [(&out, "-O3")].into_iter().chain(
+            (name == "191ecaed66eea3b1.compute").then_some((&od, "-Od")),
+        );
+        for (folder, optimization) in variants {
+            let to = folder.join(format!("{name}.dxil"));
+            if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
+                continue;
+            }
+            if let Err(e) = std::fs::create_dir_all(folder) {
+                failed.push(format!("{}: {e}", folder.display()));
+            } else if let Err(e) = compile(&compiler, path, &to, profile, optimization) {
+                failed.push(e);
+            }
         }
     }
     assert!(

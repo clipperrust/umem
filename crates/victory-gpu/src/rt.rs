@@ -1790,6 +1790,13 @@ pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
         .filter(|&&(h, t)| structure_view_at(h) != Some(t))
         .copied()
         .collect();
+    for &(handle, _) in &stale {
+        crate::descriptor::with_shader_slot(handle, |heap, index| {
+            if let Some(host) = heap.host() {
+                host.clear_released_structure(index, handle);
+            }
+        });
+    }
     let unmade: Vec<u64> = {
         let mut s = heap_slots();
         let s = s.get_or_insert_with(Slots::default);

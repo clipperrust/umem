@@ -27,6 +27,8 @@ use crate::{HleExport, HleModule};
 pub mod mouse;
 mod taps;
 mod playstation;
+#[cfg(any(windows, test))]
+mod ps5_trigger;
 mod script;
 mod sdl;
 mod stats;
@@ -61,9 +63,14 @@ pub fn xinput_pad_present() -> bool {
     false
 }
 
-/// Installs the DualSense adaptive-trigger hook when `VICTORY_DS_TRIGGERS=1` is set.
-pub fn install_dualsense_triggers() {
-    playstation::install_hook();
+/// Install the checked effects hooks for a supported title image before its first thread starts.
+///
+/// # Safety
+/// The exact mapped title image at `base` remains live and no title threads are running yet.
+#[cfg(windows)]
+pub unsafe fn install_dualsense_triggers(base: usize, size: usize, hooks: &victory_game::hooks::Hooks) {
+    // SAFETY: inherited from the caller, with build-specific hook metadata.
+    unsafe { playstation::install_hook(base, size, hooks.dualsense_apply) };
 }
 
 /// The documented errors.

@@ -138,6 +138,49 @@ pub fn right_stick_mouse_active() -> bool {
 const MIN_SENS: f32 = 0.05;
 const MAX_SENS: f32 = 10.0;
 
+#[derive(Clone, Debug, Default, PartialEq)]
+struct FlightBinds {
+    throttle_up: Vec<u8>,
+    throttle_down: Vec<u8>,
+    yaw_left: Vec<u8>,
+    yaw_right: Vec<u8>,
+    pitch_down: Vec<u8>,
+    pitch_up: Vec<u8>,
+    roll_left: Vec<u8>,
+    roll_right: Vec<u8>,
+    fire: Vec<u8>,
+    gear: Vec<u8>,
+}
+
+impl FlightBinds {
+    fn all(&self) -> impl Iterator<Item = u8> + '_ {
+        [
+            &self.throttle_up,
+            &self.throttle_down,
+            &self.yaw_left,
+            &self.yaw_right,
+            &self.pitch_down,
+            &self.pitch_up,
+            &self.roll_left,
+            &self.roll_right,
+            &self.fire,
+            &self.gear,
+        ]
+        .into_iter()
+        .flatten()
+        .copied()
+    }
+
+    /// Any flight key is bound: only then is the pilot's seat read and flown.
+    fn any(&self) -> bool {
+        self.all().next().is_some()
+    }
+
+    fn claims(&self, vk: u8) -> bool {
+        self.all().any(|k| k == vk)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ControlMeta {
     pub(crate) key: &'static str,
@@ -317,6 +360,97 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         about: "Hold under VICTORY_MOUSE_CAMERA=direct to steer the 360-degree Right Stick with mouse (minigames).",
         default_text: "Alt",
     },
+    ControlMeta {
+        key: "walk",
+        aliases: &[],
+        label: "Walk (hold)",
+        about: "Hold to walk slowly: the left stick is shortened to walk_scale (VICTORY_WALK_SCALE, 0.4). Unbound unless set here or by VICTORY_WALK_KEY.",
+        default_text: "none",
+    },
+    ControlMeta {
+        key: "left_stick_drag",
+        aliases: &[],
+        label: "Puzzle drag: left stick (hold)",
+        about: "Hold and move the mouse: the left stick follows the mouse and stays where you leave it (slide / drag / turn puzzles). Released: centered. The camera pauses meanwhile. Unbound by default.",
+        default_text: "none",
+    },
+    ControlMeta {
+        key: "right_stick_drag",
+        aliases: &[],
+        label: "Puzzle drag: right stick (hold)",
+        about: "Hold and move the mouse: the right stick follows the mouse and stays where you leave it (dials, lock picks, rotate puzzles). Released: centered. The camera pauses meanwhile. Unbound by default.",
+        default_text: "none",
+    },
+    ControlMeta {
+        key: "flight_throttle_up",
+        aliases: &[],
+        label: "Aircraft: throttle up / climb",
+        about: "Pilot seat only: plane throttle, helicopter climb (Right Trigger). Replaces the key's normal action while flying. Unbound by default.",
+        default_text: "none",
+    },
+    ControlMeta {
+        key: "flight_throttle_down",
+        aliases: &[],
+        label: "Aircraft: throttle down / descend",
+        about: "Pilot seat only: plane brake / reverse, helicopter descend (Left Trigger). Unbound by default.",
+        default_text: "none",
+    },
+    ControlMeta {
+        key: "flight_yaw_left",
+        aliases: &[],
+        label: "Aircraft: yaw left (X)",
+        about: "Pilot seat only: yaw / rudder left (sends X, the game's aircraft scheme). Unbound by default.",
+        default_text: "none",
+    },
+    ControlMeta {
+        key: "flight_yaw_right",
+        aliases: &[],
+        label: "Aircraft: yaw right (B)",
+        about: "Pilot seat only: yaw / rudder right (sends B, the game's aircraft scheme). Unbound by default.",
+        default_text: "none",
+    },
+    ControlMeta {
+        key: "flight_pitch_down",
+        aliases: &[],
+        label: "Aircraft: pitch forward (nose down)",
+        about: "Pilot seat only: left stick forward. Unbound by default.",
+        default_text: "none",
+    },
+    ControlMeta {
+        key: "flight_pitch_up",
+        aliases: &[],
+        label: "Aircraft: pitch back (nose up)",
+        about: "Pilot seat only: left stick back (lift off / climb). Unbound by default.",
+        default_text: "none",
+    },
+    ControlMeta {
+        key: "flight_roll_left",
+        aliases: &[],
+        label: "Aircraft: roll left",
+        about: "Pilot seat only: left stick left. Unbound by default.",
+        default_text: "none",
+    },
+    ControlMeta {
+        key: "flight_roll_right",
+        aliases: &[],
+        label: "Aircraft: roll right",
+        about: "Pilot seat only: left stick right. Unbound by default.",
+        default_text: "none",
+    },
+    ControlMeta {
+        key: "flight_fire",
+        aliases: &[],
+        label: "Aircraft: fire (RB)",
+        about: "Pilot seat only: fire the aircraft's weapons (sends RB, the game's aircraft scheme). Unbound by default.",
+        default_text: "none",
+    },
+    ControlMeta {
+        key: "flight_gear",
+        aliases: &[],
+        label: "Aircraft: landing gear (L3)",
+        about: "Pilot seat only: landing gear (sends Left Stick click). Unbound by default.",
+        default_text: "none",
+    },
 ];
 
 const MB_LEFT: u32 = 1 << 0;
@@ -325,7 +459,17 @@ const MB_MIDDLE: u32 = 1 << 2;
 const MB_X1: u32 = 1 << 3;
 const MB_X2: u32 = 1 << 4;
 
+#[derive(Clone)]
 struct Bindings {
+    walk_vks: Vec<u8>,
+    left_drag_vks: Vec<u8>,
+    right_drag_vks: Vec<u8>,
+    flight: FlightBinds,
+    walk_scale: f32,
+    lmb_melee: bool,
+    ads_sensitivity: f32,
+    flight_mouse: bool,
+    drag_range: f32,
     // Map of virtual key code -> button bit
     buttons: Vec<(u8, u32)>,
     /// Keys or side mouse buttons that press LS + RS simultaneously (Focus / Special).
@@ -410,6 +554,8 @@ fn parse_vk(name: &str) -> Option<u8> {
         "NUM7" | "NUMPAD7" => Some(0x67),
         "NUM8" | "NUMPAD8" => Some(0x68),
         "NUM9" | "NUMPAD9" => Some(0x69),
+        "NUM+" | "NUMPAD+" | "NUMADD" => Some(0x6b),
+        "NUM-" | "NUMPAD-" | "NUMSUBTRACT" => Some(0x6d),
         "MINUS" | "-" => Some(0xBD),
         "EQUALS" | "PLUS" | "=" => Some(0xBB),
         "COMMA" | "," => Some(0xBC),
@@ -548,6 +694,10 @@ fn default_controls_save_path() -> PathBuf {
     PathBuf::from("controls.ini")
 }
 
+fn parse_keys(raw: &str) -> Vec<u8> {
+    raw.split(',').filter_map(parse_vk).collect()
+}
+
 fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
     let key_for = |names: &[&str], default: u8| -> Vec<u8> {
         for &name in names {
@@ -620,7 +770,37 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
         default
     };
 
+    let optional_keys = |names: &[&str]| {
+        names.iter().find_map(|name| custom.get(*name)).map_or_else(Vec::new, |raw| parse_keys(raw))
+    };
+    let flight = FlightBinds {
+        throttle_up: optional_keys(&["flight_throttle_up", "flightthrottleup"]),
+        throttle_down: optional_keys(&["flight_throttle_down", "flightthrottledown"]),
+        yaw_left: optional_keys(&["flight_yaw_left", "flightyawleft"]),
+        yaw_right: optional_keys(&["flight_yaw_right", "flightyawright"]),
+        pitch_down: optional_keys(&["flight_pitch_down", "flightpitchdown"]),
+        pitch_up: optional_keys(&["flight_pitch_up", "flightpitchup"]),
+        roll_left: optional_keys(&["flight_roll_left", "flightrollleft"]),
+        roll_right: optional_keys(&["flight_roll_right", "flightrollright"]),
+        fire: optional_keys(&["flight_fire", "flightfire"]),
+        gear: optional_keys(&["flight_gear", "flightgear"]),
+    };
+    let value = |key: &str, env: &str| custom.get(key).cloned().or_else(|| std::env::var(env).ok());
+    let on = |key, env| value(key, env).is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"));
+    let float = |value: &str| value.trim().parse::<f32>().ok().filter(|v| v.is_finite());
+    let number = |key: &str, env: &str, default, min, max| custom.get(key)
+        .and_then(|v| float(v)).or_else(|| std::env::var(env).ok().and_then(|v| float(&v)))
+        .unwrap_or(default).clamp(min, max);
     Bindings {
+        walk_vks: value("walk", "VICTORY_WALK_KEY").map_or_else(Vec::new, |raw| parse_keys(&raw)),
+        left_drag_vks: optional_keys(&["left_stick_drag"]),
+        right_drag_vks: optional_keys(&["right_stick_drag"]),
+        flight,
+        walk_scale: number("walk_scale", "VICTORY_WALK_SCALE", 0.4, 0.1, 0.95),
+        lmb_melee: on("lmb_melee", "VICTORY_LMB_MELEE"),
+        ads_sensitivity: number("ads_sensitivity", "VICTORY_ADS_SENS", 1.0, 0.1, 2.0),
+        flight_mouse: on("flight_mouse", "VICTORY_FLIGHT_MOUSE"),
+        drag_range: number("stick_drag_range", "VICTORY_STICK_DRAG_RANGE", 400.0, 50.0, 5000.0),
         buttons,
         focus_vks: key_for(&["focus"], 0x14),
         left_trigger_vk: single_key(&["lt", "aim_key"], b'Z'),
@@ -857,6 +1037,17 @@ fn mutate_and_save(f: impl FnOnce(&mut LiveStore)) -> Result<PathBuf, String> {
 
 pub(crate) fn controls_path() -> PathBuf {
     store().lock().unwrap_or_else(|e| e.into_inner()).path.clone()
+}
+
+pub(crate) fn extra_control_value(key: &str) -> Option<String> {
+    store().lock().unwrap_or_else(|e| e.into_inner()).entries.get(key).cloned()
+}
+
+pub(crate) fn set_extra_control(key: &str, value: &str) -> Result<PathBuf, String> {
+    mutate_and_save(|settings| {
+        settings.entries.insert(key.to_owned(), value.to_owned());
+        settings.raw_text = upsert_ini_key(&settings.raw_text, key, &[], value);
+    })
 }
 
 pub(crate) fn set_capturing_rebind(capturing: bool) {
@@ -1580,6 +1771,9 @@ fn eval_buttons(
             || (direct_active && cfg.right_stick_mouse_vk == vk)
             || cfg.left_trigger_vk == vk
             || cfg.right_trigger_vk == vk
+            || cfg.walk_vks.contains(&vk)
+            || cfg.left_drag_vks.contains(&vk)
+            || cfg.right_drag_vks.contains(&vk)
     };
     if mb & MB_MIDDLE != 0 && !mouse_claimed(0x04) {
         buttons |= RIGHT_STICK;
@@ -1630,6 +1824,134 @@ fn apply_driving_overrides(
 }
 
 /// Builds a `PadState` from PC Mouse & Keyboard when `VICTORY_CONTROLS=mnk` or mouse is captured.
+fn any_bound_vk_held(keys: &[KeyState], mb: u32, vks: &[u8]) -> bool {
+    vks.iter().any(|&vk| bound_vk_held(keys, mb, vk))
+}
+
+pub(crate) fn weapon_read_wanted() -> bool {
+    let cfg = load_config();
+    cfg.lmb_melee || cfg.ads_sensitivity != 1.0
+}
+
+pub(crate) fn flight_keys_wanted() -> bool {
+    load_config().flight.any()
+}
+
+static ARM_AIMING: AtomicBool = AtomicBool::new(false);
+
+pub fn camera_look_sensitivity() -> f32 {
+    let base = look_sensitivity();
+    if ARM_AIMING.load(Ordering::Relaxed) { base * load_config().ads_sensitivity } else { base }
+}
+
+/// The game's stick dead zone, cleared radially for the puzzle drag (as the
+/// mouse-look curve does) so a small drag already registers its direction.
+const DRAG_DEAD_ZONE: f32 = 0.24;
+/// Drags shorter than this (stick units) stay centered.
+const DRAG_REST: f32 = 0.02;
+/// Where the puzzle drag has put each stick (raw, before the dead-zone clear).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct DragSticks {
+    left: Option<(f32, f32)>,
+    right: Option<(f32, f32)>,
+}
+
+static DRAG: Mutex<DragSticks> = Mutex::new(DragSticks { left: None, right: None });
+
+/// The stick's place after `dx`, `dy` mouse counts: `range` counts make a
+/// full stick, mouse up is stick up (unless `invert_y`), and it stays inside
+/// the unit circle, so circling the mouse turns the stick round its rim.
+fn drag_step(pos: (f32, f32), dx: f32, dy: f32, range: f32, invert_y: bool) -> (f32, f32) {
+    let y_sign = if invert_y { 1.0 } else { -1.0 };
+    normalize_unit_circle(pos.0 + dx / range, pos.1 + dy * y_sign / range)
+}
+
+/// The stick a drag place gives the game: centered while short, else its
+/// direction kept and its length lifted past the dead zone.
+fn drag_output(pos: (f32, f32)) -> (f32, f32) {
+    let len = pos.0.hypot(pos.1);
+    if len < DRAG_REST {
+        return (0.0, 0.0);
+    }
+    let out = DRAG_DEAD_ZONE + (1.0 - DRAG_DEAD_ZONE) * len.min(1.0);
+    (pos.0 / len * out, pos.1 / len * out)
+}
+
+/// Advances one stick's drag: held, it starts at the center and follows the
+/// mouse; released, it is gone (the stick recenters).
+fn advance_drag(slot: &mut Option<(f32, f32)>, held: bool, dx: f32, dy: f32, range: f32, invert_y: bool) -> Option<(f32, f32)> {
+    if !held {
+        *slot = None;
+        return None;
+    }
+    let pos = drag_step(slot.unwrap_or((0.0, 0.0)), dx, dy, range, invert_y);
+    *slot = Some(pos);
+    Some(drag_output(pos))
+}
+
+/// `eval_buttons` in the pilot's seat: keys bound to flying do that only.
+fn eval_flight_buttons(cfg: &Bindings, keys: &[KeyState], mb: u32, direct_active: bool) -> u32 {
+    let mut free = Bindings {
+        buttons: cfg.buttons.iter().copied().filter(|&(vk, _)| !cfg.flight.claims(vk)).collect(),
+        focus_vks: cfg.focus_vks.iter().copied().filter(|&vk| !cfg.flight.claims(vk)).collect(),
+        ..cfg.clone()
+    };
+    // A mouse button bound to flying does not also press its stand-in pad button.
+    let mut mb_free = mb;
+    for (vk, bit) in [(0x04, MB_MIDDLE), (0x05, MB_X1), (0x06, MB_X2)] {
+        if cfg.flight.claims(vk) {
+            mb_free &= !bit;
+        }
+    }
+    free.walk_vks.clear();
+    eval_buttons(&free, keys, mb_free, false, false, direct_active)
+}
+
+/// The pilot's-seat keys on the pad the game's aircraft read (RT / LT throttle
+/// or climb / descend, X / B yaw, the left stick pitch and roll, RB fire, L3
+/// the landing gear). Move keys that are not flight
+/// keys still move the left stick; LMB / RMB stay RT / LT.
+#[allow(clippy::too_many_arguments)]
+fn apply_flight_overrides(
+    cfg: &Bindings,
+    keys: &[KeyState],
+    mb: u32,
+    buttons: &mut u32,
+    left_trigger: &mut f32,
+    right_trigger: &mut f32,
+    left_x: &mut f32,
+    left_y: &mut f32,
+) {
+    let f = &cfg.flight;
+    let held = |vks: &[u8]| -> f32 { if any_bound_vk_held(keys, mb, vks) { 1.0 } else { 0.0 } };
+    let free = |vks: &[u8]| -> f32 {
+        if vks.iter().any(|&vk| !f.claims(vk) && bound_vk_held(keys, mb, vk)) { 1.0 } else { 0.0 }
+    };
+    *left_x = (held(&f.roll_right) - held(&f.roll_left) + free(&[cfg.move_right]) - free(&[cfg.move_left])).clamp(-1.0, 1.0);
+    *left_y = (held(&f.pitch_down) - held(&f.pitch_up) + free(&[cfg.move_up]) - free(&[cfg.move_down])).clamp(-1.0, 1.0);
+    *right_trigger = right_trigger.max(held(&f.throttle_up));
+    *left_trigger = left_trigger.max(held(&f.throttle_down));
+    // the game's aircraft scheme (as documented in upstream PRs #482 and #794):
+    // yaw left / right are X / B, fire is RB, the landing gear is L3.
+    if held(&f.yaw_left) > 0.0 {
+        *buttons |= X;
+    }
+    if held(&f.yaw_right) > 0.0 {
+        *buttons |= B;
+    }
+    if held(&f.fire) > 0.0 {
+        *buttons |= RIGHT_SHOULDER;
+    }
+    if held(&f.gear) > 0.0 {
+        *buttons |= LEFT_STICK;
+    }
+}
+
+/// Of a key axis and a mouse axis, the one pushed further.
+fn stronger(key: f32, mouse: f32) -> f32 {
+    if mouse.abs() > key.abs() { mouse } else { key }
+}
+
 pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let cfg = load_config();
     let on = |vk: u8| -> f32 {
@@ -1642,7 +1964,8 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
 
     let direct_active = crate::mousehook::active();
     let captured = CAPTURED.load(Ordering::Relaxed);
-    MAP_OPEN_HINT.store(crate::mapmouse::is_map_active(), Ordering::Relaxed);
+    let map_open = crate::mapmouse::is_map_active();
+    MAP_OPEN_HINT.store(map_open, Ordering::Relaxed);
     LAST_MAP_POLL_US.store(super::now(), Ordering::Release);
     let wheel_open = crate::mousehook::refresh_radial_wheel_cache();
 
@@ -1651,6 +1974,17 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     } else {
         0
     };
+
+    // Where the player sits, read only when a seat feature is on.
+    let force_on_foot = FORCE_ON_FOOT_MODE.load(Ordering::Relaxed);
+    let seat = if !force_on_foot && (crate::vehicle::keyboard_driving() || cfg.flight.any()) {
+        crate::vehicle::seat()
+    } else {
+        crate::vehicle::Seat::None
+    };
+    let driving = crate::vehicle::keyboard_driving() && seat == crate::vehicle::Seat::Driver;
+    let flying = cfg.flight.any() && seat == crate::vehicle::Seat::AircraftPilot;
+    let flight_mouse = flying && captured && !map_open && cfg.flight_mouse;
 
     // Right-Stick mouse hold (default Alt) for carjacking / lockpicking / fishing
     // under `VICTORY_MOUSE_CAMERA=direct`: temporarily pauses direct camera look and
@@ -1661,16 +1995,28 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         && bound_vk_held(keys, mb, cfg.right_stick_mouse_vk)
         && !key_held(keys, 0x0D) // don't collide with Alt+Enter
         && !key_held(keys, 0x09); // don't collide with Alt+Tab
-    let was_rs_mouse = RIGHT_STICK_MOUSE_ACTIVE.swap(rs_mouse_held, Ordering::Relaxed);
-    if rs_mouse_held && !was_rs_mouse {
+    // Puzzle drag (`left_stick_drag` / `right_stick_drag`): while held the
+    // mouse places that stick, and it stays where the mouse leaves it.
+    let drag_ok = captured && !map_open;
+    let left_drag_held = drag_ok && any_bound_vk_held(keys, mb, &cfg.left_drag_vks);
+    let right_drag_held = drag_ok && any_bound_vk_held(keys, mb, &cfg.right_drag_vks);
+    // The mouse is on a stick now, not the direct camera.
+    let mouse_on_pad = rs_mouse_held || left_drag_held || right_drag_held || flight_mouse;
+    let was_on_pad = RIGHT_STICK_MOUSE_ACTIVE.swap(mouse_on_pad, Ordering::Relaxed);
+    if mouse_on_pad && !was_on_pad {
         crate::mousehook::clear_motion();
     }
 
-    let driving = !FORCE_ON_FOOT_MODE.load(Ordering::Relaxed)
-        && crate::vehicle::keyboard_driving()
-        && crate::vehicle::seat() == crate::vehicle::Seat::Driver;
     let cinematic = driving && crate::vehicle::is_cinematic_camera_active();
-    let mut buttons = eval_buttons(&cfg, keys, mb, driving, cinematic, direct_active);
+    let walking = !driving && !flying && !map_open && any_bound_vk_held(keys, mb, &cfg.walk_vks);
+    let mut buttons = if flying {
+        eval_flight_buttons(&cfg, keys, mb, direct_active)
+    } else {
+        eval_buttons(&cfg, keys, mb, driving, cinematic, direct_active)
+    };
+    if walking {
+        buttons &= !A;
+    }
 
     let wheel = WHEEL_ACCUM.swap(0, Ordering::Relaxed);
     if wheel > 0 {
@@ -1684,11 +2030,16 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     // is not itself bound to a mouse button, so rebinding a trigger frees
     // the mouse button it used to own.
     let bound_trigger = |vk: u8, hard_bit: u32| -> f32 {
-        if bound_vk_held(keys, mb, vk) || (!is_mouse_vk(vk) && mb & hard_bit != 0) { 1.0 } else { 0.0 }
+        if bound_vk_held(keys, mb, vk) || (!is_mouse_vk(vk) && mb & hard_bit != 0) {
+            1.0
+        } else {
+            0.0
+        }
     };
     let mut left_trigger = bound_trigger(cfg.left_trigger_vk, MB_RIGHT);
     let mut right_trigger = bound_trigger(cfg.right_trigger_vk, MB_LEFT);
     let mut left_y = on(cfg.move_up) - on(cfg.move_down);
+    let mut left_x = on(cfg.move_right) - on(cfg.move_left);
     if driving {
         apply_driving_overrides(
             &cfg,
@@ -1699,6 +2050,17 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
             &mut buttons,
             &mut left_trigger,
             &mut right_trigger,
+            &mut left_y,
+        );
+    } else if flying {
+        apply_flight_overrides(
+            &cfg,
+            keys,
+            mb,
+            &mut buttons,
+            &mut left_trigger,
+            &mut right_trigger,
+            &mut left_x,
             &mut left_y,
         );
     }
@@ -1724,16 +2086,47 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         right_trigger = 1.0;
     }
 
+    // Weapon-aware extras (off unless asked): unarmed LMB melee, and the
+    // aiming sensitivity. The weapon is read only when one of them is on.
+    let weapon_extras = cfg.lmb_melee || cfg.ads_sensitivity != 1.0;
+    let on_foot = weapon_extras && captured && !map_open && crate::vehicle::seat() == crate::vehicle::Seat::None;
+    let unarmed = if weapon_extras && on_foot { crate::vehicle::is_unarmed() } else { None };
+    if cfg.lmb_melee && on_foot && !wheel_open && mb & MB_LEFT != 0 && unarmed == Some(true) {
+        buttons |= X;
+    }
+    ARM_AIMING.store(
+        on_foot && !wheel_open && unarmed == Some(false) && left_trigger > 0.5,
+        Ordering::Relaxed,
+    );
+
     let dx = RAW_DX.swap(0, Ordering::Relaxed) as f32;
     let dy = RAW_DY.swap(0, Ordering::Relaxed) as f32;
-    let sens = f32::from_bits(SENS_BITS.load(Ordering::Relaxed)).max(0.01);
+    let sens = camera_look_sensitivity();
+    let invert_y = INVERT_Y.load(Ordering::Relaxed);
+    let (left_drag, right_drag) = {
+        let mut d = DRAG.lock().unwrap_or_else(|e| e.into_inner());
+        let range = cfg.drag_range;
+        (
+            advance_drag(&mut d.left, left_drag_held, dx, dy, range, invert_y),
+            advance_drag(&mut d.right, right_drag_held, dx, dy, range, invert_y),
+        )
+    };
     // With the direct camera (VICTORY_MOUSE_CAMERA=direct) live, the mouse turns the camera
     // itself (`mousehook`), not the stick; in menus, the map, the weapon wheel, and while
     // holding `right_stick_mouse` (Alt) for minigames it stays here.
-    let (mut rx, mut ry) = if !rs_mouse_held && crate::mousehook::camera_live() {
+    let (mut rx, mut ry) = if let Some(r) = right_drag {
+        r
+    } else if left_drag.is_some() {
+        (0.0, 0.0)
+    } else if flight_mouse {
+        let (mx, my) = smooth_mouse_stick(dx, dy, sens, invert_y);
+        left_x = stronger(left_x, mx);
+        left_y = stronger(left_y, my);
+        (0.0, 0.0)
+    } else if !rs_mouse_held && crate::mousehook::camera_live() {
         (0.0, 0.0)
     } else {
-        smooth_mouse_stick(dx, dy, sens, INVERT_Y.load(Ordering::Relaxed))
+        smooth_mouse_stick(dx, dy, sens, invert_y)
     };
 
     // Keyboard arrow-style fallback for right stick (I/J/K/L) normalized to unit circle
@@ -1742,11 +2135,20 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         (rx, ry) = normalize_unit_circle(on(b'L') - on(b'J'), on(b'I') - on(b'K'));
     }
 
+    if walking {
+        (left_x, left_y) = normalize_unit_circle(left_x, left_y);
+        left_x *= cfg.walk_scale;
+        left_y *= cfg.walk_scale;
+    }
+    if let Some(l) = left_drag {
+        (left_x, left_y) = l;
+    }
+
     PadState {
         buttons,
         left_trigger,
         right_trigger,
-        left_x: on(cfg.move_right) - on(cfg.move_left),
+        left_x,
         left_y,
         right_x: rx,
         right_y: ry,
@@ -1756,6 +2158,23 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flight_drag_and_walk_bindings_accept_explicit_keys_and_bounded_sensitivity() {
+        let cfg = build_bindings(&parse_ini_text(
+            "walk=LSHIFT\nwalk_scale=0.4\nflight_throttle_up=Num+\nflight_gear=G\nleft_stick_drag=Mouse4\nads_sensitivity=9\n",
+        ));
+        assert_eq!(cfg.walk_vks, [0xa0]);
+        assert_eq!(cfg.walk_scale, 0.4);
+        assert!(cfg.flight.claims(0x6b) && cfg.flight.claims(b'G'));
+        assert_eq!(cfg.left_drag_vks, [0x05]);
+        assert_eq!(cfg.ads_sensitivity, 2.0);
+        let mut held = None;
+        let moved = advance_drag(&mut held, true, 100.0, 0.0, 400.0, false).unwrap();
+        assert!(moved.0 > DRAG_DEAD_ZONE);
+        assert_eq!(advance_drag(&mut held, false, 0.0, 0.0, 400.0, false), None);
+        assert_eq!(held, None);
+    }
 
     fn ks(vk: u8) -> KeyState {
         KeyState {
@@ -1811,6 +2230,7 @@ mod tests {
             move_right: b'D',
             handbrake_vk: 0x20,
             right_stick_mouse_vk: 0x12,
+            ..build_bindings(&HashMap::new())
         }
     }
 

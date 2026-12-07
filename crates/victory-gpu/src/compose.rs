@@ -133,9 +133,9 @@ impl Composer {
         host: &Host,
         slot: usize,
         list: &ID3D12GraphicsCommandList,
-        planes: [(&ID3D12Resource, DXGI_FORMAT); 2],
+        planes: [(Option<&ID3D12Resource>, DXGI_FORMAT); 2],
         back: &ID3D12Resource,
-        (width, height): (u32, u32),
+        (width, height, fit): (u32, u32, Option<D3D12_VIEWPORT>),
     ) -> windows::core::Result<()> {
         while self.views.len() <= slot {
             let heap = unsafe {
@@ -173,9 +173,12 @@ impl Composer {
                     },
                 };
                 host.device
-                    .CreateShaderResourceView(Some(plane.0), Some(&desc), at);
+                    .CreateShaderResourceView(plane.0, Some(&desc), at);
             }
             let rtv = host.rtv(Some(back), None);
+            if fit.is_some() {
+                list.ClearRenderTargetView(rtv, &[0.0, 0.0, 0.0, 1.0], None);
+            }
             list.OMSetRenderTargets(1, Some(&rtv), false, None);
             list.SetDescriptorHeaps(&[Some(views.clone())]);
             list.SetGraphicsRootSignature(&self.root);
@@ -184,12 +187,12 @@ impl Composer {
             list.IASetPrimitiveTopology(
                 windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
             );
-            list.RSSetViewports(&[D3D12_VIEWPORT {
+            list.RSSetViewports(&[fit.unwrap_or(D3D12_VIEWPORT {
                 Width: width as f32,
                 Height: height as f32,
                 MaxDepth: 1.0,
                 ..Default::default()
-            }]);
+            })]);
             list.RSSetScissorRects(&[windows::Win32::Foundation::RECT {
                 left: 0,
                 top: 0,
@@ -200,6 +203,45 @@ impl Composer {
         }
         Ok(())
     }
+}
+
+/// The source-sized back buffer stretches to the window. Fit the game
+/// image inside it first so its pixels keep their aspect in the client area.
+pub(crate) fn fit_viewport(
+    [width, height]: [u32; 2],
+    [client_width, client_height]: [u32; 2],
+) -> Option<D3D12_VIEWPORT> {
+    if [width, height, client_width, client_height].contains(&0) {
+        return None;
+    }
+    let (w, h) = (width as f32, height as f32);
+    let ratio = (client_width as f32 / client_height as f32) / (w / h);
+    if (ratio - 1.0).abs() < 0.01 {
+        return None;
+    }
+    let (fit_w, fit_h) = (w / ratio.max(1.0), h * ratio.min(1.0));
+    Some(D3D12_VIEWPORT {
+        TopLeftX: (w - fit_w) * 0.5,
+        TopLeftY: (h - fit_h) * 0.5,
+        Width: fit_w,
+        Height: fit_h,
+        MaxDepth: 1.0,
+        ..Default::default()
+    })
+}
+
+pub(crate) fn window_viewport(
+    hwnd: windows::Win32::Foundation::HWND, width: u32, height: u32,
+) -> Option<D3D12_VIEWPORT> {
+    static STRETCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *STRETCH.get_or_init(|| std::env::var("VICTORY_STRETCH").is_ok_and(|v| v.trim() == "1")) {
+        return None;
+    }
+    let mut rect = windows::Win32::Foundation::RECT::default();
+    // SAFETY: the swap chain's window and an output rectangle on the stack.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rect) }.ok()?;
+    let client = [u32::try_from(rect.right - rect.left).ok()?, u32::try_from(rect.bottom - rect.top).ok()?];
+    fit_viewport([width, height], client)
 }
 
 /// Select a legal float-sampled view of a display plane, preserving a typed
@@ -302,9 +344,9 @@ mod tests {
                     host,
                     0,
                     cmds,
-                    [(&base, format), (&overlay, format)],
+                    [(Some(&base), format), (Some(&overlay), format)],
                     &output,
-                    (3, 1),
+                    (3, 1, None),
                 )
                 .unwrap();
             cmds.ResourceBarrier(&[crate::host::transition(
@@ -334,4 +376,16 @@ mod tests {
             eprintln!("D3D12 display-plane readback RGBA: {pixels:?}");
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn aspect_fit_centers_the_picture_in_wide_and_tall_windows() {
+    assert!(fit_viewport([1600, 900], [1920, 1080]).is_none());
+    let wide = fit_viewport([1600, 900], [2560, 1080]).unwrap();
+    assert!((wide.Width - 1200.0).abs() < 0.01);
+    assert!((wide.TopLeftX - 200.0).abs() < 0.01);
+    let tall = fit_viewport([1600, 900], [1600, 1200]).unwrap();
+    assert!((tall.Height - 675.0).abs() < 0.01);
+    assert!((tall.TopLeftY - 112.5).abs() < 0.01);
 }

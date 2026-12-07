@@ -1,4 +1,4 @@
-//! DualSense haptics (`VICTORY_HAPTICS=1`, from ReVIctory): the PS5 build's haptic sounds,
+//! DualSense haptics (from ReVIctory): the PS5 build's haptic sounds,
 //! played on the controller's actuators.
 //!
 //! Sounds meant for the pad's actuators carry effect route 7, which both
@@ -69,6 +69,51 @@ static LOG: AtomicBool = AtomicBool::new(false);
 static DESCRIBED: AtomicBool = AtomicBool::new(false);
 /// Linear gain, as f32 bits.
 static GAIN: AtomicU32 = AtomicU32::new(0);
+#[cfg(windows)]
+static CONTROLLER: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+static READY: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+static STARTED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+fn setting() -> u8 {
+    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| {
+        let value = std::env::var("VICTORY_DS_HAPTICS")
+            .or_else(|_| std::env::var("VICTORY_HAPTICS"))
+            .unwrap_or_default();
+        match value.trim().to_ascii_lowercase().as_str() {
+            "0" | "off" => 0,
+            "1" | "on" => 2,
+            _ if std::env::var("VICTORY_DUALSENSE").is_ok_and(|v| v.trim() == "0") => 0,
+            _ => 1,
+        }
+    })
+}
+
+/// The existing HID reader reports controller presence. Keep the checked
+/// audio hook in standby until a pad connects, unless haptics was forced on.
+#[cfg(windows)]
+pub fn set_controller_present(present: bool) {
+    CONTROLLER.store(present, Ordering::Release);
+    update_player();
+}
+
+#[cfg(windows)]
+fn update_player() {
+    let active = READY.load(Ordering::Acquire)
+        && (setting() == 2 || setting() == 1 && CONTROLLER.load(Ordering::Acquire));
+    ACTIVE.store(active, Ordering::Release);
+    if active && !STARTED.swap(true, Ordering::AcqRel)
+        && let Err(error) = std::thread::Builder::new().name("victory-haptics".into()).spawn(player::run)
+    {
+        STARTED.store(false, Ordering::Release);
+        tracing::warn!(%error, "haptics: the player thread did not start");
+    }
+}
 
 /// Stereo frames from the mixer to the player.
 struct Ring {
@@ -190,7 +235,7 @@ unsafe extern "system" fn output_step(group: usize) {
     let base = IMAGE.load(Ordering::Relaxed);
     // SAFETY: the title's group, on its mixer thread, after the frame's mix and effects.
     unsafe {
-        if pad_haptics_group(base) == Some(group) {
+        if ACTIVE.load(Ordering::Relaxed) && pad_haptics_group(base) == Some(group) {
             take(group);
         }
         let original = TRAMPOLINE.load(Ordering::Relaxed);
@@ -235,8 +280,7 @@ unsafe fn take(group: usize) {
     }
 }
 
-/// Puts the hook in front of the mixer's output step and starts the player,
-/// when `VICTORY_DUALSENSE` asks for it.
+/// Puts the hook in front of the mixer's output step for automatic or forced haptics.
 ///
 /// # Safety
 /// The image of `size` bytes at `base` stays mapped and nothing of it runs yet.
@@ -249,7 +293,7 @@ pub unsafe fn apply_asked(base: usize, size: usize) {
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let on = |name: &str| std::env::var_os(name).is_some_and(|v| v == "1");
-    if !on("VICTORY_HAPTICS") {
+    if setting() == 0 {
         return;
     }
     LOG.store(on("VICTORY_HAPTICS_LOG"), Ordering::Relaxed);
@@ -326,20 +370,16 @@ pub unsafe fn apply_asked(base: usize, size: usize) {
         VirtualProtect(at as *const _, patch.len(), old, &mut old);
         FlushInstructionCache(GetCurrentProcess(), at as *const _, patch.len());
     }
-    if let Err(e) = std::thread::Builder::new()
-        .name("victory-haptics".into())
-        .spawn(player::run)
-    {
-        tracing::warn!(error = %e, "haptics: the player thread did not start");
-        return;
-    }
+    READY.store(true, Ordering::Release);
+    update_player();
     tracing::info!(
         gain_db = format_args!(
             "{:.1}",
             20.0 * f32::from_bits(GAIN.load(Ordering::Relaxed)).log10()
         ),
         log = LOG.load(Ordering::Relaxed),
-        "haptics: the PadHaptics submix goes to the DualSense's actuators (VICTORY_DUALSENSE, VICTORY_HAPTICS_GAIN_DB, VICTORY_HAPTICS_LOG)"
+        active = ACTIVE.load(Ordering::Acquire),
+        "haptics: PadHaptics USB audio hook installed"
     );
 }
 

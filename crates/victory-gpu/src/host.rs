@@ -1256,6 +1256,16 @@ impl Host {
         // SAFETY: a plain query.
         adapter.map_or(0, |a| unsafe { a.CheckInterfaceSupport(&IDXGIDevice::IID) }.unwrap_or(0))
     }
+
+    pub(crate) fn nvidia_identity(&self) -> Option<(String, i64)> {
+        // SAFETY: the adapter is live and DXGI returns a descriptor by value.
+        let desc = unsafe { self.adapter.as_ref()?.GetDesc1() }.ok()?;
+        if desc.VendorId != 0x10de {
+            return None;
+        }
+        let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+        Some((String::from_utf16_lossy(&desc.Description[..end]), self.driver()))
+    }
 }
 
 /// DXGI may return hardware for `EnumWarpAdapter` (notably under Proton).
@@ -9973,6 +9983,7 @@ const BUFFERS: u32 = 2;
 struct Presenter {
     frame_generation: Option<crate::framegen::fsr::Session>,
     swap_chain: IDXGISwapChain3,
+    flags: DXGI_SWAP_CHAIN_FLAG,
     width: u32,
     height: u32,
     format: DXGI_FORMAT,
@@ -10509,16 +10520,6 @@ impl Host {
         }
         let state_u32 = state;
         let p = presenter.as_mut()?;
-        if planes.is_some() && p.composer.is_none() {
-            match crate::compose::Composer::new(self, format) {
-                Ok(c) => p.composer = Some(c),
-                Err(e) => {
-                    tracing::warn!(error = %e, "two-plane composer not made; showing base plane only");
-                    drop(presenter);
-                    return self.present_with_inputs(texture, state_u32, None, frame, inputs);
-                }
-            }
-        }
         if (p.width, p.height, p.format) != (width, height, format) {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
@@ -10531,7 +10532,7 @@ impl Host {
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
-                    .ResizeBuffers(BUFFERS, width, height, format, DXGI_SWAP_CHAIN_FLAG(0))
+                    .ResizeBuffers(BUFFERS, width, height, format, p.flags)
             };
             match resized {
                 Ok(()) => {
@@ -10557,13 +10558,21 @@ impl Host {
                 }
             }
         }
-        if planes.is_some() && p.composer.is_none() {
+        let mut fit = crate::compose::window_viewport(p.hwnd, width, height);
+        let base_view = crate::compose::view(&desc);
+        if base_view.is_none() {
+            fit = None;
+        }
+        if (planes.is_some() || fit.is_some()) && p.composer.is_none() {
             match crate::compose::Composer::new(self, format) {
                 Ok(c) => p.composer = Some(c),
                 Err(e) => {
-                    tracing::warn!(error = %e, "two-plane composer not made after resize; showing base plane only");
-                    drop(presenter);
-                    return self.present_with_inputs(texture, state_u32, None, frame, inputs);
+                    tracing::warn!(error = %e, "display composer unavailable");
+                    if planes.is_some() {
+                        drop(presenter);
+                        return self.present_with_inputs(texture, state_u32, None, frame, inputs);
+                    }
+                    fit = None;
                 }
             }
         }
@@ -10599,15 +10608,18 @@ impl Host {
             copy.reset();
             copy.keep(texture);
             let list = &copy.list;
-            let composed = if let Some((over, over_state, base_fmt, over_fmt)) = planes {
-                copy.keep(over);
+            let composed = if let Some(base_fmt) = planes.map(|p| p.2).or(base_view.filter(|_| fit.is_some())) {
+                let over = planes.map(|(over, state, _, format)| (over, state, format));
                 if let Some(composer) = p.composer.as_mut() {
                     let mut pre = Vec::with_capacity(3);
                     if state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
                         pre.push(transition(texture, state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
                     }
-                    if over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
-                        pre.push(transition(over, over_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
+                    if let Some((texture, state, _)) = over {
+                        copy.keep(texture);
+                        if state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
+                            pre.push(transition(texture, state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
+                        }
                     }
                     pre.push(transition(&back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET));
                     list.ResourceBarrier(&pre);
@@ -10616,18 +10628,22 @@ impl Host {
                         self,
                         compose_slot,
                         list,
-                        [(texture, base_fmt), (over, over_fmt)],
+                        [(Some(texture), base_fmt), (over.map(|p| p.0), over.map_or(base_fmt, |p| p.2))],
                         &back,
-                        (width, height),
+                        (width, height, fit),
                     ) {
                         copy.close();
                         drop(back);
                         drop(presenter);
-                        tracing::warn!(%err, "could not record display composite; presenting the base plane");
-                        return self.present_with_inputs(texture, state_u32, None, frame, inputs);
+                        tracing::warn!(%err, "could not record display composite");
+                        return if planes.is_some() {
+                            self.present_with_inputs(texture, state_u32, None, frame, inputs)
+                        } else {
+                            None
+                        };
                     }
                     static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-                    if !ONCE.swap(true, Ordering::Relaxed) {
+                    if let Some((_, _, over_fmt)) = over && !ONCE.swap(true, Ordering::Relaxed) {
                         tracing::info!(
                             frame,
                             width,
@@ -10641,8 +10657,8 @@ impl Host {
                     if state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
                         post.push(transition(texture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, state));
                     }
-                    if over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
-                        post.push(transition(over, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, over_state));
+                    if let Some((texture, state, _)) = over && state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
+                        post.push(transition(texture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, state));
                     }
                     post.push(transition(
                         &back,
@@ -10766,7 +10782,12 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             crate::replay::record::present(texture, state);
             let mut showing = crate::timeline::span("the host's Present");
-            let status = p.swap_chain.Present(0, DXGI_PRESENT(0));
+            let flags = if p.flags == DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING {
+                DXGI_PRESENT_ALLOW_TEARING
+            } else {
+                DXGI_PRESENT(0)
+            };
+            let status = p.swap_chain.Present(0, flags);
             showing.next("the frame meter");
             if status == windows::Win32::Foundation::S_OK {
                 p.panel.frame(p.meter.line_due());
@@ -10808,9 +10829,21 @@ impl Host {
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
                 ..Default::default()
             };
-            let (swap_chain, frame_generation) = match crate::framegen::fsr::swap_chain(&factory, &self.device, &self.queue, hwnd, &desc) {
-                Some((chain, session)) => (chain, Some(session)),
-                None => (factory.CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?.cast::<IDXGISwapChain3>()?, None),
+            let (swap_chain, frame_generation, flags) = match crate::framegen::fsr::swap_chain(&factory, &self.device, &self.queue, hwnd, &desc) {
+                Some((chain, session)) => (chain, Some(session), DXGI_SWAP_CHAIN_FLAG(0)),
+                None => {
+                    let flags = ordinary_swap_flags(&factory);
+                    let mut requested = desc;
+                    requested.Flags = flags.0 as u32;
+                    let create = |desc: &DXGI_SWAP_CHAIN_DESC1| {
+                        factory.CreateSwapChainForHwnd(&self.queue, hwnd, desc, None, None)
+                    };
+                    match create(&requested) {
+                        Ok(chain) => (chain.cast::<IDXGISwapChain3>()?, None, flags),
+                        Err(_) if flags.0 != 0 => (create(&desc)?.cast::<IDXGISwapChain3>()?, None, DXGI_SWAP_CHAIN_FLAG(0)),
+                        Err(error) => return Err(error),
+                    }
+                }
             };
             crate::window::shown(hwnd, &swap_chain);
             victory_core::checkpoint::reach(victory_core::checkpoint::Checkpoint::SwapChainMade);
@@ -10821,6 +10854,7 @@ impl Host {
             Ok(Presenter {
                 frame_generation,
                 swap_chain,
+                flags,
                 width,
                 height,
                 format,
@@ -10833,6 +10867,19 @@ impl Host {
             })
         }
     }
+}
+
+fn ordinary_swap_flags(factory: &IDXGIFactory2) -> DXGI_SWAP_CHAIN_FLAG {
+    if std::env::var("VICTORY_NO_TEARING").is_ok_and(|v| v.trim() == "1") {
+        return DXGI_SWAP_CHAIN_FLAG(0);
+    }
+    let Ok(factory) = factory.cast::<IDXGIFactory5>() else { return DXGI_SWAP_CHAIN_FLAG(0) };
+    let mut allowed = windows::core::BOOL(0);
+    // SAFETY: the feature query's output is a Win32 BOOL.
+    let supported = unsafe {
+        factory.CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, (&raw mut allowed).cast(), size_of_val(&allowed) as u32)
+    }.is_ok() && allowed.as_bool();
+    if supported { DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING } else { DXGI_SWAP_CHAIN_FLAG(0) }
 }
 
 /// A visible top-level window of this process: the one the title made, if
