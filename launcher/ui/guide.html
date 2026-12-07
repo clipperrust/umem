@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Launcher guide · umemVI</title>
+    <link rel="stylesheet" href="./launcher.css">
+    <link rel="stylesheet" href="./guide.css">
+    <script src="./guide.js" defer></script>
+  </head>
+  <body class="guide-page">
+    <header class="topbar" id="top">
+      <div class="shell topbar-inner">
+        <div class="brand"><span class="brand-icon" aria-hidden="true">VI</span><span>umemVI</span></div>
+        <a class="guide-back" href="./index.html"><span aria-hidden="true">←</span> Back to launcher</a>
+      </div>
+    </header>
+    <main class="shell guide-main">
+      <div class="guide-hero">
+        <h1>Launcher guide</h1>
+        <p>Set up your first run, look up a setting, and collect results you can compare.</p>
+        <nav aria-label="Guide sections">
+          <a href="#first-run">First run</a>
+          <a href="#tester-runs">Tester runs</a>
+          <a href="#options">Option reference</a>
+          <a href="#reports">Reports &amp; fixes</a>
+        </nav>
+      </div>
+
+      <section class="guide-section" id="first-run" aria-labelledby="first-run-title">
+        <header class="guide-heading">
+          <h2 id="first-run-title">Your first Windows run</h2>
+          <p>The macOS launcher lets you try the interface and folder picker. Use Windows for gameplay, shader preparation, and recorded tests.</p>
+        </header>
+        <ol class="guide-steps">
+          <li><h3>Choose game folder</h3><p>Pick the folder containing <code>game_scarlett_master.exe</code> and <code>shaders.rpf</code>. If it’s on an external SSD, connect it before opening the launcher and keep it connected.</p></li>
+          <li><h3>Pick a starting setup</h3><p>Choose <strong>Series S</strong> with <strong>Console default</strong> resolution. On a 16 GB PC, turn on <strong>Use less memory</strong>. If you use a controller, leave <strong>Keyboard and mouse</strong> off. Save any changes made in <strong>Advanced</strong>.</p></li>
+          <li><h3>Prepare graphics</h3><p>Open <strong>Help &amp; tests</strong> → <strong>Prepare graphics</strong>. Wait for <strong>Shaders are ready</strong>. Run it again after changing the console profile or shader settings, or to prepare pipelines discovered during play.</p></li>
+          <li><h3>Play and save a report</h3><p>Click <strong>Play</strong>, load a save, and move around in the open world. Note where any problem appears. Quit from the game menu and use <strong>Save report</strong> in the session panel when available.</p></li>
+        </ol>
+        <div class="guide-callout">
+          <strong>For an RTX 4060 with 16 GB of RAM</strong>
+          <p>Start with Series S and Use less memory. Once you have a baseline, try the separate Series X 1080p baseline and DLSS Quality presets. Leave frame generation and hardware ray tracing off for the first comparison.</p>
+        </div>
+        <div class="guide-keys" aria-label="In-game shortcuts">
+          <span><kbd>F3</kbd> Frame-time overlay</span>
+          <span><kbd>F9</kbd> Performance panel</span>
+          <span><kbd>F4</kbd> Upscaler controls</span>
+          <span><kbd>F10</kbd> Game settings and controls</span>
+        </div>
+      </section>
+
+      <section class="guide-section" id="tester-runs" aria-labelledby="tester-runs-title">
+        <header class="guide-heading">
+          <h2 id="tester-runs-title">Pick a tester run</h2>
+          <p>Open <strong>Tester runs</strong> from the top of the launcher. Pick a test, read its instructions, and click <strong>Start test</strong>. Presets apply for one run. Use the same save, route, camera, and in-game settings for each comparison.</p>
+        </header>
+        <div class="guide-scenarios">
+          <article><h3>Startup and baseline</h3><p>Use <strong>Check the game opens</strong> to reach the open world. Then use <strong>Record the Series S baseline</strong> for a ten-minute reference run. Run <strong>Check your controller</strong> separately to check buttons and prompts.</p></article>
+          <article><h3>Stability (automatic)</h3><p>Set <strong>Minutes per step</strong> (30 by default) and click <strong>Run all stability steps</strong>. Load the same save each time. The launcher advances after a timeout or crash and writes a summary. The first three steps leave off the F10 menu and mouse hooks. The hardware RT step requires DXR 1.1.</p></article>
+          <article><h3>Frame-time comparisons</h3><p>Compare one change per run with the Series S reference. Check stutter and visual changes as well as average FPS. Run <strong>Verify read-only GPU memory</strong> before its Optimize preset.</p></article>
+          <article><h3>Series X upscaling and frame generation</h3><p>Prepare Series X graphics at 1080p, then record its own baseline before trying DLSS or FSR. Keep output resolution fixed when comparing upscalers. Use the frame generation runs separately and watch the HUD, map, and pause menu.</p></article>
+          <article><h3>Memory sharing</h3><p>Record the GPU-wait reference, learn a memory plan, and apply it on the same route. Use the GPU-wait reference for large-buffer sharing and small readbacks. Use the plain Series S baseline for sharing without waiting.</p></article>
+          <article><h3>Ray tracing</h3><p>Capture the reference with a shadow, indirect lighting, and a reflection in view. Take matching screenshots with hardware RT on and report missing effects, flicker, freezes, or device removal.</p></article>
+          <article><h3>Optional diagnostics</h3><p>Use these to investigate one symptom, such as texture streaming, memory pressure, or a costly GPU pass. Save a plain baseline separately because extra measurement can affect timings.</p></article>
+          <article><h3>Developer-requested comparisons</h3><p>Use the exact named preset you were asked to run. Match your baseline route and send the report with a short description of what happened.</p></article>
+        </div>
+        <details class="guide-catalog" id="live-preset-catalog" hidden>
+          <summary>All presets in this build</summary>
+          <div id="live-preset-groups"></div>
+        </details>
+      </section>
+
+      <section class="guide-section" id="options" aria-labelledby="options-title">
+        <header class="guide-heading">
+          <h2 id="options-title">Option reference</h2>
+          <p>Use the home-screen switches for quick changes. Open <strong>Advanced</strong> (called <strong>Engine settings</strong> in Advanced view) for the rest. Click <strong>Save options</strong> before playing, preparing shaders, or starting an advanced tool.</p>
+        </header>
+        <div class="guide-search" id="option-search" hidden>
+          <label for="option-query">Find an option</label>
+          <input type="search" id="option-query" placeholder="Search for RAM, DLSS, controls…" autocomplete="off">
+          <p id="option-result" aria-live="polite"></p>
+        </div>
+
+        <section class="guide-group" aria-labelledby="basics-title">
+          <h3 id="basics-title">Home screen and Help &amp; tests</h3>
+          <dl class="guide-options">
+            <div><dt>Choose game folder / Change</dt><dd>Set or replace the saved game folder. Use Change if your files moved or Windows assigned the external drive a different letter.</dd></div>
+            <div><dt>Play / Stop session</dt><dd>Play starts the game with your saved settings. Stop session ends the active game or test after confirmation. On an automatic stability run, it stops the sequence.</dd></div>
+            <div><dt>Switch to Advanced / Switch to Simple</dt><dd>Shows or hides the home-screen Testing tools for this launcher session. The switch only changes what you see.</dd></div>
+            <div><dt>Use less memory</dt><dd>Same setting as Low-memory mode. Keeps less graphics data in memory and does less texture preloading. Try it on a PC with 16 GB of RAM. Watch for late textures.</dd></div>
+            <div><dt>Keyboard and mouse</dt><dd>Uses the mouse and keyboard exclusively. Leave it off for controllers, and click inside the game window to capture the mouse when needed.</dd></div>
+            <div><dt>Try safer settings</dt><dd>Starts one game session with conservative Series S settings. Use it after a crash, a black screen, or a device removal.</dd></div>
+            <div><dt>Prepare graphics / Prepare shaders</dt><dd>Builds shaders ahead of play. On This PC it can also prepare eligible saved pipelines, which are graphics recipes the game has used.</dd></div>
+            <div><dt>Record a play test / Record a memory test</dt><dd>Runs a test with memory, paging, and frame-time measurements. Play the same route for about ten minutes, then quit normally and save the report.</dd></div>
+            <div><dt>Check for updates / Automatic updates</dt><dd>Check lets you ask for an update now. Automatic updates checks for you where the Windows update service is enabled. The updates panel shows the current version and status.</dd></div>
+          </dl>
+        </section>
+
+        <section class="guide-group" aria-labelledby="graphics-title">
+          <h3 id="graphics-title">Graphics</h3>
+          <dl class="guide-options">
+            <div data-option="console"><dt>Console profile</dt><dd><strong>Series S</strong> uses less memory and is the fresh-install default. <strong>Series X</strong> enables custom output resolution and PC upscaling.</dd></div>
+            <div data-option="gpu"><dt>Prepare shaders for</dt><dd><strong>This PC</strong> prepares for your current GPU and can build saved pipelines. Pick <strong>NVIDIA</strong> or <strong>AMD</strong> to prepare shaders for that GPU family.</dd></div>
+            <div data-option="preparationWorkers"><dt>Graphics preparation workers</dt><dd>Controls how many preparation jobs run at once. Start with <strong>Automatic</strong>. Try <strong>Up to 1, 2, or 4</strong> to limit CPU and memory use while preparing.</dd></div>
+            <div data-option="fsr"><dt>PC upscaling</dt><dd>Renders at a lower internal resolution and scales back up. Start with <strong>Off</strong> for your reference or <strong>Quality</strong> for your first upscaling test. <strong>Balanced</strong> and <strong>Performance</strong> trade detail for less GPU work. Requires Series X.</dd></div>
+            <div data-option="upscaler"><dt>Starting upscaler</dt><dd><strong>Automatic</strong> lets the engine choose. <strong>DLSS</strong> targets compatible NVIDIA RTX cards. <strong>FSR</strong> is an alternative for supported AMD and NVIDIA hardware. This only applies with PC upscaling on. Press F4 in-game for upscaler controls.</dd></div>
+            <div data-option="frameGeneration"><dt>Frame generation</dt><dd><strong>Off</strong> is the baseline. <strong>AMD FSR (experimental)</strong> can insert generated frames between game frames. <strong>NVIDIA DLSS capability check</strong> reports adapter and driver support without adding DLSS-generated frames. Both options require PC upscaling.</dd></div>
+            <div data-option="fsrDir"><dt>AMD FidelityFX folder</dt><dd>Overrides the bundled FSR runtime. Leave blank unless you need to test a specific runtime folder.</dd></div>
+            <div data-option="dlssDir"><dt>NVIDIA Streamline folder</dt><dd>Overrides the bundled NVIDIA DLSS runtime. Leave blank unless you need to test another supported runtime folder.</dd></div>
+            <div data-option="adapter"><dt>Graphics adapter override</dt><dd>Leave blank to choose automatically. If the game starts on the wrong GPU, enter part of the intended GPU’s name or its DXGI adapter number.</dd></div>
+            <div data-option="rayTracing"><dt>Ray-traced lighting (experimental)</dt><dd>Enables the game’s experimental software ray-tracing path. Test it separately to check lighting and frame time.</dd></div>
+            <div data-option="hardwareRayTracing"><dt>Hardware ray tracing (tester build)</dt><dd>Uses DXR 1.1 for shadows, indirect lighting, and reflections. Takes priority over the software ray-tracing option. Compare with an RT-off reference.</dd></div>
+            <div data-option="wave64"><dt>NVIDIA Wave64 shaders</dt><dd>Tries an alternate translation for more console particle, decal, and water shaders on NVIDIA. Prepare shaders again after changing it and check those effects.</dd></div>
+            <div data-option="output"><dt>Output resolution</dt><dd><strong>Console default</strong> follows the profile. Custom values require Series X. With PC upscaling, use 1080p, 1440p, or 4K. Comparing upscalers works best at matching output resolutions.</dd></div>
+            <div data-option="fastFrames"><dt>Allow up to 60 FPS</dt><dd>Raises the frame cap from 30 to 60 FPS. Fresh installs enable it, but the Series S tester baseline caps at 30. Actual FPS depends on how fast the game renders.</dd></div>
+            <div data-option="panel"><dt>Performance overlay</dt><dd>Starts with the frame-time overlay visible. Press F3 to toggle it. Keep the overlay setting the same on both sides of a comparison.</dd></div>
+          </dl>
+        </section>
+
+        <section class="guide-group" aria-labelledby="memory-title">
+          <h3 id="memory-title">Performance and memory</h3>
+          <dl class="guide-options">
+            <div data-option="renderer"><dt>Renderer patches</dt><dd>Enables a group of engine rendering changes intended to cut work per frame. Compare colors, lighting, and geometry after preparing graphics with the patches on.</dd></div>
+            <div data-option="preciseBarriers"><dt>Reduce GPU waits (experimental)</dt><dd>Limits how much background graphics work has to pause when resources change. Compare frame times and check for missing or flickering effects. Safe mode leaves it off.</dd></div>
+            <div data-option="adaptiveSweep"><dt>Reduce graphics cleanup pauses (experimental)</dt><dd>Lets the GPU go longer between cleanup pauses when memory has room. Keep <strong>Wait for GPU submissions</strong> off.</dd></div>
+            <div data-option="limitPipelineStalls"><dt>Shorter pauses for new graphics effects (experimental)</dt><dd>Spends less time waiting for new effects to compile. An effect or object can appear late. Prepare graphics before testing this.</dd></div>
+            <div data-option="batchListRecycle"><dt>Batch completed command lists</dt><dd>Recycles finished graphics command lists in groups to reduce CPU locking. On for fresh installs. Turn it off only for a comparison.</dd></div>
+            <div data-option="cacheHeapBindings"><dt>Reuse graphics binding lookups</dt><dd>Reuses a CPU lookup when the current command list and resource table still match. On for fresh installs.</dd></div>
+            <div data-option="readyPipelines"><dt>Identical pipeline reuse</dt><dd><strong>Off</strong> leaves the trial disabled. <strong>Measure duplicates</strong> counts exact matches. <strong>Reuse exact matches</strong> reuses already-built pipelines that match instead of building them again.</dd></div>
+            <div data-option="storageWorkers"><dt>Game streaming workers</dt><dd>Limits concurrent game-file reads and decompression to <strong>2, 4, or 8</strong> workers. Start with <strong>Automatic</strong>. A lower number can ease contention and make assets arrive later.</dd></div>
+            <div data-option="textures"><dt>Texture cache</dt><dd>Saves unpacked textures on disk to reduce repeated CPU work. Preparing shaders can populate it. Allow about 10 GB of space.</dd></div>
+            <div data-option="rtxResidency"><dt>RTX residency preset</dt><dd>Applies alternate graphics-memory and streaming settings intended for RTX testing. It normally uses its own cache, so warm it before comparing runs.</dd></div>
+            <div data-option="affinity"><dt>Game threads</dt><dd><strong>Let Windows place threads</strong> is the default. <strong>Console layout</strong> keeps the game’s original core placement. <strong>Spread across CPU cores</strong> distributes its work across the available cores.</dd></div>
+            <div data-option="lowMemory"><dt>Low-memory mode (experimental)</dt><dd>Same switch as <strong>Use less memory</strong>. Keeps less idle graphics data in RAM and reduces texture preloading. Compare peak memory, paging, and late textures.</dd></div>
+            <div data-option="memoryPlan"><dt>Unified memory</dt><dd><strong>Automatic</strong> follows the run’s preset. <strong>Off</strong> disables this plan. <strong>Learn</strong> records memory use. <strong>Learn and apply</strong> uses a recorded plan to try to reduce copying.</dd></div>
+            <div data-option="waitForGpu"><dt>Wait for GPU submissions</dt><dd>Waits for submitted GPU work, changing how CPU and GPU work overlap. Use a separate GPU-wait reference when testing options that require it.</dd></div>
+            <div data-option="asyncSharing"><dt>Share memory without waiting</dt><dd>Lets the game and GPU share memory while submissions overlap. Use with <strong>Learn and apply</strong> and leave <strong>Wait for GPU submissions</strong> off.</dd></div>
+            <div data-option="inlineGpuReadback"><dt>Faster small GPU readbacks (experimental)</dt><dd>Collects small results from the GPU in a single wait. Requires <strong>Wait for GPU submissions</strong>.</dd></div>
+            <div data-option="umemLargeBuffers"><dt>Share a large graphics buffer (experimental)</dt><dd>Attempts to share one large buffer. Selecting it also selects <strong>Learn and apply</strong> and <strong>Wait for GPU submissions</strong>. Keep Renderer patches off to isolate this test.</dd></div>
+            <div data-option="umemResidency"><dt>Adaptive memory cache (experimental)</dt><dd>Favors buffers used frequently and releases less-used ones under memory pressure. Turns on <strong>Low-memory mode</strong>.</dd></div>
+            <div data-option="umemPrefetch"><dt>Prepare shader memory early (experimental)</dt><dd>Prepares a limited amount of known shader data ahead of first use. Compare early stutters and peak memory on the same route.</dd></div>
+            <div data-option="umemOwnership"><dt>Trace shared memory (test only)</dt><dd>Logs sampled shared-memory use and when GPU work finishes with it. Use a separate diagnostic run.</dd></div>
+            <div data-option="uploadFeedCheck"><dt>Check upload memory (test only)</dt><dd>Tracks reads and reuse in a small pool that sends game data to the GPU. Use a separate run from GPU pass timing.</dd></div>
+            <div data-option="gpuOnlyIndirectBudget"><dt>Keep draw counters on the GPU (experimental)</dt><dd>Leaves the safety counters for GPU-generated draws on the graphics card and skips copying their statistics back. Verify characters and scenery still draw correctly.</dd></div>
+            <div data-option="gpuReadOnly"><dt>Read-only GPU memory</dt><dd><strong>Off</strong> is the baseline. <strong>Verify</strong> logs writes to memory marked read-only. Only try <strong>Optimize</strong> if verification reports no mismatches. Watch for visual changes.</dd></div>
+          </dl>
+        </section>
+
+        <section class="guide-group" aria-labelledby="controls-title">
+          <h3 id="controls-title">Controls</h3>
+          <dl class="guide-options">
+            <div data-option="keyboardMouse"><dt>Mouse and keyboard only</dt><dd>Same as the home-screen switch. Leave it off for controllers and normal input switching. Change key bindings from the in-game F10 menu or <code>controls.ini</code>.</dd></div>
+            <div data-option="invertMouse"><dt>Invert vertical mouse look</dt><dd>Reverses up and down movement when you look around with the mouse.</dd></div>
+            <div data-option="dualsenseHaptics"><dt>Force DualSense USB haptics</dt><dd>Starts the haptics audio path before a PlayStation controller is detected. Leave off normally so it starts automatically on detection. Test USB haptics with a wired controller.</dd></div>
+            <div data-option="skipIntro"><dt>Skip the intro movie</dt><dd>Skips the startup movie. Regular cutscenes, TVs, and menus still play.</dd></div>
+            <div data-option="mouseSensitivity"><dt>Mouse sensitivity</dt><dd>Enter a positive multiplier. Blank uses the game’s normal value. <strong>1.0</strong> is the standard scale and higher values turn the camera faster.</dd></div>
+          </dl>
+        </section>
+
+        <section class="guide-group" aria-labelledby="diagnostics-title">
+          <h3 id="diagnostics-title">Diagnostics</h3>
+          <dl class="guide-options">
+            <div data-option="memory"><dt>Memory diagnostics</dt><dd>Adds memory measurements and enables additional memory settings, including a Windows memory reserve for allocation failures. Use a separate run from your plain benchmark.</dd></div>
+            <div data-option="census"><dt>Graphics and allocator census</dt><dd>Records where graphics calls come from and what the game’s memory allocators do. Use it when a developer needs more context.</dd></div>
+            <div data-option="gpuPassTiming"><dt>Measure GPU passes</dt><dd>Samples which draws and effects take the most GPU time. Use a separate run on a warmed route and share the pass costs and coverage.</dd></div>
+            <div data-option="allocHook"><dt>Allocator tracing</dt><dd>Counts allocations and frees on supported game builds. Useful when investigating memory growth or allocation failures.</dd></div>
+            <div data-option="debug"><dt>Detailed logs</dt><dd>Writes debug messages to the session log. Enable it when you need extra detail. Logs can get large.</dd></div>
+            <div data-option="more"><dt>Extra engine switches</dt><dd>Enter one documented <code>VICTORY_NAME=value</code> per line for experiments with no launcher control. Clear the extra switches after testing to return to your usual setup.</dd></div>
+          </dl>
+        </section>
+
+        <section class="guide-group" aria-labelledby="tools-title">
+          <h3 id="tools-title">Testing tools</h3>
+          <dl class="guide-options">
+            <div><dt>Record a detailed test</dt><dd>Starts a game session with extra graphics and memory logging. Use it to investigate a bug and record what happened before quitting.</dd></div>
+            <div><dt>Compare GPU waits</dt><dd>Replays a frame captured with <strong>Reduce GPU waits</strong> enabled. Runs the frame both ways and reports timing and picture differences. Requires a compatible capture.</dd></div>
+            <div><dt>Open all session folders / Open session folder</dt><dd>Open all session folders lists earlier runs. Open session folder takes you to the active or most recent run’s raw files.</dd></div>
+            <div><dt>Start memory learning run</dt><dd>Records a plan based on the memory used along your route. Quit from the game menu to finish the recording.</dd></div>
+            <div><dt>Start memory apply run / Start apply run</dt><dd>Uses the learned plan. Available after learning succeeds. Load the same save, repeat the same route, and compare both reports.</dd></div>
+            <div><dt>Import pipeline list</dt><dd>Loads a list of pipelines another tester recorded. Run <strong>Prepare shaders</strong> afterward to build them for your PC.</dd></div>
+            <div><dt>Export pipeline list</dt><dd>Saves the list of pipelines your sessions used for another tester to import and prepare.</dd></div>
+            <div><dt>Save report / Save latest report</dt><dd>Writes a text report from the latest available session. Tester presets suggest a filename so you can keep the runs straight.</dd></div>
+          </dl>
+        </section>
+      </section>
+
+      <section class="guide-section" id="reports" aria-labelledby="reports-title">
+        <header class="guide-heading">
+          <h2 id="reports-title">Reports and common fixes</h2>
+          <p>Save the report after each run you want to compare. Include your GPU, VRAM, RAM, driver version, and what you changed. For a crash or visual issue, note the last thing you saw and where it happened. Review reports before posting them publicly because they can include local folder paths.</p>
+        </header>
+        <p class="guide-metrics"><strong>FPS</strong> counts frames per second. <strong>Frame time</strong> is how long each frame takes, measured in milliseconds. Spikes often show up as stutter even when average FPS looks similar. RAM is system memory and VRAM is graphics memory.</p>
+        <dl class="guide-options guide-fixes">
+          <div><dt>Can’t find the game?</dt><dd>Reconnect the external drive and pick the folder containing the game executable and <code>shaders.rpf</code>. Check that both files are directly inside the chosen folder.</dd></div>
+          <div><dt>Black screen, close, or device removal?</dt><dd>Save the failed session’s report before starting another run. Then use <strong>Try safer settings</strong> and save its report too.</dd></div>
+          <div><dt>Stutter when you enter a new area?</dt><dd>Finish the run, prepare graphics again to include pipelines you used, and repeat the same route. Note whether textures or effects still arrive late.</dd></div>
+          <div><dt>Gamepad ignored?</dt><dd>Turn off <strong>Keyboard and mouse</strong> and try <strong>Check your controller</strong>. For duplicate button presses, close other controller-mapping apps.</dd></div>
+          <div><dt>Finished an automatic stability run?</dt><dd>Save the <code>stability-….txt</code> summary from the path shown in the launcher. Include the session folders for failed steps via <strong>Open all session folders</strong>.</dd></div>
+          <div><dt>Comparing performance?</dt><dd>Keep your save, route, resolution, frame cap, and GPU driver the same. Compare frame time and stutter alongside FPS. Keep frame-generation results separate from runs that show only game-rendered frames.</dd></div>
+        </dl>
+      </section>
+
+      <footer class="guide-footer"><a href="#top">Back to top ↑</a><a href="./index.html">Back to launcher →</a></footer>
+    </main>
+  </body>
+</html>

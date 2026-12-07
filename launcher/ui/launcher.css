@@ -20,7 +20,7 @@ body {
 button, input { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; }
-button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible, pre:focus-visible {
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible, pre:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 4px;
 }
@@ -251,6 +251,21 @@ h2 { font-size: 18px; font-weight: 680; letter-spacing: -0.025em; }
 .quick-option:has(input:disabled) { cursor: default; }
 .quick-option input:disabled { opacity: 0.65; }
 .preview-note { margin: 16px 3px 0; }
+.guide-link {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+  margin-top: 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 680;
+  text-decoration: none;
+}
+.guide-link:hover { background: #1d2a42; border-color: #4c6387; }
 #feedback { color: #d3f1ff; border-color: #3a647a; background: #172b3c; overflow-wrap: anywhere; }
 #help-dialog { width: min(510px, calc(100% - 36px)); padding: 0; }
 #tester-dialog { width: min(520px, calc(100% - 36px)); padding: 0; }
