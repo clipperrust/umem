@@ -76,6 +76,8 @@ Click **Play**. The first start takes a few minutes, and controls stay locked un
 
 **Controllers:** Xbox controllers work as usual. A PlayStation DualShock 4, DualSense or DualSense Edge works over USB or Bluetooth, with PlayStation button prompts. Close Steam Input and DS4Windows first, or every press counts twice.
 
+For a DualSense exit test, activate an adaptive trigger effect, open the pause menu, and quit normally. Check that both triggers move freely and the motors are quiet. Repeat by disconnecting and reconnecting the controller during a session.
+
 Quit through the game's own menu so the session is saved properly.
 
 ### If something goes wrong

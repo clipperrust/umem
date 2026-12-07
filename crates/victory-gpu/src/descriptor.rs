@@ -1089,8 +1089,9 @@ struct Views {
     /// Each entry's view and generation.
     list: Vec<(View, u32)>,
     index: std::collections::BTreeMap<View, u32>,
-    /// Entries naming each resource.
-    by_resource: std::collections::BTreeMap<usize, Vec<u32>>,
+    /// Live (resource, entry) pairs, ordered so releasing a resource can
+    /// go straight to its entries. A UAV can name both data and a counter.
+    by_resource: std::collections::BTreeSet<(usize, u32)>,
     free: Vec<u32>,
     ownerless: std::collections::VecDeque<u32>,
     ownerless_recycled: u64,
@@ -1210,7 +1211,7 @@ impl Views {
         Self {
             list: Vec::new(),
             index: std::collections::BTreeMap::new(),
-            by_resource: std::collections::BTreeMap::new(),
+            by_resource: std::collections::BTreeSet::new(),
             free: Vec::new(),
             ownerless: std::collections::VecDeque::new(),
             ownerless_recycled: 0,
@@ -1286,7 +1287,7 @@ impl Views {
                     }
                 };
                 for r in view.resources().into_iter().filter(|&r| r != 0) {
-                    self.by_resource.entry(r).or_default().push(i);
+                    self.by_resource.insert((r, i));
                 }
                 self.index.insert(view, i);
                 if bounded {
@@ -1301,8 +1302,18 @@ impl Views {
     fn recycle(&mut self, i: u32) {
         let (view, generation) = &mut self.list[i as usize];
         self.index.remove(view);
+        for r in view.resources().into_iter().filter(|&r| r != 0) {
+            self.by_resource.remove(&(r, i));
+        }
         *generation = ((*generation + 1) & GENERATIONS).max(1);
         self.free.push(i);
+    }
+
+    fn forget(&mut self, resource: usize) {
+        let entries = (resource, 0)..=(resource, u32::MAX);
+        while let Some(&(_, i)) = self.by_resource.range(entries.clone()).next() {
+            self.recycle(i);
+        }
     }
 
     fn table_view(&self, i: u32, generation: u32) -> Option<View> {
@@ -1341,10 +1352,35 @@ fn fallback_view_table_recycles_oldest_without_aliasing_copied_records() {
     assert!(unlimited.ownerless.is_empty());
 }
 
+#[cfg(test)]
+#[test]
+fn releasing_one_uav_owner_unlinks_both() {
+    let mut views = Views::new();
+    let keep = views.entry_kept(View::Unordered(2, 1, None), 2);
+    for resource in 3..10_000 {
+        let [i, g] = views.entry_kept(View::Unordered(resource, 1, None), 2);
+        views.forget(resource);
+        assert!(views.table_view(i, g).is_none());
+        assert_eq!(views.by_resource.len(), 2);
+    }
+    let same = views.entry_kept(View::Unordered(1, 1, None), 2);
+    assert_eq!(views.by_resource.len(), 3);
+    views.forget(1);
+    assert!(views.by_resource.is_empty());
+    for [i, g] in [keep, same] {
+        assert!(views.table_view(i, g).is_none());
+    }
+}
+
 /// The two words that name `view` in a record: the view itself where its
 /// kind allows ([`Views`]), else its table entry.
-fn words_for(view: View) -> [u32; 2] {
+fn words_for(mut view: View) -> [u32; 2] {
     use std::sync::atomic::Ordering::Relaxed;
+    if let View::Placed(_, resource, _) = &mut view {
+        // Padding that differs between calls must not consume shape slots
+        // or defeat lookup when a placed view uses a fallback entry.
+        *resource = crate::resource::placed_desc_key(*resource);
+    }
     if inline() {
         match &view {
             View::Constant(address, size) => {
@@ -1411,6 +1447,7 @@ pub(crate) fn views_kept() -> [u64; 10] {
         views.free.len() as u64,
         views.list.capacity() as u64 * each
             + views.index.len() as u64 * each * 3 / 2
+            + views.by_resource.len() as u64 * size_of::<(usize, u32)>() as u64 * 3 / 2
             + (views.ownerless.capacity() * size_of::<u32>()) as u64
             + views.shapes.capacity() as u64 * shape
             + views.shape_index.len() as u64 * shape * 3 / 2,
@@ -1556,21 +1593,7 @@ pub(crate) fn forget(resource: usize) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&resource);
-    let mut views = views_write();
-    let Some(entries) = views.by_resource.remove(&resource) else {
-        return;
-    };
-    for i in entries {
-        let view = &views.list[i as usize].0;
-        // Entries freed through a view's other resource may hold another
-        // view by now.
-        if views.index.get(view) != Some(&i) || !view.resources().contains(&resource) {
-            continue;
-        }
-        // The view's other resource (a counter) keeps a stale entry, which
-        // `forget` of that resource skips.
-        views.recycle(i);
-    }
+    views_write().forget(resource);
 }
 
 /// The view the record words `i` and `generation` name: the one they hold
@@ -2071,37 +2094,43 @@ mod tests {
             return;
         }
         let null = std::ptr::null();
-        let slots = [0u64; 4];
-        let at = slots.as_ptr() as u64;
+        let mut slots = [0u64; 4];
+        let at = slots.as_mut_ptr() as u64;
         // A resource description and a view no other test uses.
         let resource: [u32; 14] = std::array::from_fn(|k| 0x5ee0_0000 + k as u32);
+        let key = crate::resource::placed_desc_key(resource);
         let mut desc: [u32; 16] = std::array::from_fn(|k| 0x7a70_0000 + k as u32);
         let mine = |v: &View| match v {
             View::Constant(address, _) => (0x6_0000_0000..0x6_1000_0000).contains(address),
-            View::Placed(_, r, _) => *r == resource,
+            View::Placed(_, r, _) => *r == key,
             _ => false,
         };
         let entries = || VIEWS.read().unwrap().list.iter().filter(|(v, _)| mine(v)).count();
-        let shapes = || VIEWS.read().unwrap().shapes.iter().filter(|s| s.1 == resource).count();
+        let shapes = || VIEWS.read().unwrap().shapes.iter().filter(|s| s.1 == key).count();
         for n in 0..20_000u64 {
             let address = 0x6_0000_0000 + n * 0x100;
             create_cbv(null, &[address as u32, (address >> 32) as u32, 512, 0], at);
             assert_eq!(view(at), Some(View::Constant(address, 512)));
             let placed = 0xd_4940_0000 + n * 0x1_0000;
             (desc[10], desc[11]) = (placed as u32, (placed >> 32) as u32);
-            create_placed_srv(null, &resource, &desc, at);
-            assert_eq!(view(at), Some(View::Placed(false, resource, desc)));
+            let mut placed_desc = resource;
+            if resource != key {
+                placed_desc[1] = n as u32;
+                placed_desc[13] = !(n as u32);
+            }
+            create_placed_srv(null, &placed_desc, &desc, at);
+            assert_eq!(view(at), Some(View::Placed(false, key, desc)));
         }
         assert_eq!(entries(), 0, "no table entries");
         assert_eq!(shapes(), 1, "one shape for 20,000 placed views");
         // The same shape, unordered: another shape.
         create_placed_uav(null, &resource, &desc, at);
-        assert_eq!(view(at), Some(View::Placed(true, resource, desc)));
+        assert_eq!(view(at), Some(View::Placed(true, key, desc)));
         assert_eq!(shapes(), 2);
         // Placed memory past 1 TiB (not title memory) is a table entry.
         (desc[10], desc[11]) = (0, 0x100);
         create_placed_srv(null, &resource, &desc, at);
-        assert_eq!(view(at), Some(View::Placed(false, resource, desc)));
+        assert_eq!(view(at), Some(View::Placed(false, key, desc)));
         assert_eq!(entries(), 1);
         // A record's words are the same for the same view (the host knows
         // a slot's view by them), and differ with the address.

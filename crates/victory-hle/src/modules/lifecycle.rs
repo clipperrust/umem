@@ -289,7 +289,6 @@ pub(crate) fn end_title(why: &'static str, then: Box<dyn FnOnce() + Send>) {
     if ENDING.swap(true, Ordering::SeqCst) {
         return;
     }
-    super::gameinput::stop_rumble();
     let constrain = constrained().clone();
     let suspend = routines().clone();
     tracing::info!(
@@ -304,6 +303,7 @@ pub(crate) fn end_title(why: &'static str, then: Box<dyn FnOnce() + Send>) {
         let mut then = then.lock().unwrap_or_else(|e| e.into_inner());
         tracing::info!("{how}; ending the title");
         if let Some(then) = then.take() {
+            super::gameinput::stop_rumble();
             then();
         }
         end();

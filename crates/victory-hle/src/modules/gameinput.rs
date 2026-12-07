@@ -35,8 +35,7 @@ mod stats;
 #[cfg(any(windows, test))]
 mod touchpad;
 
-/// Asks every open PlayStation pad to stop its motors (the title is
-/// ending: a pad left rumbling would run on until switched off).
+/// Releases adaptive triggers and stops the motors before the title exits.
 #[cfg(windows)]
 pub(crate) fn stop_rumble() {
     playstation::stop_rumble();

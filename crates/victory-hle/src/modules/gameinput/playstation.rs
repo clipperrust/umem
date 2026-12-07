@@ -7,8 +7,8 @@
 //! sends the pad the motor speeds the title last asked for. By default XInput
 //! has priority over HID, since a remapper can present the same pad twice.
 //!
-//! `VICTORY_DS_TRIGGERS=1` also forwards the title's adaptive-trigger effects
-//! to a DualSense (off by default).
+//! Adaptive-trigger effects are forwarded automatically with native
+//! DualSense HID. Set `VICTORY_DS_TRIGGERS=0` to disable them.
 //!
 //! The DualShock 4 reading and the rumble reports (both pads, with the CRC
 //! that Bluetooth output reports carry) are ported from
@@ -698,10 +698,9 @@ pub(super) fn rumble_report_with_lightbar(
 ) -> Vec<u8> {
     let (low, high) = (rumble_gain(low), rumble_gain(high));
     let (low, high) = ((low >> 8) as u8, (high >> 8) as u8);
-    let min_usb = if pad == Sony::DualSense && lightbar.is_some() {
-        48
-    } else {
-        32
+    let min_usb = match pad {
+        Sony::DualSense => 48,
+        Sony::DualShock4 => 32,
     };
     let mut r = vec![0u8; if bluetooth { 78 } else { length.max(min_usb) }];
     // Where the part both transports share (flags, then the motors) starts.
@@ -765,6 +764,12 @@ pub(super) fn rumble_report_with_lightbar(
         r.resize(length.max(78), 0);
     }
     r
+}
+
+#[cfg(any(windows, test))]
+fn release_report(pad: Sony, bluetooth: bool, length: usize) -> Vec<u8> {
+    let both_off = Triggers { left: effect_off(), right: effect_off() };
+    rumble_report_with_lightbar(pad, bluetooth, length, 0, 0, both_off, None)
 }
 
 #[cfg(windows)]
@@ -853,8 +858,8 @@ pub(super) fn slots(
 
 #[cfg(windows)]
 mod host {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{LazyLock, Mutex, PoisonError};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
     use std::time::{Duration, Instant};
 
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
@@ -882,7 +887,7 @@ mod host {
 
     use super::{
         DONGLE, PadState, SONY, Sony, Triggers, dongle_empty, lightbar, mac, parse, set_connected,
-        resolve_trigger_transition, rumble_report_with_lightbar, serial_mac, triggers,
+        release_report, resolve_trigger_transition, rumble_report_with_lightbar, serial_mac, triggers,
     };
 
     /// How often to look for newly connected pads.
@@ -901,6 +906,8 @@ mod host {
     struct Pad {
         /// This connection's: a pad that reconnects gets a new one.
         id: u64,
+        handle: usize,
+        releasing: bool,
         path: Vec<u16>,
         /// The pad's Bluetooth address, the same over USB and Bluetooth:
         /// one pad seen through both is opened once.
@@ -915,6 +922,8 @@ mod host {
 
     /// The open pads, in the order they were found.
     static PADS: Mutex<Vec<Pad>> = Mutex::new(Vec::new());
+    static ENDING: AtomicBool = AtomicBool::new(false);
+    static RELEASED: Condvar = Condvar::new();
 
     fn lock() -> std::sync::MutexGuard<'static, Vec<Pad>> {
         PADS.lock().unwrap_or_else(PoisonError::into_inner)
@@ -931,7 +940,7 @@ mod host {
     pub(in super::super) fn pads() -> Vec<(u64, PadState)> {
         static STARTED: LazyLock<()> = LazyLock::new(|| {
             std::thread::spawn(|| {
-                loop {
+                while !ENDING.load(Ordering::Acquire) {
                     scan();
                     std::thread::sleep(SCAN);
                 }
@@ -962,16 +971,23 @@ mod host {
         }
     }
 
-    /// Asks every open pad to stop its motors (the game is ending: a pad
-    /// left rumbling would run on until it is switched off). Their readers
-    /// send it with their next report, within a few milliseconds.
-    pub(in super::super) fn stop_rumble() -> bool {
+    /// Wake native HID readers and give them a bounded chance to release
+    /// both triggers and stop rumble before the process exits.
+    pub(in super::super) fn stop_rumble() {
+        ENDING.store(true, Ordering::Release);
+        let deadline = Instant::now() + Duration::from_millis(250);
         let mut pads = lock();
-        let any = pads.iter().any(|pad| pad.rumble != (0, 0));
-        for pad in pads.iter_mut() {
-            pad.rumble = (0, 0);
+        while !pads.is_empty() {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else { break };
+            for pad in pads.iter().filter(|pad| !pad.releasing) {
+                // SAFETY: the handle is live until the reader removes it
+                // under the same lock. Once releasing, let its final write run.
+                unsafe { CancelIoEx(pad.handle as HANDLE, std::ptr::null()) };
+            }
+            // Repeat the cancel for a reader between its flag check and ReadFile.
+            (pads, _) = RELEASED.wait_timeout(pads, left.min(Duration::from_millis(25)))
+                .unwrap_or_else(PoisonError::into_inner);
         }
-        any
     }
 
     /// Windows sizes each report buffer for its top-level HID collection.
@@ -1076,7 +1092,7 @@ mod host {
         }
         // SAFETY: the write started above.
         if unsafe { GetOverlappedResultEx(handle, &overlapped, &mut put, WRITE_MS, 0) } != 0 {
-            return true;
+            return put as usize == report.len();
         }
         // SAFETY: cancel the write and wait for it to end, so nothing reads
         // the report once we return.
@@ -1143,10 +1159,12 @@ mod host {
             let id = {
                 let mut pads = lock();
                 let twin = mac.is_some() && pads.iter().any(|pad| pad.mac == mac);
-                (!twin).then(|| {
+                (!twin && !ENDING.load(Ordering::Acquire)).then(|| {
                     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
                     pads.push(Pad {
                         id,
+                        handle: handle as usize,
+                        releasing: false,
                         path: path.clone(),
                         mac,
                         state: None,
@@ -1158,6 +1176,11 @@ mod host {
                 })
             };
             let Some(id) = id else {
+                // SAFETY: just opened, nothing else has it.
+                unsafe { CloseHandle(handle) };
+                if ENDING.load(Ordering::Acquire) {
+                    return;
+                }
                 tracing::info!(path = %lower, pad = name, bluetooth, "PlayStation pad already open over the other transport");
                 if let Some(mac) = mac {
                     TWINS
@@ -1165,8 +1188,6 @@ mod host {
                         .unwrap_or_else(PoisonError::into_inner)
                         .push((path, mac));
                 }
-                // SAFETY: just opened, nothing else has it.
-                unsafe { CloseHandle(handle) };
                 continue;
             };
             tracing::info!(path = %lower, pad = name, bluetooth, "PlayStation pad connected");
@@ -1178,6 +1199,7 @@ mod host {
                 let mut pads = lock();
                 pads.retain(|pad| pad.id != id);
                 set_connected(!pads.is_empty());
+                RELEASED.notify_all();
                 // SAFETY: just opened, and no reader has it.
                 unsafe { CloseHandle(handle) };
                 tracing::warn!(%error, "could not start a PlayStation pad reader");
@@ -1224,13 +1246,22 @@ mod host {
                 CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()),
             )
         };
-        // The speeds and effects the pad was sent last (a new connection's
-        // motors are still) and the ones the title wants.
+        // The last acknowledged output and the speeds the title wants.
         let (mut sent, mut wanted) = ((0, 0), (0, 0));
-        let mut sent_triggers = Triggers::default();
+        let mut sent_triggers = match kind {
+            // A previous process can leave resistance on a DualSense.
+            // Treat both sides as active until the first successful write.
+            Sony::DualSense => Triggers { left: [0xff; 11], right: [0xff; 11] },
+            Sony::DualShock4 => Triggers::default(),
+        };
         let mut sent_lightbar = None;
         let mut write_failed = false;
+        let mut retry_at = Instant::now();
+        let can_write = reports.output > 0 && !wrote.is_null();
         let why = 'pad: loop {
+            if ENDING.load(Ordering::Acquire) {
+                break 'pad "game ending";
+            }
             if event.is_null() {
                 break 'pad "no event";
             }
@@ -1238,13 +1269,10 @@ mod host {
             let lightbar = lightbar();
             let need_lightbar = lightbar.is_some() && lightbar != sent_lightbar;
             if (wanted != sent || wanted_triggers != sent_triggers || need_lightbar)
-                && reports.output > 0
-                && !wrote.is_null()
+                && can_write
+                && Instant::now() >= retry_at
             {
                 let outgoing_triggers = resolve_trigger_transition(sent_triggers, wanted_triggers);
-                sent = wanted;
-                sent_triggers = wanted_triggers;
-                sent_lightbar = lightbar;
                 let report = rumble_report_with_lightbar(
                     kind,
                     bluetooth,
@@ -1254,14 +1282,20 @@ mod host {
                     outgoing_triggers,
                     lightbar,
                 );
-                if !write(handle, wrote, &report) && !write_failed {
-                    write_failed = true;
-                    tracing::info!(
-                        pad = kind.name(),
-                        bluetooth,
-                        "a PlayStation pad rumble report did not go out"
-                    );
+                if write(handle, wrote, &report) {
+                    sent = wanted;
+                    sent_triggers = wanted_triggers;
+                    sent_lightbar = lightbar;
+                } else {
+                    retry_at = Instant::now() + Duration::from_millis(100);
+                    if !write_failed && !ENDING.load(Ordering::Acquire) {
+                        write_failed = true;
+                        tracing::info!(pad = kind.name(), bluetooth, "a PlayStation pad output report did not go out; retrying");
+                    }
                 }
+            }
+            if ENDING.load(Ordering::Acquire) {
+                break 'pad "game ending";
             }
             // SAFETY: plain data; only the event is set.
             let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
@@ -1351,6 +1385,15 @@ mod host {
                 wanted = asked;
             }
         };
+        if can_write {
+            if let Some(pad) = lock().iter_mut().find(|pad| pad.id == id) {
+                pad.releasing = true;
+            }
+            let report = release_report(kind, bluetooth, reports.output);
+            if !write(handle, wrote, &report) {
+                tracing::debug!(pad = kind.name(), bluetooth, "PlayStation pad release report did not go out");
+            }
+        }
         tracing::info!(
             why,
             pad = kind.name(),
@@ -1361,6 +1404,7 @@ mod host {
             let mut pads = lock();
             pads.retain(|pad| pad.id != id);
             set_connected(!pads.is_empty());
+            RELEASED.notify_all();
         }
         // SAFETY: ours, and nothing uses them any more.
         unsafe {
@@ -1816,6 +1860,24 @@ mod tests {
         let released = resolve_trigger_transition(active, Triggers::default());
         assert_eq!(released.left, effect_off());
         assert_eq!(released.right, [0u8; 11]);
+    }
+
+    #[test]
+    fn shutdown_stops_rumble_and_releases_both_triggers() {
+        // Even a short USB report length must accommodate the left effect.
+        let usb = release_report(Sony::DualSense, false, 32);
+        assert_eq!(usb.len(), 48);
+        assert_eq!(&usb[..5], &[0x02, 0x0f, 0, 0, 0]);
+        assert_eq!(&usb[11..22], &effect_off());
+        assert_eq!(&usb[22..33], &effect_off());
+        let bt = release_report(Sony::DualSense, true, 547);
+        assert_eq!(bt.len(), 547);
+        assert_eq!(&bt[13..24], &effect_off());
+        assert_eq!(&bt[24..35], &effect_off());
+        assert_eq!(&bt[74..78], &crc32(&[&[0xa2], &bt[..74]]).to_le_bytes());
+        let ds4 = release_report(Sony::DualShock4, false, 32);
+        assert_eq!(&ds4[..2], &[0x05, 0x01]);
+        assert!(ds4[2..].iter().all(|&byte| byte == 0));
     }
 
     #[test]
