@@ -4,7 +4,7 @@ import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const installerName = "VIctory-Windows-x64-setup.exe";
+const installerName = "umemVI-Windows-x64-setup.exe";
 
 function minisignFields(encoded) {
   return Buffer.from(encoded, "base64").toString("utf8").split(/\r?\n/);

@@ -1,7 +1,7 @@
 !include nsDialogs.nsh
 
-!define MUI_WELCOMEPAGE_TITLE "Set up VIctory Launcher"
-!define MUI_WELCOMEPAGE_TEXT "This installs VIctory and its launcher. Keep the suggested install location.$\r$\n$\r$\nOpen VIctory after setup to choose the folder where you copied your game files.$\r$\n$\r$\nIf Windows needs the Microsoft WebView2 Runtime, setup will download it."
+!define MUI_WELCOMEPAGE_TITLE "Set up umemVI"
+!define MUI_WELCOMEPAGE_TEXT "This installs umemVI and the VIctory engine. Keep the suggested install location.$\r$\n$\r$\nOpen umemVI after setup to choose the folder where you copied your game files.$\r$\n$\r$\nIf Windows needs the Microsoft WebView2 Runtime, setup will download it."
 
 Var SimpleLauncherOption
 Var AdvancedLauncherOption
@@ -11,7 +11,7 @@ Function ChooseLauncherMode
   ${If} $UpdateMode = 1
     Abort
   ${EndIf}
-  !insertmacro MUI_HEADER_TEXT "Choose your launcher" "Choose the view VIctory opens with."
+  !insertmacro MUI_HEADER_TEXT "Choose your launcher" "Choose the view umemVI opens with."
 
   nsDialogs::Create 1018
   Pop $0
@@ -66,9 +66,9 @@ FunctionEnd
 
 !macro NSIS_HOOK_PREFINISHPAGE
   Page custom ChooseLauncherMode SaveLauncherMode
-  !define MUI_FINISHPAGE_TITLE "VIctory is ready"
-  !define MUI_FINISHPAGE_TEXT "Click Finish to open VIctory. Choose your game folder, then click Play."
-  !define MUI_FINISHPAGE_RUN_TEXT "Open VIctory Launcher"
+  !define MUI_FINISHPAGE_TITLE "umemVI is ready"
+  !define MUI_FINISHPAGE_TEXT "Click Finish to open umemVI. Choose your game folder, then click Play."
+  !define MUI_FINISHPAGE_RUN_TEXT "Open umemVI"
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL

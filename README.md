@@ -136,10 +136,10 @@ The native PlayStation path handles standard gamepad input. Touch gestures, the 
 
 ### Tauri launcher for Windows testers
 
-1. Run **VIctory Setup** on Windows 10 or 11 x64. Keep the suggested
+1. Run **umemVI Setup** on Windows 10 or 11 x64. Keep the suggested
    install location. Before clicking Finish, choose **Simple** for Play and
    guided help, or **Advanced** for shader preparation, diagnostics, and logs
-   on the home screen. Leave **Open VIctory Launcher** checked. Setup includes
+   on the home screen. Leave **Open umemVI** checked. Setup includes
    the engine and downloads Microsoft WebView2 if this PC needs it.
 2. Click **Choose game folder** and select the folder where you copied your
    game files. If the files are on an external drive, connect it first.
@@ -154,7 +154,7 @@ The default profile is Series S. **Use less memory** enables the
 experimental memory-saving mode. **Keyboard and mouse** enables PC-style
 controls. Open **Help & tests** from the home screen to try safer settings,
 prepare graphics, or record a play test. **Save report** writes the latest
-session to one text file, which may include local paths.
+session to one text file, which may include local paths. Completed play sessions show the last startup checkpoint the engine logged, and **Save report** includes it.
 
 **Advanced** in Simple view and **Engine settings** in Advanced view open the
 settings for your console profile, output resolution, 4K
@@ -180,7 +180,7 @@ one ordinary command-list upload arena. It reports staged bytes, overlap with
 known CPU write ranges, and observed GPU use relative to allocation reuse.
 The option defaults to **Off**. [Tester steps](WINDOWS-TESTER-GUIDE.md#check-one-upload-arena)
 
-For a CrossOver install check, run `node build.mjs --cross --crossover` from `launcher/` with the Windows cross-build tools. The resulting `VIctory-CrossOver-Windows-x64-setup.exe` skips the Microsoft WebView2 installer step. The launcher still needs WebView2 installed in the same bottle. To test the engine independently, use the bottle's Run Command to run the installed `victory.exe` with `--version`. [CrossOver guide](https://support.codeweavers.com/en_US/crossover-mac-user-guide)
+For a CrossOver install check, run `node build.mjs --cross --crossover` from `launcher/` with the Windows cross-build tools. The resulting `umemVI-CrossOver-Windows-x64-setup.exe` skips the Microsoft WebView2 installer step. The launcher still needs WebView2 installed in the same bottle. To test the engine independently, use the bottle's Run Command to run the installed `victory.exe` with `--version`. [CrossOver guide](https://support.codeweavers.com/en_US/crossover-mac-user-guide)
 When texture caching is enabled, **Prepare graphics** also builds the BCPack
 cache. Import a pipeline list before preparing shaders, or export your own
 recorded list after playing.
@@ -210,13 +210,14 @@ the PC needs it.
 
 #### Automatic updates for Windows testers
 
-Install the first public-update Windows build manually. VIctory checks the
-public GitHub releases on startup and about once an hour while open. In either
+Install the first signed umemVI build manually when moving from VIctory Launcher. The renamed Windows installer registers umemVI separately. Keep your app data if you uninstall the old launcher so umemVI can use your saved game location, options and past reports.
+
+umemVI checks public GitHub releases on startup and about once an hour while open. In either
 launcher view, open **Help & tests → Updates** to **Check for updates** or turn
 automatic updates on or off. The launcher can check public releases without
 a GitHub account.
 
-When a newer signed build is available, VIctory waits for any launcher session
+When a newer signed build is available, umemVI waits for any launcher session
 to finish. It verifies the installer and its version before running setup and
 reopening the launcher. Setup replaces the launcher, engine, and bundled GPU
 runtimes. Your game folder, launcher view, and settings carry over.
@@ -659,7 +660,7 @@ processor numbers are not applied (`VICTORY_AFFINITY`).
 | `VICTORY_SKIP_BINK=intro` | Skips the startup intro movie only (`1` every 4K non-looping movie, `all` menu backgrounds too); launcher: Skip the intro movie |
 | `VICTORY_VIGNETTE=0`, `VICTORY_DOF=0` | Turn off the screen-edge vignette and depth of field (F10 switches both live) |
 | `VICTORY_HANG_DUMP=20` | A minidump in `dumps` beside the crash log when the frames stop that many seconds (0 off), and on every crash. `VICTORY_DUMP=0` none, `full` whole memory |
-| `VICTORY_HAPTICS=1` | DualSense haptics: the game's pad-haptics sounds played on the controller's actuators through its USB audio (`VICTORY_HAPTICS_GAIN_DB`, default 8) |
+| `VICTORY_HAPTICS=1` | Plays supported game effects through a wired DualSense. In umemVI, enable **DualSense haptics (USB)** under Controls. `VICTORY_HAPTICS_GAIN_DB` defaults to 8. |
 | `VICTORY_RUMBLE_GAIN=2` | PlayStation pads' rumble strength (0.5 to 8, default 1) |
 | `VICTORY_AMBIENT=0`, `VICTORY_REFLECT_STANDIN=0` | Turn off the no-RT indirect light and reflection stand-ins (interiors, indoor glass, water; ReVIctory). `VICTORY_AMBIENT_KEYS=1` enables F6/F7 level, F8 crease shade, F9 reset (these keys are taken otherwise) |
 

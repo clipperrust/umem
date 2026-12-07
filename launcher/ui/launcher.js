@@ -5,6 +5,9 @@ const details = byId("details");
 const dialog = byId("confirm");
 const settings = byId("settings");
 const help = byId("help-dialog");
+const tester = byId("tester-dialog");
+const testerSelect = byId("tester-case");
+const testerCases = new Map();
 const quickMemory = byId("quick-memory");
 const quickInput = byId("quick-input");
 const settingsForm = byId("settings-form");
@@ -63,16 +66,16 @@ function render() {
       button = "Change game folder";
     }
   } else if (active) {
-    label = actionNames[snapshot.run.action];
+    label = snapshot.run.testTitle || actionNames[snapshot.run.action];
     tone = "ready";
     instructions = snapshot.run.action === "prepare"
-      ? "Leave this window open while VIctory prepares graphics for your PC."
+      ? "Leave this window open while umemVI prepares graphics for your PC."
       : snapshot.run.action === "memoryTest"
       ? "Load your save, play for about ten minutes, and quit from the game menu. Then save your report here."
       : snapshot.run.action.startsWith("pipeline")
-      ? "VIctory is processing the pipeline list."
+      ? "umemVI is processing the pipeline list."
       : snapshot.run.action === "barrierReplay"
-      ? "VIctory is comparing both wait settings on the saved frame."
+      ? "umemVI is comparing both wait settings on the saved frame."
       : "The game opens in its own window. Startup can take a few minutes.";
     button = stopping ? "Stopping…" : "Stop session";
     symbol = "■";
@@ -83,7 +86,7 @@ function render() {
     tone = snapshot.engineReady ? "ready" : "attention";
     instructions = snapshot.engineReady
       ? "Press Play to open the game. The first launch may take a few minutes."
-      : "Run VIctory Setup again to restore the missing game launcher files.";
+      : "Run umemVI Setup again to restore the missing game launcher files.";
     button = "Play";
     symbol = "▶";
     kind = "play";
@@ -128,6 +131,17 @@ function render() {
   byId("test").disabled = !canRun || settingsDirty;
   byId("memory-test").disabled = byId("advanced-memory-test").disabled = !canRun;
   byId("safe-play").disabled = !canRun;
+  byId("tester-suite").disabled = !snapshot || active || pending;
+  const test = testerCases.get(testerSelect.value);
+  const needsLearning = test?.action === "memoryApply" && !snapshot?.guidedComparisonReady;
+  byId("tester-start").disabled = !test || !canRun || !snapshot?.shadersReady || needsLearning;
+  byId("tester-status").textContent = !test ? "" : !available
+    ? "Test runs launch the game on Windows."
+    : !gameReady ? "Choose the game folder before starting a test."
+    : !snapshot.shadersReady ? "The game folder must contain shaders.rpf."
+    : !snapshot.engineReady ? "Install the Windows engine before starting a test."
+    : needsLearning ? "Finish Learn a memory plan in Tester runs first."
+    : active ? "A session is already running." : "";
   byId("all-logs").disabled = byId("advanced-logs").disabled = !available;
   byId("advanced").textContent = advancedView ? "Engine settings" : "Advanced";
   byId("advanced").disabled = !snapshot || active || pending;
@@ -139,6 +153,7 @@ function render() {
   for (const id of ["memory-learn", "memory-apply", "pipeline-import", "pipeline-export"]) {
     byId(id).disabled = !canRun || settingsDirty;
   }
+  if (snapshot?.guidedComparisonReady) byId("memory-apply").disabled = true;
   byId("compare-gpu-waits").disabled = !engineAvailable || settingsDirty;
   byId("memory-apply-setting").hidden = !snapshot?.comparisonReady;
 
@@ -148,9 +163,9 @@ function render() {
   continueComparison.hidden = !snapshot?.comparisonReady || snapshot.run?.action !== "memoryLearn";
   continueComparison.disabled = !canRun;
   if (snapshot?.run) {
-    const { action, outcome, stage } = snapshot.run;
+    const { action, outcome, stage, checkpoint } = snapshot.run;
     session.dataset.outcome = outcome || "running";
-    byId("session-title").textContent = actionNames[action];
+    byId("session-title").textContent = snapshot.run.testTitle || actionNames[action];
     const message = outcome === "failed"
       ? "This session ended unexpectedly. Save a report or open Help & tests."
       : outcome === "complete" && action === "memoryTest"
@@ -159,6 +174,10 @@ function render() {
     if (byId("session-status").textContent !== message) {
       byId("session-status").textContent = message;
     }
+    const checkpointLabel = byId("session-checkpoint");
+    checkpointLabel.hidden = !checkpoint;
+    const checkpointMessage = checkpoint ? `Last startup checkpoint · ${checkpoint}` : "";
+    if (checkpointLabel.textContent !== checkpointMessage) checkpointLabel.textContent = checkpointMessage;
     byId("session-error").hidden = outcome !== "failed";
     byId("session-error").textContent = outcome === "failed" ? stage : "";
     byId("save-report").hidden = !snapshot.reportReady;
@@ -179,7 +198,7 @@ async function refreshLog() {
 
 async function refresh() {
   if (!invoke) {
-    error("Open the VIctory Launcher desktop app to continue.");
+    error("Open the umemVI desktop app to continue.");
     return;
   }
   const version = ++readVersion;
@@ -249,6 +268,37 @@ function run(action, safeMode = false) {
   byId("log").textContent = "";
   feedback("");
   return perform("start_action", { action, safeMode });
+}
+
+async function openTesterSuite() {
+  if (!testerCases.size) {
+    const groups = await perform("tester_suite");
+    if (!groups) return;
+    for (const group of groups) {
+      const choices = document.createElement("optgroup");
+      choices.label = group.title;
+      for (const test of group.cases) {
+        testerCases.set(test.id, test);
+        choices.append(new Option(test.title, test.id));
+      }
+      testerSelect.append(choices);
+    }
+  }
+  updateTesterCase();
+  tester.showModal();
+}
+
+function updateTesterCase() {
+  byId("tester-instructions").textContent = testerCases.get(testerSelect.value)?.instructions || "";
+  render();
+}
+
+function runTesterCase(id) {
+  if (tester.open) tester.close();
+  details.open = false;
+  byId("log").textContent = "";
+  feedback("");
+  return perform("start_tester_run", { id });
 }
 
 function settingsError(message) {
@@ -406,6 +456,10 @@ byId("switch-view").addEventListener("click", () => {
 byId("advanced").addEventListener("click", openSettings);
 byId("settings-cancel").addEventListener("click", () => settings.close());
 byId("help").addEventListener("click", () => help.showModal());
+byId("tester-suite").addEventListener("click", openTesterSuite);
+byId("tester-close").addEventListener("click", () => tester.close());
+testerSelect.addEventListener("change", updateTesterCase);
+byId("tester-start").addEventListener("click", () => runTesterCase(testerSelect.value));
 byId("help-close").addEventListener("click", () => help.close());
 byId("toggle-automatic-updates").addEventListener("click", () => runUpdateAction(async () => {
   const enabled = !update.automatic;
@@ -437,7 +491,10 @@ byId("memory-learn").addEventListener("click", () => {
   confirmAction("Start a memory learning run", "Play for about ten minutes, then quit normally. For the apply run, load the same save and visit the same place.", "Start learning", () => run("memoryLearn"));
 });
 function applyComparison() {
-  confirmAction("Apply the memory plan", "Load the same save and visit the same place. Use the logs from both runs to compare results.", "Start apply run", () => run("memoryApply"));
+  confirmAction("Apply the memory plan", "Load the same save and visit the same place. Use the logs from both runs to compare results.", "Start apply run", () => {
+    if (snapshot?.guidedComparisonReady) return runTesterCase("05c-umem-apply");
+    return run("memoryApply");
+  });
 }
 byId("continue-comparison").addEventListener("click", applyComparison);
 byId("memory-apply").addEventListener("click", () => {

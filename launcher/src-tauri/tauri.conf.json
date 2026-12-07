@@ -1,6 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "VIctory Launcher",
+  "productName": "umemVI",
+  "mainBinaryName": "umemVI",
   "version": "0.2.5",
   "identifier": "org.victory.launcher",
   "build": {
@@ -11,7 +12,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "VIctory Launcher",
+        "title": "umemVI",
         "width": 980,
         "height": 720,
         "minWidth": 590,

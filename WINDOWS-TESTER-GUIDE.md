@@ -1,6 +1,6 @@
-# VIctory Windows tester guide
+# umemVI Windows tester guide
 
-This guide is for the tester running VIctory on a Windows PC. The main test PC is the RTX 4060 with 16 GB of RAM. Do the tests in order:
+This guide is for the tester running umemVI on a Windows PC. The main test PC is the RTX 4060 with 16 GB of RAM. Do the tests in order:
 
 - **Tests 1 and 2** are essential.
 - **Tests 3 and 4** measure the changes that could make frames faster.
@@ -12,10 +12,12 @@ Before you start, note the installer's checksum or the commit named in its GitHu
 
 ## Rules for every comparison
 
+Open **Tester runs** from the umemVI home screen and choose the check you want to run. The launcher applies its preset for that session and suggests the matching report filename when you select **Save report**. Keep umemVI open between the memory learning and apply runs. The settings below also let you reproduce a test manually.
+
 - **Same conditions:** use the same save, the same 10-minute route, the same console profile and the same game settings.
 - **One change per run:** change only what the test says, then put it back before the next test.
 - **Fresh start:** restart Windows before each recorded run, and close other games and heavy apps.
-- **Save each report:** click **Save report** before starting another run.
+- **Save each report:** click **Save report** before starting another run. If a run closes during startup, include the last startup checkpoint shown in the session.
 - **Extra engine switches:** some tests use the **Extra engine switches** box at the bottom of Advanced. Type each switch on its own line, click **Save options**, and remove it again after that test.
 
 ## Optional hardware ray-tracing comparison
@@ -28,15 +30,15 @@ Before you start, note the installer's checksum or the commit named in its GitHu
 
 ## Install and choose the game folder
 
-1. Use the setup file supplied for this test. If it was shared as a GitHub release, download **VIctory-Windows-x64-setup.exe** from that release's **Assets** ([GitHub Releases](https://github.com/clipperrust/umem/releases)). Every release uses the same filename, so use the release link you were given.
-2. Close any running VIctory Launcher and run the installer:
+1. Use the setup file supplied for this test. If it was shared as a GitHub release, download **umemVI-Windows-x64-setup.exe** from that release's **Assets** ([GitHub Releases](https://github.com/clipperrust/umem/releases)). Use the release link you were given.
+2. Close any running launcher and run the installer. If you’re moving from VIctory Launcher, install umemVI manually and keep your app data if you uninstall the previous launcher.
    - Keep the suggested location.
    - Choose **Simple (recommended)**.
-   - Leave **Open VIctory Launcher** checked.
+   - Leave **Open umemVI** checked.
    - If Setup installs Microsoft WebView2, let it finish.
 3. Connect the external SSD that holds the game and leave it connected while testing.
 4. When asked, click **Choose game folder** and pick the folder that contains `game_scarlett_master.exe` and `shaders.rpf`. Keep the game archives in that folder.
-5. NVIDIA cards only, once: open the Start menu, type **PowerShell**, choose **Run as administrator**, then run `cd "<the folder VIctory was installed in>"` and `.\victory.exe nvprofile`. It should print `the shader heap setting written` or `is set`. This driver setting is needed by the game on NVIDIA; the game also tries it at each start, but without administrator rights it can only report that it is missing.
+5. NVIDIA cards only, once: open the Start menu, type **PowerShell**, choose **Run as administrator**, then run `cd "<the folder umemVI was installed in>"` and `.\victory.exe nvprofile`. It should print `the shader heap setting written` or `is set`. This driver setting is needed by the game on NVIDIA; the game also tries it at each start, but without administrator rights it can only report that it is missing.
 
 **Advanced** on the Simple home screen opens every setting. In the Advanced view the same button is called **Engine settings**, and **Switch to Simple** goes back. This guide uses the Simple view.
 

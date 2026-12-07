@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::options::{Environment, Options};
 use crate::process::ManagedChild;
+use crate::test_runs::TestRun;
 
 pub const GAME_EXE: &str = "game_scarlett_master.exe";
 const SHADERS: &str = "shaders.rpf";
@@ -203,7 +204,9 @@ enum Outcome {
 #[serde(rename_all = "camelCase")]
 struct RunStatus {
     action: Action,
+    test_title: Option<String>,
     stage: String,
+    checkpoint: Option<String>,
     outcome: Option<Outcome>,
 }
 
@@ -242,6 +245,7 @@ pub struct Snapshot {
     windows: bool,
     run: Option<RunStatus>,
     comparison_ready: bool,
+    guided_comparison_ready: bool,
     low_memory: bool,
     keyboard_mouse: bool,
     report_ready: bool,
@@ -254,8 +258,14 @@ struct State {
     #[cfg(windows)]
     updating: bool,
     options: Options,
-    comparison: Option<(Options, bool)>,
+    comparison: Option<MemoryComparison>,
     latest_report: Option<PathBuf>,
+}
+
+struct MemoryComparison {
+    options: Options,
+    safe_mode: bool,
+    guided: bool,
 }
 
 pub struct Launcher {
@@ -297,6 +307,7 @@ impl Launcher {
             windows: cfg!(windows),
             game_folder,
             comparison_ready: state.comparison.is_some(),
+            guided_comparison_ready: state.comparison.as_ref().is_some_and(|run| run.guided),
             low_memory: state.options.low_memory,
             keyboard_mouse: state.options.keyboard_mouse,
             report_ready: !is_running(&state) && state.latest_report.is_some(),
@@ -384,6 +395,20 @@ impl Launcher {
         safe_mode: bool,
         file: Option<PathBuf>,
     ) -> Result<()> {
+        self.start_session(action, safe_mode, file, None)
+    }
+
+    pub(crate) fn start_test(self: &Arc<Self>, test: TestRun) -> Result<()> {
+        self.start_session(test.action, test.safe, None, Some(test))
+    }
+
+    fn start_session(
+        self: &Arc<Self>,
+        action: Action,
+        safe_mode: bool,
+        file: Option<PathBuf>,
+        test: Option<TestRun>,
+    ) -> Result<()> {
         ensure!(cfg!(windows), "Playing requires a Windows 10 or 11 PC.");
         let mut state = self.state.lock().unwrap();
         #[cfg(windows)]
@@ -403,13 +428,17 @@ impl Launcher {
             Some(game)
         };
         let engine = engine(&self.base).context(
-            "The VIctory engine is missing. Reinstall VIctory Launcher using the setup file.",
+            "The VIctory engine is missing. Reinstall umemVI using the setup file.",
         )?;
         let (options, safe_mode) = if matches!(action, Action::MemoryApply) {
-            state
+            let learned = state
                 .comparison
-                .clone()
-                .context("Finish a learning run first.")?
+                .as_ref()
+                .filter(|learned| learned.guided == test.is_some())
+                .context("Finish the matching memory learning run first.")?;
+            (learned.options.clone(), learned.safe_mode)
+        } else if let Some(test) = &test {
+            (test.options(&state.options)?, safe_mode)
         } else {
             (state.options.clone(), safe_mode)
         };
@@ -419,8 +448,12 @@ impl Launcher {
         let runs = self.base.join("runs");
         victory_core::ensure_outside_repo(&runs)?;
         fs::create_dir_all(&runs).context("Could not create your logs folder")?;
+        let prefix = test.as_ref().map_or_else(
+            || format!("{}-", action.name()),
+            |test| format!("guided-{}-", test.id),
+        );
         let folder = tempfile::Builder::new()
-            .prefix(&format!("{}-", action.name()))
+            .prefix(&prefix)
             .tempdir_in(&runs)
             .context("Could not create a folder for this session")?
             .keep();
@@ -430,17 +463,20 @@ impl Launcher {
             stop: Arc::clone(&stop),
             status: RunStatus {
                 action,
+                test_title: test.as_ref().map(|test| test.title.clone()),
                 stage: "Starting…".into(),
+                checkpoint: None,
                 outcome: None,
             },
         };
         let launcher = Arc::clone(self);
         // Keep the lock until the worker is registered, even if it finishes immediately.
         std::thread::Builder::new()
-            .name("victory-session".into())
+            .name("umemvi-session".into())
             .spawn(move || {
                 launcher.work(Session {
                     action,
+                    test,
                     engine,
                     game,
                     folder,
@@ -499,6 +535,7 @@ impl Launcher {
     fn work(&self, session: Session) {
         let Session {
             action,
+            test,
             engine,
             game,
             folder,
@@ -511,13 +548,17 @@ impl Launcher {
         let started = Instant::now();
         let report = folder.join("session.txt");
         let mut header = format!(
-            "VIctory Launcher {}\nAction: {}\nConsole profile: {}\nSafe mode: {}\n",
+            "umemVI {}\nAction: {}\nConsole profile: {}\nSafe mode: {}\n",
             option_env!("VICTORY_LAUNCHER_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
             action.name(),
             options.console,
             safe_mode,
         );
-        for key in [
+        if let Some(test) = &test {
+            use std::fmt::Write as _;
+            let _ = writeln!(header, "Tester run: {} ({})", test.title, test.id);
+        }
+        let standard_keys = [
             "VICTORY_UMEM",
             "VICTORY_LOW_MEMORY",
             "VICTORY_LATE_WAIT",
@@ -542,9 +583,11 @@ impl Launcher {
             "VICTORY_BVH_BUILDER",
             "VICTORY_HOST_RT",
             "VICTORY_SHADER_REPLACE",
+            "VICTORY_HAPTICS",
             "VICTORY_PRECISE_BARRIERS",
-        ] {
-            if let Some(value) = environment.get(key) {
+        ];
+        for (key, value) in &environment {
+            if test.is_some() || standard_keys.contains(&key.as_str()) {
                 use std::fmt::Write as _;
                 let _ = writeln!(header, "{key}={value}");
             }
@@ -560,7 +603,17 @@ impl Launcher {
             Outcome::Stopped => "Session stopped".into(),
             Outcome::Failed => detail.expect("failures have a description"),
         };
+        let checkpoint = if action.needs_shader_archive() && !matches!(action, Action::Prepare) {
+            File::open(folder.join("log.txt"))
+                .ok()
+                .and_then(|file| last_startup_checkpoint(BufReader::new(file)))
+        } else {
+            None
+        };
         if let Ok(mut log) = OpenOptions::new().create(true).append(true).open(report) {
+            if let Some(checkpoint) = &checkpoint {
+                let _ = writeln!(log, "Last startup checkpoint: {checkpoint}");
+            }
             let _ = writeln!(
                 log,
                 "Result: {stage}\nDuration: {} seconds",
@@ -569,10 +622,15 @@ impl Launcher {
         }
         let mut state = self.state.lock().unwrap();
         if matches!((action, outcome), (Action::MemoryLearn, Outcome::Complete)) {
-            state.comparison = Some((options, safe_mode));
+            state.comparison = Some(MemoryComparison {
+                options,
+                safe_mode,
+                guided: test.is_some(),
+            });
         }
         if let Some(run) = state.run.as_mut() {
             run.status.stage = stage;
+            run.status.checkpoint = checkpoint;
             run.status.outcome = Some(outcome);
         }
         if folder.join("session.txt").is_file() {
@@ -602,6 +660,7 @@ impl Launcher {
                 .args(&arguments)
                 .current_dir(&engine.working_directory)
                 .envs(environment)
+                .env("NO_COLOR", "1")
                 .stdin(Stdio::null())
                 .stdout(Stdio::from(output.try_clone()?))
                 .stderr(Stdio::from(log.try_clone()?));
@@ -703,7 +762,7 @@ pub fn save_report(folder: &Path, destination: &Path) -> Result<()> {
     victory_core::ensure_outside_repo(destination)?;
     let parent = destination.parent().context("Choose a folder for the report.")?;
     let mut report = tempfile::NamedTempFile::new_in(parent).context("Could not create the report file")?;
-    writeln!(report, "VIctory problem report")?;
+    writeln!(report, "umemVI problem report")?;
     for (name, label) in [
         ("session.txt", "Session"),
         ("log.txt", "Game log"),
@@ -770,6 +829,7 @@ fn engine(base: &Path) -> Option<Engine> {
 
 struct Session {
     action: Action,
+    test: Option<TestRun>,
     engine: Engine,
     game: Option<PathBuf>,
     folder: PathBuf,
@@ -785,6 +845,32 @@ fn read_options(base: &Path) -> Options {
         .ok()
         .and_then(|data| serde_json::from_slice(&data).ok())
         .unwrap_or_default()
+}
+
+fn last_startup_checkpoint(log: impl BufRead) -> Option<String> {
+    let mut last = None;
+    let mut highest = 0;
+    for line in log.split(b'\n').map_while(Result::ok) {
+        let line = String::from_utf8_lossy(&line);
+        let Some((_, message)) = line.split_once("victory_core::checkpoint: checkpoint ") else {
+            continue;
+        };
+        let Some((number, name)) = message.split_once("/6: ") else {
+            continue;
+        };
+        let Ok(number) = number.parse::<u8>() else {
+            continue;
+        };
+        let name = name.split(" checkpoint=").next().unwrap_or_default().trim();
+        if number > highest && number <= 6 && !name.is_empty() {
+            highest = number;
+            last = Some(format!("{name} ({number}/6)"));
+            if number == 6 {
+                break;
+            }
+        }
+    }
+    last
 }
 
 fn read_tail(path: &Path) -> io::Result<String> {
@@ -809,6 +895,15 @@ fn read_tail(path: &Path) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_checkpoint_keeps_the_highest_engine_milestone() {
+        let log = b"INFO victory_core::checkpoint: checkpoint 3/6: device made checkpoint=\"device made\" seconds=2.0\n\
+            INFO victory_core::checkpoint: checkpoint 2/6: hooks placed checkpoint=\"hooks placed\" seconds=1.0\n\
+            INFO other_module: checkpoint 6/6: unrelated\n";
+        assert_eq!(last_startup_checkpoint(log.as_slice()).as_deref(), Some("device made (3/6)"));
+        assert_eq!(last_startup_checkpoint(&b"old engine log\n"[..]), None);
+    }
 
     #[test]
     fn gpu_pass_timing_is_opt_in_for_play_and_off_in_safe_retry() {
@@ -885,7 +980,7 @@ mod tests {
     #[test]
     fn reads_the_installer_choice_from_beside_the_launcher() {
         let directory = tempfile::tempdir().unwrap();
-        let launcher = directory.path().join("victory-launcher.exe");
+        let launcher = directory.path().join("umemVI.exe");
         let marker = directory.path().join("launcher-mode.txt");
         assert_eq!(LauncherMode::from_launcher_path(&launcher), LauncherMode::Simple);
         for (contents, mode, serialized) in [
@@ -928,7 +1023,7 @@ mod tests {
         let launcher = Launcher::new(directory.path().into());
         assert!(launcher.snapshot().report_ready);
         assert_eq!(launcher.report_folder().unwrap(), folder);
-        let report = directory.path().join("VIctory-report.txt");
+        let report = directory.path().join("umemVI-report.txt");
         save_report(&folder, &report).unwrap();
         let text = fs::read_to_string(report).unwrap();
         assert!(text.contains("Result: Game closed"));
@@ -1226,10 +1321,12 @@ mod tests {
             renderer: true,
             low_memory: true,
             keyboard_mouse: true,
+            dualsense_haptics: true,
             more: "VICTORY_DSTORAGE_BACKFILL=1\nVICTORY_REMAP_SPANS=1\nVICTORY_AB=10,VICTORY_PRECISE_BARRIERS".into(),
             ..Options::default()
         };
         let ordinary = options.environment(Action::Play, false, base).unwrap();
+        assert_eq!(ordinary["VICTORY_HAPTICS"], "1");
         assert!(Action::Play.steps(Some(base), &options, None, &ordinary).is_err());
         let safer = options.environment(Action::Play, true, base).unwrap();
         let steps = Action::Play.steps(Some(base), &options.for_safe_retry(), None, &safer).unwrap();
@@ -1241,6 +1338,7 @@ mod tests {
             assert!(!safer.contains_key(key), "{key}");
         }
         assert_eq!(safer["VICTORY_LATE_WAIT"], "0");
+        assert_eq!(safer["VICTORY_HAPTICS"], "0");
         assert_eq!(safer["VICTORY_RELAY"], "0");
         assert_eq!(safer["VICTORY_INDEX_HEAP_SPANS"], "0");
         assert_eq!(safer["VICTORY_LOW_MEMORY"], "1");

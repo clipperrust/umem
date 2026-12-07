@@ -123,7 +123,7 @@ try {
     })] : []),
     ...(Object.keys(resources).length ? ["--config", JSON.stringify({ bundle: { resources } })] : []),
     ...(crossover ? ["--config", JSON.stringify({
-      productName: "VIctory Launcher CrossOver",
+      productName: "umemVI CrossOver",
       bundle: { windows: { webviewInstallMode: { type: "skip" } } },
     })] : []),
     ...(cross ? ["--runner", "cargo-xwin"] : []),
@@ -136,13 +136,13 @@ try {
 const installerDir = resolve(launcherTarget, target, "release", "bundle", "nsis");
 if (crossover) {
   const config = JSON.parse(readFileSync(resolve(launcher, "src-tauri", "tauri.conf.json"), "utf8"));
-  const setup = resolve(installerDir, `VIctory Launcher CrossOver_${version ?? config.version}_x64-setup.exe`);
-  const output = resolve(repository, "VIctory-CrossOver-Windows-x64-setup.exe");
+  const setup = resolve(installerDir, `umemVI CrossOver_${version ?? config.version}_x64-setup.exe`);
+  const output = resolve(repository, "umemVI-CrossOver-Windows-x64-setup.exe");
   copyFileSync(setup, output);
   process.stdout.write(`CrossOver installer: ${output}\n`);
 }
 if (updateRelease) {
-  const setup = resolve(installerDir, `VIctory Launcher_${version}_x64-setup.exe`);
+  const setup = resolve(installerDir, `umemVI_${version}_x64-setup.exe`);
   const output = resolve(installerDir, "upload", version);
   await packageRelease(setup, output, version, updaterKey);
   process.stdout.write(`GitHub release files: ${output}\n`);

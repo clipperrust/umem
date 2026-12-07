@@ -4,7 +4,7 @@
     "targets": ["nsis"],
     "useLocalToolsDir": true,
     "externalBin": ["binaries/victory"],
-    "shortDescription": "VIctory desktop launcher",
+    "shortDescription": "umemVI desktop launcher",
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper"

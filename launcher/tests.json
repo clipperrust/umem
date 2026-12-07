@@ -1,0 +1,519 @@
+[
+  {
+    "title": "Startup and baseline",
+    "cases": [
+      {
+        "id": "01-graphics-preparation",
+        "title": "Prepare Series S graphics",
+        "instructions": "Wait for Shaders are ready. Repeat this after the first successful play session to prepare the pipelines that run used.",
+        "action": "prepare"
+      },
+      {
+        "id": "01-startup",
+        "title": "Check the game opens",
+        "instructions": "Load your test save. Move about in the open world for a few minutes, then quit from the game menu. Save the report if the game closes early.",
+        "action": "play"
+      },
+      {
+        "id": "01-safer-settings",
+        "title": "Retry with safer settings",
+        "instructions": "Use this after a crash or black screen. Try loading the same save once and send the report even if the game opens.",
+        "action": "play",
+        "safe": true
+      },
+      {
+        "id": "02-baseline",
+        "title": "Record the Series S baseline",
+        "instructions": "Restart Windows before the test. Load your save and play the same open-world route for 10 minutes. Note the start and end points."
+      },
+      {
+        "id": "controller-check",
+        "title": "Check your controller",
+        "instructions": "Connect the controller before starting. Check both sticks, triggers, shoulder buttons and menus. On a PlayStation controller, check the button prompts too.",
+        "action": "play",
+        "settings": {
+          "keyboardMouse": false
+        }
+      }
+    ]
+  },
+  {
+    "title": "Frame-time comparisons",
+    "cases": [
+      {
+        "id": "03a-threads-spread",
+        "title": "Spread game threads",
+        "instructions": "Repeat the baseline route and compare frame times.",
+        "settings": {
+          "affinity": "spread"
+        }
+      },
+      {
+        "id": "03b-threads-free",
+        "title": "Let Windows place game threads",
+        "instructions": "Repeat the baseline route and compare frame times.",
+        "settings": {
+          "affinity": "free"
+        }
+      },
+      {
+        "id": "03c-gpu-waits",
+        "title": "Reduce GPU waits",
+        "instructions": "Repeat the baseline route. Watch for missing or flickering effects.",
+        "settings": {
+          "preciseBarriers": true
+        }
+      },
+      {
+        "id": "03d-prepare-renderer",
+        "title": "Prepare graphics with renderer patches",
+        "instructions": "Wait for Shaders are ready, then run Renderer patches.",
+        "action": "prepare",
+        "settings": {
+          "renderer": true
+        }
+      },
+      {
+        "id": "03d-renderer-patches",
+        "title": "Renderer patches",
+        "instructions": "Prepare graphics with renderer patches first. Watch for changes in geometry, colour or lighting.",
+        "settings": {
+          "renderer": true
+        }
+      },
+      {
+        "id": "03e-readonly-verify",
+        "title": "Verify read-only GPU memory",
+        "instructions": "Check the report for mismatches. Use the verification run before trying optimization.",
+        "settings": {
+          "gpuReadOnly": "verify"
+        }
+      },
+      {
+        "id": "03f-readonly-optimize",
+        "title": "Optimize read-only GPU memory",
+        "instructions": "Start only after the verification report shows no mismatches. Watch for any visual changes.",
+        "settings": {
+          "gpuReadOnly": "optimize"
+        }
+      },
+      {
+        "id": "03g-gpu-draw-counters",
+        "title": "Keep draw counters on the GPU",
+        "instructions": "Check that geometry and characters match the baseline.",
+        "settings": {
+          "gpuOnlyIndirectBudget": true
+        }
+      },
+      {
+        "id": "03h-heap-spans-off",
+        "title": "Disable heap-span indexing",
+        "instructions": "Repeat the Series S baseline route to compare CPU frame times.",
+        "settings": {
+          "more": "VICTORY_INDEX_HEAP_SPANS=0"
+        }
+      },
+      {
+        "id": "03i-60-fps",
+        "title": "Allow up to 60 FPS",
+        "instructions": "Repeat the baseline route and check game speed, frame timing and cutscenes.",
+        "settings": {
+          "fastFrames": true
+        }
+      }
+    ]
+  },
+  {
+    "title": "Series X upscaling and frame generation",
+    "cases": [
+      {
+        "id": "04-prepare-seriesx",
+        "title": "Prepare Series X graphics at 1080p",
+        "instructions": "Wait for Shaders are ready before recording the Series X baseline.",
+        "action": "prepare",
+        "settings": {
+          "console": "series-x",
+          "output": "1920x1080"
+        }
+      },
+      {
+        "id": "04a-seriesx-1080p",
+        "title": "Record the Series X baseline at 1080p",
+        "instructions": "Use this as the reference for the other Series X runs.",
+        "settings": {
+          "console": "series-x",
+          "output": "1920x1080"
+        }
+      },
+      {
+        "id": "04b-dlss-quality",
+        "title": "DLSS Quality at 1080p",
+        "instructions": "Use a supported NVIDIA GPU. Compare with the Series X baseline and watch for ghosting or a blurry HUD.",
+        "settings": {
+          "console": "series-x",
+          "output": "1920x1080",
+          "fsr": "quality",
+          "upscaler": "dlss"
+        }
+      },
+      {
+        "id": "04c-fsr-quality",
+        "title": "FSR Quality at 1080p",
+        "instructions": "Compare with the Series X baseline and check fine detail while moving.",
+        "settings": {
+          "console": "series-x",
+          "output": "1920x1080",
+          "fsr": "quality",
+          "upscaler": "fsr"
+        }
+      },
+      {
+        "id": "04d-fsr-1440p",
+        "title": "FSR Quality at 1440p",
+        "instructions": "Repeat the 1080p FSR run at 1440p.",
+        "settings": {
+          "console": "series-x",
+          "output": "2560x1440",
+          "fsr": "quality",
+          "upscaler": "fsr"
+        }
+      },
+      {
+        "id": "04e-fsr-frame-generation",
+        "title": "FSR frame generation",
+        "instructions": "Open and close the map and pause menu. Watch for flicker, smearing or missing frames.",
+        "settings": {
+          "console": "series-x",
+          "output": "1920x1080",
+          "fsr": "quality",
+          "upscaler": "fsr",
+          "frameGeneration": "fsr"
+        }
+      },
+      {
+        "id": "04f-dlss-check",
+        "title": "DLSS frame generation capability check",
+        "instructions": "Use a supported NVIDIA GPU. A short session is enough to record driver support.",
+        "settings": {
+          "console": "series-x",
+          "output": "1920x1080",
+          "fsr": "quality",
+          "upscaler": "dlss",
+          "frameGeneration": "dlss"
+        }
+      }
+    ]
+  },
+  {
+    "title": "Memory sharing",
+    "cases": [
+      {
+        "id": "05a-wait-reference",
+        "title": "Record the GPU-wait reference",
+        "instructions": "Repeat the Series S route. Compare the next memory runs with this report.",
+        "settings": {
+          "waitForGpu": true
+        }
+      },
+      {
+        "id": "05b-umem-learn",
+        "title": "Learn a memory plan",
+        "instructions": "Play the same route, then save the report. Use Start apply run in the session panel next.",
+        "action": "memoryLearn",
+        "settings": {
+          "waitForGpu": true
+        }
+      },
+      {
+        "id": "05c-umem-apply",
+        "title": "Apply the learned memory plan",
+        "instructions": "Finish the guided learning run first. Load the same save and repeat the same route.",
+        "action": "memoryApply"
+      },
+      {
+        "id": "05d-large-buffer",
+        "title": "Share a large graphics buffer",
+        "instructions": "Complete learning and applying first. Compare with the GPU-wait reference.",
+        "settings": {
+          "waitForGpu": true,
+          "memoryPlan": "place",
+          "umemLargeBuffers": true
+        }
+      },
+      {
+        "id": "05e-small-readbacks",
+        "title": "Test faster small GPU readbacks",
+        "instructions": "Complete learning and applying first. Compare with the GPU-wait reference.",
+        "settings": {
+          "waitForGpu": true,
+          "memoryPlan": "place",
+          "inlineGpuReadback": true
+        }
+      },
+      {
+        "id": "05f-share-async",
+        "title": "Share memory without waiting",
+        "instructions": "Complete learning and applying first. Compare this with the plain Series S baseline. Note any visual changes.",
+        "settings": {
+          "memoryPlan": "place",
+          "asyncSharing": true
+        }
+      },
+      {
+        "id": "05g-five-threads",
+        "title": "Use five recording threads",
+        "instructions": "Compare with the plain Series S baseline. Send the log if the engine refuses the thread setting.",
+        "settings": {
+          "affinity": "title",
+          "more": "VICTORY_SUBRENDER_WORKERS=5"
+        }
+      }
+    ]
+  },
+  {
+    "title": "Ray tracing",
+    "cases": [
+      {
+        "id": "rt-reference",
+        "title": "Capture the ray-tracing reference",
+        "instructions": "Take a screenshot showing a shadow, indirect lighting and a reflection. Note your position and in-game time."
+      },
+      {
+        "id": "rt-hardware",
+        "title": "Test hardware ray tracing",
+        "instructions": "Use a DXR 1.1 GPU. Match the reference save, camera and time of day. Take another screenshot and report missing or flickering effects.",
+        "settings": {
+          "hardwareRayTracing": true
+        }
+      },
+      {
+        "id": "13-ray-tracing",
+        "title": "Test software ray tracing",
+        "instructions": "Visit both indoor and outdoor areas. Note changes in lighting and geometry.",
+        "settings": {
+          "rayTracing": true
+        }
+      }
+    ]
+  },
+  {
+    "title": "Optional diagnostics",
+    "cases": [
+      {
+        "id": "native-callers",
+        "title": "Record graphics callers",
+        "instructions": "Play the warmed route for at least two minutes. Send the report with the build hash and caller samples.",
+        "settings": {
+          "census": true
+        }
+      },
+      {
+        "id": "06-low-memory-off",
+        "title": "Compare with low-memory mode off",
+        "instructions": "Repeat the baseline route. If the game freezes, stop the session and save the report.",
+        "settings": {
+          "lowMemory": false
+        }
+      },
+      {
+        "id": "07-adaptive-cache",
+        "title": "Test adaptive memory cache",
+        "instructions": "Compare memory use and stutter with the Series S baseline.",
+        "settings": {
+          "umemResidency": true
+        }
+      },
+      {
+        "id": "08-shader-memory-early",
+        "title": "Prepare shader memory early",
+        "instructions": "Compare memory use and stutter with the Series S baseline.",
+        "settings": {
+          "umemPrefetch": true
+        }
+      },
+      {
+        "id": "09-graphics-cleanup",
+        "title": "Reduce graphics cleanup pauses",
+        "instructions": "Look for late textures or repeating pauses.",
+        "settings": {
+          "adaptiveSweep": true
+        }
+      },
+      {
+        "id": "10-graphics-effects",
+        "title": "Reduce waits for new graphics effects",
+        "instructions": "Prepare graphics first. Note effects, objects, lighting or menus that appear late.",
+        "settings": {
+          "limitPipelineStalls": true
+        }
+      },
+      {
+        "id": "11-shared-memory-trace",
+        "title": "Trace shared memory",
+        "instructions": "Use this for memory diagnosis. Run the baseline separately for frame timing.",
+        "settings": {
+          "umemOwnership": true
+        }
+      },
+      {
+        "id": "12-allocator",
+        "title": "Trace allocations",
+        "instructions": "Play the baseline route for at least ten minutes to record allocation activity.",
+        "settings": {
+          "allocHook": true
+        }
+      },
+      {
+        "id": "14-batch-command-lists",
+        "title": "Batch completed graphics command lists",
+        "instructions": "Watch for changes in stutter or missing draws.",
+        "settings": {
+          "batchListRecycle": true
+        }
+      },
+      {
+        "id": "15-reuse-bindings",
+        "title": "Reuse graphics binding lookups",
+        "instructions": "Check for geometry or texture changes.",
+        "settings": {
+          "cacheHeapBindings": true
+        }
+      },
+      {
+        "id": "16-streaming-workers",
+        "title": "Use four streaming workers",
+        "instructions": "Use the same external SSD and route. Watch for loading delays and late textures.",
+        "settings": {
+          "storageWorkers": "4"
+        }
+      },
+      {
+        "id": "17-pipeline-duplicates",
+        "title": "Measure duplicate graphics pipelines",
+        "instructions": "Look for exact_matches relative to checked in the report.",
+        "settings": {
+          "readyPipelines": "measure"
+        }
+      },
+      {
+        "id": "18-pipeline-reuse",
+        "title": "Reuse identical graphics pipelines",
+        "instructions": "Use after the duplicate check shows regular exact matches. Compare stutter and peak memory.",
+        "settings": {
+          "readyPipelines": "reuse"
+        }
+      },
+      {
+        "id": "19-gpu-passes",
+        "title": "Measure GPU pass times",
+        "instructions": "Play the warmed route for two minutes. Send the GPU pass cost and coverage lines in the report.",
+        "action": "play",
+        "settings": {
+          "gpuPassTiming": true
+        }
+      },
+      {
+        "id": "20-upload-feed-check",
+        "title": "Check one upload arena",
+        "instructions": "Play the warmed route for two minutes. Keep this run separate from GPU pass timing.",
+        "action": "play",
+        "settings": {
+          "uploadFeedCheck": true
+        }
+      },
+      {
+        "id": "title-constant-copy",
+        "title": "Disable aligned constant views",
+        "instructions": "Use if the baseline shows incorrect colours or flicker. Send the report and describe the scene.",
+        "settings": {
+          "more": "VICTORY_CBV_ALIGNED=0"
+        }
+      },
+      {
+        "id": "title-final-ranges",
+        "title": "Disable final streamed ranges",
+        "instructions": "Use if the baseline shows incorrect colours or flicker. Send the report and describe the scene.",
+        "settings": {
+          "more": "VICTORY_FINALS=0"
+        }
+      }
+    ]
+  },
+  {
+    "title": "Developer-requested comparisons",
+    "cases": [
+      {
+        "id": "descriptor-bitmap",
+        "title": "Descriptor slot bitmap",
+        "instructions": "Run when requested by the developer. Use the same save and route as the Series S baseline.",
+        "settings": {
+          "more": "VICTORY_DESCRIPTOR_BITMAP=1"
+        }
+      },
+      {
+        "id": "direct-index-ranges",
+        "title": "Direct index ranges",
+        "instructions": "Run when requested by the developer. Use the same save and route as the Series S baseline.",
+        "settings": {
+          "more": "VICTORY_DIRECT_INDEX_RANGES=1"
+        }
+      },
+      {
+        "id": "card-compare-runs",
+        "title": "GPU memory comparison passes",
+        "instructions": "Run when requested by the developer. Use the same save and route as the Series S baseline.",
+        "settings": {
+          "more": "VICTORY_CARD_COMPARE_RUNS=1"
+        }
+      },
+      {
+        "id": "skip-empty-dispatch",
+        "title": "Skip empty compute dispatches",
+        "instructions": "Run when requested by the developer. Use the same save and route as the Series S baseline.",
+        "settings": {
+          "more": "VICTORY_SKIP_EMPTY_DISPATCH=1"
+        }
+      },
+      {
+        "id": "remap-spans",
+        "title": "Remap texture ranges",
+        "instructions": "Run when requested by the developer. Use the same save and route as the Series S baseline.",
+        "settings": {
+          "more": "VICTORY_REMAP_SPANS=1"
+        }
+      },
+      {
+        "id": "vram-budget-events",
+        "title": "GPU memory budget events",
+        "instructions": "Run when requested by the developer. Use the same save and route as the Series S baseline.",
+        "settings": {
+          "more": "VICTORY_VRAM_BUDGET_EVENTS=1"
+        }
+      },
+      {
+        "id": "dstorage-backfill",
+        "title": "Fill idle streaming slots",
+        "instructions": "Run when requested by the developer. Use the same save and route as the Series S baseline.",
+        "settings": {
+          "more": "VICTORY_DSTORAGE_BACKFILL=1"
+        }
+      },
+      {
+        "id": "pipeline-pieces",
+        "title": "Alternate compute pipeline creation",
+        "instructions": "Run when requested by the developer. Use the same save and route as the Series S baseline.",
+        "settings": {
+          "more": "VICTORY_PIPELINE_PIECES=compute"
+        }
+      },
+      {
+        "id": "gpu-cost-breakdown",
+        "title": "GPU queue cost breakdown",
+        "instructions": "Run when requested by the developer. Use the same save and route as the Series S baseline.",
+        "settings": {
+          "more": "VICTORY_ASYNC_QUEUE=plan\nVICTORY_CARD_SPANS=1"
+        }
+      }
+    ]
+  }
+]

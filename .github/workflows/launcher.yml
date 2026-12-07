@@ -1,4 +1,4 @@
-name: Windows launcher installer
+name: umemVI Windows installer
 
 on:
   push:
@@ -56,7 +56,7 @@ jobs:
         run: |
           $tag = "windows-build-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           $version = $env:VICTORY_LAUNCHER_VERSION
-          $installer = "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/VIctory Launcher_${version}_x64-setup.exe"
+          $installer = "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/umemVI_${version}_x64-setup.exe"
           node package-release.mjs $installer "$env:RUNNER_TEMP/victory-release"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
@@ -80,8 +80,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.installer.outputs.tag }}
         run: |
-          sha256sum --check VIctory-Windows-x64-setup.exe.sha256
-          assets=(VIctory-Windows-x64-setup.exe VIctory-Windows-x64-setup.exe.sha256)
+          sha256sum --check umemVI-Windows-x64-setup.exe.sha256
+          assets=(umemVI-Windows-x64-setup.exe umemVI-Windows-x64-setup.exe.sha256)
           signature="launcher-update-0.3.$GITHUB_RUN_NUMBER.sig"
           update_note="Automatic updates require a build with a Tauri update signature."
           if [[ -f "$signature" ]]; then
@@ -89,7 +89,8 @@ jobs:
             update_note="The launcher can verify this installer using its Tauri update signature."
           fi
           cat > release-notes.md <<EOF
-          Windows x64 test installer with the VIctory engine, launcher, AMD and NVIDIA runtimes, and experimental hardware ray-tracing shaders.
+          Windows x64 test installer with umemVI, the VIctory engine, AMD and NVIDIA runtimes, and experimental hardware ray-tracing shaders.
+          If you are moving from VIctory Launcher, install umemVI manually and keep your app data if you uninstall the previous launcher.
           $update_note
 
           Commit: $GITHUB_SHA
@@ -97,4 +98,4 @@ jobs:
           EOF
           gh release create "$RELEASE_TAG" "${assets[@]}" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "VIctory $RELEASE_TAG" --notes-file release-notes.md
+            --title "umemVI $RELEASE_TAG" --notes-file release-notes.md

@@ -3,6 +3,7 @@
 mod options;
 mod process;
 mod session;
+mod test_runs;
 mod updates;
 
 use std::path::PathBuf;
@@ -67,6 +68,17 @@ fn start_action(
 }
 
 #[tauri::command]
+fn tester_suite() -> Result<Vec<test_runs::TestGroup>, String> {
+    test_runs::catalog().map_err(message)
+}
+
+#[tauri::command]
+fn start_tester_run(launcher: LauncherState<'_>, id: String) -> Result<(), String> {
+    let test = test_runs::find(&id).map_err(message)?;
+    launcher.inner().start_test(test).map_err(message)
+}
+
+#[tauri::command]
 fn load_options(launcher: LauncherState<'_>) -> Options {
     launcher.options()
 }
@@ -87,15 +99,16 @@ async fn save_problem_report(
     launcher: LauncherState<'_>,
 ) -> Result<Option<PathBuf>, String> {
     let folder = launcher.report_folder().map_err(message)?;
+    let file_name = test_runs::report_name(&folder).unwrap_or_else(|| "umemVI-report.txt".into());
     tauri::async_runtime::spawn_blocking(move || {
         let Some(destination) = window
             .app_handle()
             .dialog()
             .file()
             .set_parent(&window)
-            .set_title("Save a VIctory report to share")
+            .set_title("Save an umemVI report to share")
             .add_filter("Text report", &["txt"])
-            .set_file_name("VIctory-report.txt")
+            .set_file_name(file_name)
             .blocking_save_file()
         else {
             return Ok(None);
@@ -148,12 +161,12 @@ async fn transfer_pipeline_list(
             .add_filter("Pipeline lists", &["txt"]);
         if import {
             picker
-                .set_title("Import a VIctory pipeline list")
+                .set_title("Import a pipeline list")
                 .blocking_pick_file()
         } else {
             picker
-                .set_title("Export a VIctory pipeline list")
-                .set_file_name("victory-pipelines.txt")
+                .set_title("Export a pipeline list")
+                .set_file_name("umemVI-pipelines.txt")
                 .blocking_save_file()
         }
     })
@@ -264,6 +277,8 @@ fn main() {
             transfer_pipeline_list,
             compare_gpu_waits,
             start_action,
+            tester_suite,
+            start_tester_run,
             stop_action,
             recent_log,
             open_logs,
@@ -272,5 +287,5 @@ fn main() {
             updates::check_for_update
         ])
         .run(tauri::generate_context!())
-        .expect("could not open VIctory Launcher");
+        .expect("could not open umemVI");
 }

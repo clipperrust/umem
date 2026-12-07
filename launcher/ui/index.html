@@ -3,16 +3,17 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>VIctory Launcher</title>
+    <title>umemVI</title>
     <link rel="stylesheet" href="./launcher.css">
     <script type="module" src="./launcher.js"></script>
   </head>
   <body>
     <header class="topbar">
       <div class="shell topbar-inner">
-        <div class="brand"><span class="brand-icon" aria-hidden="true">V</span><span>VIctory <span class="brand-secondary">Launcher</span></span></div>
+        <div class="brand"><span class="brand-icon" aria-hidden="true">VI</span><span>umemVI</span></div>
         <div class="topbar-actions">
           <button class="quiet" id="switch-view" type="button" aria-controls="technical-tools" hidden>Switch to Advanced</button>
+          <button class="quiet" id="tester-suite" type="button" disabled>Tester runs</button>
           <button class="quiet" id="advanced" type="button" disabled>Advanced</button>
           <button class="quiet" id="help" type="button" disabled>Help &amp; tests</button>
         </div>
@@ -69,6 +70,7 @@
           <div class="session-state" aria-live="polite">
             <h2 id="session-title">Session</h2>
             <p id="session-status"></p>
+            <p id="session-checkpoint" hidden></p>
           </div>
           <button class="quiet" id="continue-comparison" type="button" hidden>Start apply run →</button>
           <button class="quiet" id="save-report" type="button" hidden>Save report</button>
@@ -83,6 +85,19 @@
 
     </main>
 
+    <dialog id="tester-dialog" aria-labelledby="tester-title">
+      <header class="settings-heading"><h2 id="tester-title">Tester runs</h2><p>Each run uses a temporary preset. For comparisons, use the same save, route and in-game settings. Quit the game normally and click Save report.</p></header>
+      <div class="settings-body">
+        <label class="setting"><span>Choose a test</span><select id="tester-case"></select></label>
+        <p id="tester-instructions"></p>
+        <p id="tester-status" role="status"></p>
+      </div>
+      <div class="settings-footer dialog-actions">
+        <button class="quiet" id="tester-close" type="button">Close</button>
+        <button class="primary" id="tester-start" type="button" disabled>Start test</button>
+      </div>
+    </dialog>
+
     <dialog id="help-dialog" aria-labelledby="help-title">
       <header class="settings-heading"><h2 id="help-title">Help &amp; tests</h2></header>
       <div class="help-options">
@@ -94,7 +109,7 @@
           <h3 id="updates-title">Updates <small id="launcher-version"></small></h3>
           <p id="update-status" role="status">Checking update settings…</p>
           <div id="update-controls" hidden>
-            <p>VIctory updates the launcher and engine when you’re done playing.</p>
+            <p>umemVI updates the launcher and engine when you’re done playing.</p>
             <div class="update-actions">
               <button class="quiet" id="check-update" type="button">Check for updates</button>
               <button class="quiet" id="toggle-automatic-updates" type="button">Turn off automatic updates</button>
@@ -163,6 +178,7 @@
         <fieldset><legend>Controls</legend><div class="settings-grid">
           <label class="setting check"><input type="checkbox" name="keyboardMouse"><span><strong>Mouse and keyboard only</strong><small>Mouse and keyboard work by default and pads take over when used. This option ignores pads. Keys are in controls.ini and in the F10 menu.</small></span></label>
           <label class="setting check"><input type="checkbox" name="invertMouse"><span><strong>Invert vertical mouse look</strong><small>Reverses up and down mouse movement.</small></span></label>
+          <label class="setting check"><input type="checkbox" name="dualsenseHaptics"><span><strong>DualSense haptics (USB)</strong><small>Plays supported in-game effects through the controller’s actuators. Connect your DualSense by USB.</small></span></label>
           <label class="setting check"><input type="checkbox" name="skipIntro"><span><strong>Skip the intro movie</strong><small>Skips only the startup movie. Cutscenes, TVs and menus still play.</small></span></label>
           <label class="setting"><span>Mouse sensitivity</span><input type="number" name="mouseSensitivity" step="any" placeholder="1.0"><small>Adjusts how far the camera turns with the mouse. 1.0 is the default. Higher values turn faster.</small></label>
         </div></fieldset>

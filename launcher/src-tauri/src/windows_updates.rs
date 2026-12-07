@@ -14,8 +14,8 @@ use crate::session::Launcher;
 
 const RELEASES: &str = "https://api.github.com/repos/clipperrust/umem/releases";
 const DOWNLOADS: &str = "https://github.com/clipperrust/umem/releases/download";
-const INSTALLER: &str = "VIctory-Windows-x64-setup.exe";
-const SETTINGS_ERROR: &str = "VIctory could not open your automatic update setting.";
+const INSTALLER: &str = "umemVI-Windows-x64-setup.exe";
+const SETTINGS_ERROR: &str = "umemVI could not open your automatic update setting.";
 
 #[derive(Clone, Copy)]
 enum Phase {
@@ -48,8 +48,8 @@ pub(super) fn status(app: &AppHandle) -> Option<UpdateStatus> {
         Phase::Checking => "Checking for updates…",
         Phase::Deferred => "An update is ready. It will install after your current session.",
         Phase::Downloading => "Downloading a launcher and engine update…",
-        Phase::Installing => "Installing the update. VIctory will reopen when it finishes.",
-        Phase::Current => "VIctory is up to date.",
+        Phase::Installing => "Installing the update. umemVI will reopen when it finishes.",
+        Phase::Current => "umemVI is up to date.",
         Phase::Error(message) => message,
     };
     Some(UpdateStatus {
@@ -210,7 +210,7 @@ async fn check_and_install(app: &AppHandle, updates: &Updates) -> Result<Phase, 
     let network_error = "Could not reach GitHub for updates. Try again later.";
     let client = reqwest::Client::builder()
         .https_only(true)
-        .user_agent("VIctory Launcher")
+        .user_agent("umemVI")
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|_| network_error)?;
