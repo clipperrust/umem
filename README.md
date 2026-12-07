@@ -366,6 +366,8 @@ over it, so groups come back one at a time.
 
 ### First test run of a new build
 
+The launcher runs steps 1 to 6 by itself: **Tester runs → Run all stability steps** (minutes per step, 30 by default). It stops each step when its time is up, starts the next, and writes `runs\stability-<time>.txt` with the result of each (survived, CRASHED, ended early), its minutes and last checkpoint, and its session folder. Load your save in each step.
+
 Each step: about 30 minutes in the same area, three runs if it crashes.
 Note the minutes to a crash or hang, and send `log.txt`, `crashes.log` and
 the newest file in `dumps\`. Crash and hang reports name the last

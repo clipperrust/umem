@@ -38,6 +38,71 @@
     ]
   },
   {
+    "title": "Stability (automatic)",
+    "sequence": true,
+    "cases": [
+      {
+        "id": "stability-1-safe",
+        "title": "Stability 1: safe preset",
+        "instructions": "Load your test save and stay in the open world (drive or walk the same route each step if you can). umemVI closes the game when the step's time is up and starts the next one. If the game crashes, the next step starts by itself. This step leaves out the F10 menu and mouse hooks: use a controller, or let the game idle in the world.",
+        "action": "play",
+        "safe": true
+      },
+      {
+        "id": "stability-2-threads",
+        "title": "Stability 2: + eight recording threads",
+        "instructions": "Load your test save and stay in the open world (drive or walk the same route each step if you can). umemVI closes the game when the step's time is up and starts the next one. If the game crashes, the next step starts by itself. This step leaves out the F10 menu and mouse hooks: use a controller, or let the game idle in the world.",
+        "action": "play",
+        "safe": true,
+        "environment": {
+          "VICTORY_SUBRENDER_WORKERS": null
+        }
+      },
+      {
+        "id": "stability-3-title-hooks",
+        "title": "Stability 3: + hooks in the game's code",
+        "instructions": "Load your test save and stay in the open world (drive or walk the same route each step if you can). umemVI closes the game when the step's time is up and starts the next one. If the game crashes, the next step starts by itself. This step leaves out the F10 menu and mouse hooks: use a controller, or let the game idle in the world.",
+        "action": "play",
+        "safe": true,
+        "environment": {
+          "VICTORY_SUBRENDER_WORKERS": null,
+          "VICTORY_TITLE_HOOKS": null,
+          "VICTORY_CBV_ALIGNED": null,
+          "VICTORY_FINALS": null
+        }
+      },
+      {
+        "id": "stability-4-input",
+        "title": "Stability 4: + F10 menu and mouse",
+        "instructions": "Load your test save and stay in the open world (drive or walk the same route each step if you can). umemVI closes the game when the step's time is up and starts the next one. If the game crashes, the next step starts by itself.",
+        "action": "play",
+        "safe": true,
+        "environment": {
+          "VICTORY_SUBRENDER_WORKERS": null,
+          "VICTORY_TITLE_HOOKS": null,
+          "VICTORY_CBV_ALIGNED": null,
+          "VICTORY_FINALS": null,
+          "VICTORY_INPUT_HOOKS": null
+        }
+      },
+      {
+        "id": "stability-5-default",
+        "title": "Stability 5: everything as released",
+        "instructions": "Load your test save and stay in the open world (drive or walk the same route each step if you can). umemVI closes the game when the step's time is up and starts the next one. If the game crashes, the next step starts by itself.",
+        "action": "play"
+      },
+      {
+        "id": "stability-6-hardware-rt",
+        "title": "Stability 6: + hardware ray tracing",
+        "instructions": "Load your test save and stay in the open world (drive or walk the same route each step if you can). umemVI closes the game when the step's time is up and starts the next one. If the game crashes, the next step starts by itself. Needs a DXR 1.1 card (RTX 20 or newer, RX 6000 or newer).",
+        "action": "play",
+        "settings": {
+          "hardwareRayTracing": true
+        }
+      }
+    ]
+  },
+  {
     "title": "Frame-time comparisons",
     "cases": [
       {

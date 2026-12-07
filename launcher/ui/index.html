@@ -91,6 +91,12 @@
         <label class="setting"><span>Choose a test</span><select id="tester-case"></select></label>
         <p id="tester-instructions"></p>
         <p id="tester-status" role="status"></p>
+        <fieldset class="setting" id="stability-auto">
+          <legend>Stability (automatic)</legend>
+          <p>Runs every stability step one after another and stops each after the time below. Load your save in each step; umemVI writes a results table when they are done.</p>
+          <label class="setting"><span>Minutes per step</span><input id="stability-minutes" type="number" min="1" max="240" value="30"></label>
+          <button class="quiet" id="stability-start" type="button" disabled>Run all stability steps</button>
+        </fieldset>
       </div>
       <div class="settings-footer dialog-actions">
         <button class="quiet" id="tester-close" type="button">Close</button>

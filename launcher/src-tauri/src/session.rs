@@ -192,9 +192,9 @@ impl Action {
     }
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum Outcome {
+pub(crate) enum Outcome {
     Complete,
     Stopped,
     Failed,
@@ -244,6 +244,7 @@ pub struct Snapshot {
     engine_ready: bool,
     windows: bool,
     run: Option<RunStatus>,
+    sequence: Option<crate::sequence::Status>,
     comparison_ready: bool,
     guided_comparison_ready: bool,
     low_memory: bool,
@@ -260,6 +261,17 @@ struct State {
     options: Options,
     comparison: Option<MemoryComparison>,
     latest_report: Option<PathBuf>,
+    /// The automatic tester sequence (`crate::sequence`), while it runs and
+    /// after, until another starts.
+    sequence: Option<crate::sequence::Status>,
+}
+
+/// What the automatic sequence reads of the current session.
+pub(crate) struct RunView {
+    pub outcome: Option<Outcome>,
+    pub checkpoint: Option<String>,
+    pub stage: String,
+    pub folder: PathBuf,
 }
 
 struct MemoryComparison {
@@ -312,7 +324,41 @@ impl Launcher {
             keyboard_mouse: state.options.keyboard_mouse,
             report_ready: !is_running(&state) && state.latest_report.is_some(),
             run: state.run.as_ref().map(|run| run.status.clone()),
+            sequence: state.sequence.clone(),
         }
+    }
+
+    /// Starts an automatic sequence's bookkeeping; refused while anything runs.
+    pub(crate) fn begin_sequence(&self, status: crate::sequence::Status) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        ensure!(!is_running(&state), "Wait for the current session to finish.");
+        ensure!(
+            state.sequence.as_ref().is_none_or(|s| s.done),
+            "The automatic tests are already running."
+        );
+        state.sequence = Some(status);
+        Ok(())
+    }
+
+    /// Changes the sequence's status; returns what `f` returns.
+    pub(crate) fn update_sequence<R>(&self, f: impl FnOnce(&mut crate::sequence::Status) -> R) -> R {
+        let mut state = self.state.lock().unwrap();
+        f(state.sequence.get_or_insert_with(Default::default))
+    }
+
+    /// The current session, as the sequence needs it.
+    pub(crate) fn run_state(&self) -> Option<RunView> {
+        let state = self.state.lock().unwrap();
+        state.run.as_ref().map(|run| RunView {
+            outcome: run.status.outcome,
+            checkpoint: run.status.checkpoint.clone(),
+            stage: run.status.stage.clone(),
+            folder: run.folder.clone(),
+        })
+    }
+
+    pub(crate) fn runs_folder(&self) -> PathBuf {
+        self.base.join("runs")
     }
 
     pub fn game_folder(&self) -> Option<PathBuf> {
@@ -442,7 +488,11 @@ impl Launcher {
         } else {
             (state.options.clone(), safe_mode)
         };
-        let environment = options.environment(action, safe_mode, &self.base)?;
+        let mut environment = options.environment(action, safe_mode, &self.base)?;
+        // A tester run's own switches, last: over the safe preset too.
+        if let Some(test) = &test {
+            test.apply_environment(&mut environment)?;
+        }
         let options = if safe_mode { options.for_safe_retry() } else { options };
         let steps = action.steps(game.as_deref(), &options, file, &environment)?;
         let runs = self.base.join("runs");

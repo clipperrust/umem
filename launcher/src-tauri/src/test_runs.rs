@@ -10,7 +10,10 @@ use crate::session::Action;
 #[derive(Deserialize, Serialize)]
 pub(crate) struct TestGroup {
     title: String,
-    cases: Vec<TestRun>,
+    /// Run one after another by the automatic tests (`crate::sequence`).
+    #[serde(default)]
+    pub sequence: bool,
+    pub cases: Vec<TestRun>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -24,6 +27,10 @@ pub(crate) struct TestRun {
     pub safe: bool,
     #[serde(default, skip_serializing)]
     settings: Map<String, Value>,
+    /// Engine switches set after everything else, the safe preset too: a
+    /// string sets one, `null` removes it (the engine's own default).
+    #[serde(default, skip_serializing)]
+    environment: Map<String, Value>,
 }
 
 fn play_test() -> Action {
@@ -73,6 +80,29 @@ impl TestRun {
     }
 }
 
+impl TestRun {
+    /// Applies [`TestRun::environment`] to `environment`.
+    pub(crate) fn apply_environment(&self, environment: &mut crate::options::Environment) -> Result<()> {
+        for (key, value) in &self.environment {
+            ensure!(
+                key.starts_with("VICTORY_") && key != "VICTORY_GAME_DIR" && key != "VICTORY_NO_CONSOLE",
+                "{}: test switch {key} is not an engine switch",
+                self.id
+            );
+            match value {
+                Value::Null => {
+                    environment.remove(key);
+                }
+                Value::String(v) => {
+                    environment.insert(key.clone(), v.clone());
+                }
+                _ => anyhow::bail!("{}: test switch {key} must be a string or null", self.id),
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn report_name(folder: &Path) -> Option<String> {
     let name = folder.file_name()?.to_str()?.strip_prefix("guided-")?;
     let (id, _) = name.rsplit_once('-')?;
@@ -108,7 +138,10 @@ mod tests {
                 .environment(run.action, run.safe, Path::new("."))
                 .unwrap();
             assert_ne!(env.get("VICTORY_NO_MODS").map(String::as_str), Some("0"));
-            assert_eq!(options.hardware_ray_tracing, run.id == "rt-hardware");
+            assert_eq!(
+                options.hardware_ray_tracing,
+                matches!(run.id.as_str(), "rt-hardware" | "stability-6-hardware-rt")
+            );
             assert_eq!(options.keyboard_mouse, run.id != "controller-check");
         }
         let baseline = find("02-baseline").unwrap().options(&saved).unwrap();
@@ -117,6 +150,45 @@ mod tests {
             report_name(Path::new("runs/guided-03h-heap-spans-off-abc123")).as_deref(),
             Some("03h-heap-spans-off.txt")
         );
+    }
+
+    #[test]
+    fn stability_steps_bring_back_one_group_at_a_time_over_the_safe_preset() {
+        let saved = Options::default();
+        let env = |id: &str| {
+            let test = find(id).unwrap();
+            let mut env = test
+                .options(&saved)
+                .unwrap()
+                .environment(test.action, test.safe, Path::new("."))
+                .unwrap();
+            test.apply_environment(&mut env).unwrap();
+            env
+        };
+        let get = |e: &crate::options::Environment, k: &str| e.get(k).cloned();
+        let safe = env("stability-1-safe");
+        assert_eq!(get(&safe, "VICTORY_SUBRENDER_WORKERS").as_deref(), Some("5"));
+        assert_eq!(get(&safe, "VICTORY_TITLE_HOOKS").as_deref(), Some("0"));
+        assert_eq!(get(&safe, "VICTORY_INPUT_HOOKS").as_deref(), Some("0"));
+        let threads = env("stability-2-threads");
+        assert_eq!(get(&threads, "VICTORY_SUBRENDER_WORKERS"), None);
+        assert_eq!(get(&threads, "VICTORY_TITLE_HOOKS").as_deref(), Some("0"));
+        let hooks = env("stability-3-title-hooks");
+        assert_eq!(get(&hooks, "VICTORY_TITLE_HOOKS"), None);
+        assert_eq!(get(&hooks, "VICTORY_FINALS"), None);
+        assert_eq!(get(&hooks, "VICTORY_INPUT_HOOKS").as_deref(), Some("0"));
+        let input = env("stability-4-input");
+        assert_eq!(get(&input, "VICTORY_INPUT_HOOKS"), None);
+        // Mods stay out of every tester run.
+        assert_eq!(get(&input, "VICTORY_NO_MODS").as_deref(), Some("1"));
+        assert_eq!(get(&env("stability-6-hardware-rt"), "VICTORY_HOST_RT").as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn a_test_switch_must_be_an_engine_switch() {
+        let mut test = find("stability-2-threads").unwrap();
+        test.environment.insert("PATH".into(), Value::String("x".into()));
+        assert!(test.apply_environment(&mut Default::default()).is_err());
     }
 
     #[test]

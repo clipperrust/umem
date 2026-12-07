@@ -67,6 +67,8 @@ function render() {
     }
   } else if (active) {
     label = snapshot.run.testTitle || actionNames[snapshot.run.action];
+    const seq = snapshot.sequence;
+    if (seq && !seq.done) label = `Automatic step ${seq.current + 1} of ${seq.steps}: ${label}`;
     tone = "ready";
     instructions = snapshot.run.action === "prepare"
       ? "Leave this window open while umemVI prepares graphics for your PC."
@@ -135,6 +137,9 @@ function render() {
   const test = testerCases.get(testerSelect.value);
   const needsLearning = test?.action === "memoryApply" && !snapshot?.guidedComparisonReady;
   byId("tester-start").disabled = !test || !canRun || !snapshot?.shadersReady || needsLearning;
+  const sequenceRunning = Boolean(snapshot?.sequence && !snapshot.sequence.done);
+  byId("stability-start").disabled = !canRun || !snapshot?.shadersReady || sequenceRunning;
+  renderSequence(snapshot?.sequence);
   byId("tester-status").textContent = !test ? "" : !available
     ? "Test runs launch the game on Windows."
     : !gameReady ? "Choose the game folder before starting a test."
@@ -291,6 +296,53 @@ async function openTesterSuite() {
 function updateTesterCase() {
   byId("tester-instructions").textContent = testerCases.get(testerSelect.value)?.instructions || "";
   render();
+}
+
+const stepResults = {
+  survived: "survived",
+  crashed: "CRASHED",
+  endedEarly: "ended early",
+  stopped: "stopped",
+  notStarted: "did not start",
+};
+
+function renderSequence(seq) {
+  let box = byId("sequence-results");
+  if (!seq) {
+    if (box) box.hidden = true;
+    return;
+  }
+  if (!box) {
+    box = document.createElement("section");
+    box.id = "sequence-results";
+    box.setAttribute("aria-live", "polite");
+    byId("instructions").after(box);
+  }
+  box.hidden = false;
+  const rows = seq.rows
+    .map((r) => `${r.title}: ${stepResults[r.result] || r.result} after ${r.minutes.toFixed(1)} min${r.checkpoint ? ` (last checkpoint: ${r.checkpoint})` : ""}`)
+    .join("\n");
+  const head = seq.done
+    ? `Automatic tests done. Results table: ${seq.summary || "not written"}`
+    : `Automatic tests: step ${seq.current + 1} of ${seq.steps}, ${seq.minutes} minutes each.`;
+  const text = rows ? `${head}\n${rows}` : head;
+  if (box.textContent !== text) {
+    box.textContent = text;
+    box.style.whiteSpace = "pre-line";
+  }
+}
+
+function runStabilitySteps() {
+  const minutes = Number(byId("stability-minutes").value);
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 240) {
+    feedback("Choose between 1 and 240 minutes per step.");
+    return;
+  }
+  if (tester.open) tester.close();
+  details.open = false;
+  byId("log").textContent = "";
+  feedback("");
+  return perform("start_stability_tests", { minutes });
 }
 
 function runTesterCase(id) {
@@ -460,6 +512,7 @@ byId("tester-suite").addEventListener("click", openTesterSuite);
 byId("tester-close").addEventListener("click", () => tester.close());
 testerSelect.addEventListener("change", updateTesterCase);
 byId("tester-start").addEventListener("click", () => runTesterCase(testerSelect.value));
+byId("stability-start").addEventListener("click", runStabilitySteps);
 byId("help-close").addEventListener("click", () => help.close());
 byId("toggle-automatic-updates").addEventListener("click", () => runUpdateAction(async () => {
   const enabled = !update.automatic;

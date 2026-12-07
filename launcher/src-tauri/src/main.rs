@@ -2,6 +2,7 @@
 
 mod options;
 mod process;
+mod sequence;
 mod session;
 mod test_runs;
 mod updates;
@@ -76,6 +77,12 @@ fn tester_suite() -> Result<Vec<test_runs::TestGroup>, String> {
 fn start_tester_run(launcher: LauncherState<'_>, id: String) -> Result<(), String> {
     let test = test_runs::find(&id).map_err(message)?;
     launcher.inner().start_test(test).map_err(message)
+}
+
+/// Runs the stability steps one after another, each for `minutes`.
+#[tauri::command]
+fn start_stability_tests(launcher: LauncherState<'_>, minutes: u32) -> Result<(), String> {
+    sequence::start(launcher.inner(), minutes).map_err(message)
 }
 
 #[tauri::command]
@@ -268,6 +275,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             status,
+            start_stability_tests,
             choose_game,
             load_options,
             save_options,

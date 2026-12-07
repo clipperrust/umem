@@ -1,26 +1,141 @@
-# umemVI Windows tester guide
+# umemVI tester guide
 
-This guide is for the tester running umemVI on a Windows PC. The main test PC is the RTX 4060 with 16 GB of RAM. Do the tests in order:
+umemVI runs your own copy of the game on a Windows PC. This guide gets you from download to a first test in about 30 minutes, plus the one-time shader preparation. You don't need any technical knowledge for Parts 1 and 2.
 
-- **Tests 1 and 2** are essential.
-- **Tests 3 and 4** measure the changes that could make frames faster.
-- **Test 5** and the optional runs are worth doing if you have time.
+- **Part 1:** set up and play.
+- **Part 2:** the automatic stability test. This is the most useful thing you can send.
+- **Part 3:** detailed comparisons. Do these only if the developer asks.
 
-Every run is recorded and saved as a report. You don't need to write down FPS: the reports contain the timings.
+umemVI is a test build. Expect bugs, crashes and low frame rates (about 20–30 FPS on fast PCs). Every report helps.
 
-Before you start, note the installer's checksum or the commit named in its GitHub release notes, so each report can be matched to its build.
+## Part 1. Set up and play
 
-## Rules for every comparison
+### Step 1. Check your PC
 
-Open **Tester runs** from the umemVI home screen and choose the check you want to run. The launcher applies its preset for that session and suggests the matching report filename when you select **Save report**. Keep umemVI open between the memory learning and apply runs. The settings below also let you reproduce a test manually.
+| Part | Works | Notes |
+| --- | --- | --- |
+| Windows | Windows 10 or 11, 64-bit | |
+| Processor | Most from 2015 on (needs AVX2) | A recent 8-core CPU or better gives smoother play |
+| Graphics card | NVIDIA RTX 20, 30, 40 or 50 series; AMD Radeon RX 6000, 7000 or 9000 series | GTX 10 and 16 series and older Radeons can't run it (no mesh shaders). Intel Arc currently crashes after the menus |
+| Graphics memory (VRAM) | 8 GB minimum, 16 GB or more recommended | Below 16 GB, use the Series S profile (Step 4) |
+| System memory (RAM) | 16 GB minimum, 32 GB good, 64 GB best | With 16 GB, turn on **Use less memory** |
+| Disk | An SSD for the game files | A hard drive makes textures arrive very late |
+| Game files | Your own copy of the game, in one folder | The folder must contain `game_scarlett_master.exe` and `shaders.rpf` |
 
-- **Same conditions:** use the same save, the same 10-minute route, the same console profile and the same game settings.
-- **One change per run:** change only what the test says, then put it back before the next test.
-- **Fresh start:** restart Windows before each recorded run, and close other games and heavy apps.
-- **Save each report:** click **Save report** before starting another run. If a run closes during startup, include the last startup checkpoint shown in the session.
-- **Extra engine switches:** some tests use the **Extra engine switches** box at the bottom of Advanced. Type each switch on its own line, click **Save options**, and remove it again after that test.
+To check your graphics card and memory, press **Ctrl+Shift+Esc**, open **Performance**, and look at **GPU** (name and "Dedicated GPU memory") and **Memory** (total).
 
-## Optional hardware ray-tracing comparison
+Update your graphics driver first: [NVIDIA](https://www.nvidia.com/Download/index.aspx) or [AMD](https://www.amd.com/en/support/download/drivers.html). Old drivers are the most common cause of crashes at launch.
+
+### Step 2. Install umemVI
+
+1. Download **umemVI-Windows-x64-setup.exe** from the **Assets** list of the release you were given ([GitHub Releases](https://github.com/clipperrust/umem/releases)).
+2. Run it. If Windows shows "Windows protected your PC", click **More info → Run anyway**. The test builds are not signed.
+3. Keep the suggested location, choose **Simple (recommended)**, and leave **Open umemVI** checked. If Setup installs Microsoft WebView2, let it finish.
+4. In umemVI, click **Choose game folder** and pick the folder with `game_scarlett_master.exe` and `shaders.rpf`. If the game is on an external drive, connect it first and keep it connected.
+
+**NVIDIA cards only, once:**
+
+1. Find the umemVI install folder: open the Start menu, right-click **umemVI**, and choose **Open file location**. If that opens a shortcut, right-click it and choose **Open file location** again. Click the address bar and copy the path.
+2. Open the Start menu, type **PowerShell**, right-click it and choose **Run as administrator**.
+3. Type `cd "`, paste the path, type `"` and press Enter. Then run `.\victory.exe nvprofile`.
+
+It should print `the shader heap setting written` or `is set`. Without this, NVIDIA cards can crash with "device removed".
+
+### Step 3. Prepare the shaders (once, 5–20 minutes)
+
+Click **Help & tests → Prepare graphics** and wait for **Shaders are ready**. The PC will be busy while it works. You only need to do this again after a umemVI update. If the game stutters when you reach new places, run it once more after playing, which also prepares what your session used.
+
+### Step 4. Pick settings for your PC
+
+On the home screen, set **Use less memory** and **Keyboard and mouse**. For the rest, click **Advanced**, change the settings, then click **Save options**.
+
+| Your PC | Use less memory | Advanced → Console profile | Advanced → Output resolution |
+| --- | --- | --- | --- |
+| 16 GB RAM, or 8–12 GB VRAM | **On** | **Series S** | Console default |
+| 32 GB RAM and 12–16 GB VRAM | Off | **Series S** | Console default or 1920 × 1080 |
+| 32 GB RAM or more and 16 GB VRAM or more | Off | **Series X** | 1920 × 1080 or 2560 × 1440 |
+
+For an ultrawide or 1440p monitor, choose its resolution in **Output resolution** instead of in the game's own menu.
+
+Leave everything else at its default for your first runs. Settings marked **experimental** can make the game less stable.
+
+**Higher frame rates (optional, Series X profile):** turn on **PC upscaling → Quality** and choose **DLSS** (NVIDIA RTX) or **FSR** (any card) as the starting upscaler. **F4** in the game switches between them. Run **Prepare graphics** again after changing the profile or resolution.
+
+### Step 5. Play
+
+Click **Play**. The first start takes a few minutes, and controls stay locked until the shader counter at the top reaches 100%.
+
+| Key | What it does |
+| --- | --- |
+| **F10** | Settings menu: resolution, frame-rate cap, language, controls, button prompts |
+| **F9** | Performance panel: FPS, frame time, memory |
+| **F4** | Upscaler menu (DLSS/FSR) when PC upscaling is on |
+| **F7** | First-person view |
+| **Alt+Enter** | Borderless full screen and back |
+| Click the window | Captures the mouse for keyboard and mouse play |
+
+**Controllers:** Xbox controllers work as usual. A PlayStation DualShock 4, DualSense or DualSense Edge works over USB or Bluetooth, with PlayStation button prompts. Close Steam Input and DS4Windows first, or every press counts twice.
+
+Quit through the game's own menu so the session is saved properly.
+
+### If something goes wrong
+
+| What you see | Try this |
+| --- | --- |
+| The launcher says the game folder is wrong | Pick the folder that directly contains `game_scarlett_master.exe` and `shaders.rpf`, not a folder above it |
+| Nothing happens, or the game closes at launch | Update the graphics driver, restart Windows, then use **Help & tests → Try safer settings** |
+| "Device removed", or the screen goes black then the game closes | NVIDIA: do the PowerShell step in Step 2. AMD RX 9000: delete the shader cache (paste `%LOCALAPPDATA%\VIctory\cache` into the File Explorer address bar and delete that folder), then prepare shaders again. Then **Try safer settings** |
+| Crashes after 5–10 minutes | You are probably out of memory. Turn **Use less memory** on and use **Series S**. Close the browser and other apps |
+| Long stutters in new places | Normal on the first visit. Run **Prepare graphics** again after playing |
+| Textures arrive late or blurry | Move the game files to an SSD |
+| Keys or buttons do nothing at the start | Wait for the shader counter to reach 100% |
+| The mouse doesn't turn the camera | Click inside the game window. Check **Keyboard and mouse** is on |
+| Every button press happens twice | Close Steam Input and DS4Windows |
+| Very low FPS | Use **Series S**, console default resolution, and leave experimental options off |
+
+For anything else, click **Save report** right after it happens and send it (Part 2, "Send your results").
+
+## Part 2. The automatic stability test
+
+This test finds out which part of umemVI causes crashes. It runs six short sessions one after another, each with a bit more of umemVI turned on, and stops each one by itself. You only have to load your save in each session.
+
+1. Do Steps 1–4 above and make sure **Prepare graphics** has finished.
+2. Click **Help & tests → Tester runs**. Under **Stability (automatic)**, set **Minutes per step** (30 is best, 10 is fine if you're short on time) and click **Run all stability steps**.
+3. Each time the game opens, load the same save and play or drive around the open world. Steps 1–3 have no F10 menu or mouse camera, so use a controller there, or let the character stand in a busy street.
+4. When a step's time is up, umemVI closes the game and opens the next one. If the game crashes, the next step starts by itself. Click **Stop session** only to end the whole test.
+5. When all six steps are done, the launcher shows the results and the path of the table, for example `runs\stability-1765100000.txt`.
+
+The whole test takes about 3 hours at 30 minutes per step, or 1 hour at 10 minutes.
+
+### Send your results
+
+Send these to the developer (a GitHub issue on the release page, or wherever you were invited):
+
+1. The `stability-….txt` table.
+2. Your logs and crash files, zipped. Paste `%LOCALAPPDATA%\VIctory` into the File Explorer address bar, then select:
+   - the `runs` folder (each session's logs), and
+   - inside `data`, the folder that contains `crashes.log` and `dumps` (crash details).
+
+   Right-click the selection and choose **Send to → Compressed (zipped) folder**. Don't include the `cache` folder: it is large and not needed.
+3. One line about your PC: CPU, graphics card, VRAM, RAM, Windows version and graphics driver version.
+4. Anything you noticed: flicker, missing objects, wrong lighting, stutters or freezes, with where and when.
+
+The reports can contain folder paths from your PC, such as your Windows user name. Look through them before posting publicly if that matters to you.
+
+## Part 3. Detailed tests (only if the developer asks)
+
+These runs compare one setting at a time. Open **Help & tests → Tester runs** and pick the named test: the launcher applies the right preset and suggests the report name when you click **Save report**. The tables below also let you set them up by hand.
+
+Rules for every comparison:
+
+- Use the same save, the same 10-minute route, the same profile and the same in-game settings.
+- Change only what the test says, then put it back.
+- Restart Windows before each recorded run and close other games and heavy apps.
+- Click **Save report** before starting the next run.
+- Some tests use **Advanced → Extra engine switches**: one switch per line. Click **Save options**, and remove the switch after that test.
+- Note the installer checksum or the commit named in the release notes, so each report can be matched to its build.
+
+### Hardware ray-tracing comparison
 
 1. Play with your usual settings and take a screenshot where you can see a shadow, indirect light on a wall and a reflection. Save your location and close the game and launcher.
 2. Open the launcher settings, turn on **Hardware ray tracing (tester build)** and play again. This sets `VICTORY_HOST_RT=1` for the engine.
@@ -28,40 +143,7 @@ Open **Tester runs** from the umemVI home screen and choose the check you want t
 4. Send both session logs, both screenshots, your GPU model and driver version. The RT log should include `shader replacements loaded` and `shader replaced` as effects appear. Include any `shader replacement unavailable`, `shader replacement refused`, `host pipeline refused`, or dropped-dispatch lines. If the game closes early, send that session log too.
 5. Turn **Hardware ray tracing (tester build)** off after the comparison.
 
-## Install and choose the game folder
-
-1. Use the setup file supplied for this test. If it was shared as a GitHub release, download **umemVI-Windows-x64-setup.exe** from that release's **Assets** ([GitHub Releases](https://github.com/clipperrust/umem/releases)). Use the release link you were given.
-2. Close any running launcher and run the installer. If you’re moving from VIctory Launcher, install umemVI manually and keep your app data if you uninstall the previous launcher.
-   - Keep the suggested location.
-   - Choose **Simple (recommended)**.
-   - Leave **Open umemVI** checked.
-   - If Setup installs Microsoft WebView2, let it finish.
-3. Connect the external SSD that holds the game and leave it connected while testing.
-4. When asked, click **Choose game folder** and pick the folder that contains `game_scarlett_master.exe` and `shaders.rpf`. Keep the game archives in that folder.
-5. NVIDIA cards only, once: open the Start menu, type **PowerShell**, choose **Run as administrator**, then run `cd "<the folder umemVI was installed in>"` and `.\victory.exe nvprofile`. It should print `the shader heap setting written` or `is set`. This driver setting is needed by the game on NVIDIA; the game also tries it at each start, but without administrator rights it can only report that it is missing.
-
-**Advanced** on the Simple home screen opens every setting. In the Advanced view the same button is called **Engine settings**, and **Switch to Simple** goes back. This guide uses the Simple view.
-
-## Check a controller
-
-An Xbox controller works as usual.
-
-For a DualShock 4 or DualSense, connect it with a USB data cable or pair it in Windows Bluetooth settings. Steam Input and DS4Windows also present the pad as an Xbox controller, which doubles every press, so close them first. The buttons map like this:
-
-| PlayStation | Acts as |
-| --- | --- |
-| Cross | A |
-| Circle | B |
-| Square | X |
-| Triangle | Y |
-| Options | Menu |
-| Share/Create | View |
-
-Also try the D-pad, both sticks and stick clicks, L1/R1, and a light press on L2/R2.
-
-If anything behaves differently, send the controller model, whether it was USB or Bluetooth, the button pressed, and what happened.
-
-## Baseline settings
+### Baseline settings
 
 Set these before Test 1 and come back to them after each test. Click **Save options** after any change in Advanced.
 
@@ -82,7 +164,7 @@ Set these before Test 1 and come back to them after each test. Click **Save opti
 | Advanced → Diagnostics | **Memory diagnostics**, **Graphics and allocator census**, **Measure GPU passes**, **Allocator tracing**, **Detailed logs** | **Off** |
 | Advanced | **Extra engine switches** | Empty |
 
-## Test 1. Prepare graphics and check the game opens
+### Test 1. Prepare graphics and check the game opens
 
 1. Open **Help & tests → Prepare graphics** (**Prepare shaders** in the Advanced view). Leave the launcher open until it says **Shaders are ready**. The launcher picks how many shaders to prepare at once from your CPU and free memory, so the PC may be busy for a while.
 2. Click **Play**. Load the save you'll use for testing and spend a few minutes in the open world. Check that you can move around and that the scene looks right. Quit through the game menu.
@@ -95,7 +177,7 @@ The first time you see a new effect or area, the game can still pause briefly wh
 - **The game won't open or load the save:** save `01-startup.txt`.
 - **Crash or black screen at launch:** run **Help & tests → Try safer settings** once and save `01-safer-settings.txt`.
 
-## Test 2. Baseline play test
+### Test 2. Baseline play test
 
 This run is the reference for every comparison that follows.
 
@@ -106,7 +188,7 @@ This run is the reference for every comparison that follows.
 
 **If it crashes or freezes,** save whatever report you can get and note where it happened and how long you had been playing. If the game stays frozen, use **Stop session** in the launcher.
 
-## Test 3. Faster frames
+### Test 3. Faster frames
 
 Each row is one recorded run of the Test 2 route with **one** change from the baseline. Start with the first three rows; they are the most likely to help.
 
@@ -123,7 +205,7 @@ Each row is one recorded run of the Test 2 route with **one** change from the ba
 
 Note any visual difference from the baseline, even a small one.
 
-## Test 4. Upscaling and frame generation
+### Test 4. Upscaling and frame generation
 
 These runs use **Series X** at a lower output resolution, so they aren't compared with the Series S baseline. Start with 4a, and compare each run with it.
 
@@ -141,7 +223,7 @@ These runs use **Series X** at a lower output resolution, so they aren't compare
 
 Note any smearing, ghosting, flicker, missing frames or blurry HUD. Afterwards, set everything back to the baseline settings and run **Prepare graphics** again.
 
-## Test 5. Memory sharing
+### Test 5. Memory sharing
 
 These options let the game and the graphics card share memory instead of copying it. They need **Wait for GPU submissions**, which changes frame pacing, so this test has its own reference run (5a).
 
@@ -164,9 +246,9 @@ When finished, turn **Wait for GPU submissions** and **Share memory without wait
 
 8. Recording threads: the game now records on eight threads, which Windows places freely. In the log, look for the line that starts `recording threads: 8` (a line saying `the title keeps its 5` means the patch was refused: send the log). To compare, set **Game threads → Console layout**, add `VICTORY_SUBRENDER_WORKERS=5` under **Extra engine switches**, play the same route and save `05g-five-threads.txt`. Compare it with `02-baseline.txt`, then remove the setting and set **Game threads** back to the default.
 
-## Optional runs
+### Optional runs
 
-### Map graphics calls for the native port
+#### Map graphics calls for the native port
 
 After Test 2 succeeds, return to its settings and turn on **Advanced →
 Diagnostics → Graphics and allocator census**. Use **Record a play test**
@@ -196,7 +278,7 @@ For slower PCs, **Graphics preparation workers → Up to 2** caps the work
 done by **Prepare graphics**. To compare preparation times, use matching
 cache states. Leave it at **Automatic** for the baseline.
 
-### Check for duplicate graphics work
+#### Check for duplicate graphics work
 
 In **Advanced**, set **Identical pipeline reuse** to **Measure duplicates**.
 Use **Record a play test** on the same warmed save and route as Test 2. Save
@@ -207,7 +289,7 @@ startup time, stutter, and peak process memory with Test 2. Include any changes
 to lighting, objects, or effects in the report. Set the option back to **Off**
 after the comparison.
 
-### Measure GPU passes in the open world
+#### Measure GPU passes in the open world
 
 Start from the Test 2 settings. In **Advanced → Diagnostics**, turn on
 **Measure GPU passes**, save, and use **Play**. Load the same warmed save and
@@ -217,7 +299,7 @@ rank shader groups by sampled GPU time. `GPU pass sample coverage` shows how
 much was timed and how much hit the sample limits. Turn the option back off
 before repeating an FPS test.
 
-### Check one upload arena
+#### Check one upload arena
 
 Start from the Test 2 settings and keep **Unified memory** on **Automatic**.
 In **Advanced → Performance and memory**, turn on **Check upload memory (test only)**.
@@ -229,7 +311,7 @@ the selected arena, when allocations were reused, and how many staged bytes
 overlapped known writes. Use separate runs for this check and GPU pass timing.
 Turn the option back off after saving the report.
 
-### Engine switches the developer may ask for
+#### Engine switches the developer may ask for
 
 Run these only when asked. Each one goes in **Extra engine switches**, alone, for one recorded run of the Test 2 route:
 
@@ -253,12 +335,12 @@ VICTORY_CARD_SPANS=1
 
 This run is slower than normal, so it is only used for the breakdown.
 
-### Sharing pipelines and comparing GPU waits
+#### Sharing pipelines and comparing GPU waits
 
 - **Pipeline list:** **Testing tools → Export pipeline list** saves the effects your sessions used. Send the file if asked. **Import pipeline list** loads one from another tester; run **Prepare graphics** afterwards.
 - **Compare GPU waits:** the developer will send separate steps for capturing a frame. Recording a frame in the open world can currently end the game, so don't try it without those steps. With a captured frame, **Testing tools → Compare GPU waits** replays it both ways and writes a report and two images to the capture folder. Save the report as `14-compare-gpu-waits.txt` and send the images too.
 
-## What to send back
+### What to send back from these tests
 
 - All saved `.txt` reports, with their names unchanged.
 - The installer checksum or release commit.
