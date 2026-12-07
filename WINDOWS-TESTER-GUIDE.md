@@ -43,13 +43,13 @@ It should print `the shader heap setting written` or `is set`. Without this, NVI
 
 ### Step 3. Prepare the shaders (once, 5–20 minutes)
 
-Click **Help & tests → Prepare graphics** and wait for **Shaders are ready**. The PC will be busy while it works. You only need to do this again after a umemVI update. If the game stutters when you reach new places, run it once more after playing, which also prepares what your session used.
+Click **Prepare graphics** on the home screen and wait for **Shaders are ready**. The PC will be busy while it works. You only need to do this again after a umemVI update. If the game stutters when you reach new places, run it once more after playing, which also prepares what your session used.
 
 ### Step 4. Pick settings for your PC
 
-On the home screen, set **Use less memory** and **Keyboard and mouse**. For the rest, click **Advanced**, change the settings, then click **Save options**.
+On the home screen, set **Use less memory** and **Keyboard and mouse**. For the rest, click **Settings**, change the settings, then click **Save options**.
 
-| Your PC | Use less memory | Advanced → Console profile | Advanced → Output resolution |
+| Your PC | Use less memory | Settings → Console profile | Settings → Output resolution |
 | --- | --- | --- | --- |
 | 16 GB RAM, or 8–12 GB VRAM | **On** | **Series S** | Console default |
 | 32 GB RAM and 12–16 GB VRAM | Off | **Series S** | Console default or 1920 × 1080 |
@@ -85,7 +85,7 @@ Quit through the game's own menu so the session is saved properly.
 | What you see | Try this |
 | --- | --- |
 | The launcher says the game folder is wrong | Pick the folder that directly contains `game_scarlett_master.exe` and `shaders.rpf`, not a folder above it |
-| Nothing happens, or the game closes at launch | Update the graphics driver, restart Windows, then use **Help & tests → Try safer settings** |
+| Nothing happens, or the game closes at launch | Update the graphics driver, restart Windows, then use **Help → Try safer settings** |
 | "Device removed", or the screen goes black then the game closes | NVIDIA: do the PowerShell step in Step 2. AMD RX 9000: delete the shader cache (paste `%LOCALAPPDATA%\VIctory\cache` into the File Explorer address bar and delete that folder), then prepare shaders again. Then **Try safer settings** |
 | Crashes after 5–10 minutes | You are probably out of memory. Turn **Use less memory** on and use **Series S**. Close the browser and other apps |
 | Long stutters in new places | Normal on the first visit. Run **Prepare graphics** again after playing |
@@ -102,7 +102,7 @@ For anything else, click **Save report** right after it happens and send it (Par
 This test finds out which part of umemVI causes crashes. It runs six short sessions one after another, each with a bit more of umemVI turned on, and stops each one by itself. You only have to load your save in each session.
 
 1. Do Steps 1–4 above and make sure **Prepare graphics** has finished.
-2. Click **Help & tests → Tester runs**. Under **Stability (automatic)**, set **Minutes per step** (30 is best, 10 is fine if you're short on time) and click **Run all stability steps**.
+2. Click **Tester runs** under Tools. Under **Stability (automatic)**, set **Minutes per step** (30 is best, 10 is fine if you're short on time) and click **Run all stability steps**.
 3. Each time the game opens, load the same save and play or drive around the open world. Steps 1–3 have no F10 menu or mouse camera, so use a controller there, or let the character stand in a busy street.
 4. When a step's time is up, umemVI closes the game and opens the next one. If the game crashes, the next step starts by itself. Click **Stop session** only to end the whole test.
 5. When all six steps are done, the launcher shows the results and the path of the table, for example `runs\stability-1765100000.txt`.
@@ -133,7 +133,7 @@ The reports can contain folder paths from your PC, such as your Windows user nam
 
 ## Part 3. Detailed tests (only if the developer asks)
 
-These runs compare one setting at a time. Open **Help & tests → Tester runs** and pick the named test: the launcher applies the right preset and suggests the report name when you click **Save report**. The tables below also let you set them up by hand.
+These runs compare one setting at a time. Open **Tester runs** under Tools and pick the named test: the launcher applies the right preset and suggests the report name when you click **Save report**. The tables below also let you set them up by hand.
 
 Rules for every comparison:
 
@@ -141,7 +141,7 @@ Rules for every comparison:
 - Change only what the test says, then put it back.
 - Restart Windows before each recorded run and close other games and heavy apps.
 - Click **Save report** before starting the next run.
-- Some tests use **Advanced → Extra engine switches**: one switch per line. Click **Save options**, and remove the switch after that test.
+- Some tests use **Settings → Extra engine switches**: one switch per line. Click **Save options**, and remove the switch after that test.
 - Note the installer checksum or the commit named in the release notes, so each report can be matched to its build.
 
 ### Hardware ray-tracing comparison
@@ -154,28 +154,28 @@ Rules for every comparison:
 
 ### Baseline settings
 
-Set these before Test 1 and come back to them after each test. Click **Save options** after any change in Advanced.
+Set these before Test 1 and come back to them after each test. Click **Save options** after any change in Settings.
 
 | Where | Setting | Choose |
 | --- | --- | --- |
 | Home screen | **Use less memory** | **On** (this is the 16 GB test) |
 | Home screen | **Keyboard and mouse** | Your choice, kept the same for every run |
-| Advanced → Graphics | **Console profile** | **Series S** |
-| Advanced → Graphics | **Prepare shaders for** | **This PC** |
-| Advanced → Graphics | **Output resolution** | **Console default** |
-| Advanced → Graphics | **PC upscaling**, **Frame generation** | **Off** |
-| Advanced → Graphics | **Ray-traced lighting**, **NVIDIA Wave64 shaders**, **Allow up to 60 FPS** | **Off** |
-| Advanced → Graphics | **Performance overlay** | Optional; it doesn't change the results |
-| Advanced → Performance and memory | **Game threads** | **Game default** |
-| Advanced → Performance and memory | **Unified memory** | **Automatic** |
-| Advanced → Performance and memory | **Read-only GPU memory** | **Off** |
-| Advanced → Performance and memory | Every other checkbox (**Renderer patches**, **Reduce GPU waits**, **Wait for GPU submissions**, **Faster small GPU readbacks**, the memory sharing and cache options, **Trace shared memory**, **Check upload memory**, **Keep draw counters on the GPU**, **Texture cache**, **RTX residency preset**, **Reduce graphics cleanup pauses**, **Shorter pauses for new graphics effects**) | **Off** |
-| Advanced → Diagnostics | **Memory diagnostics**, **Graphics and allocator census**, **Measure GPU passes**, **Allocator tracing**, **Detailed logs** | **Off** |
-| Advanced | **Extra engine switches** | Empty |
+| Settings → Graphics | **Console profile** | **Series S** |
+| Settings → Graphics | **Prepare shaders for** | **This PC** |
+| Settings → Graphics | **Output resolution** | **Console default** |
+| Settings → Graphics | **PC upscaling**, **Frame generation** | **Off** |
+| Settings → Graphics | **Ray-traced lighting**, **NVIDIA Wave64 shaders**, **Allow up to 60 FPS** | **Off** |
+| Settings → Graphics | **Performance overlay** | Optional; it doesn't change the results |
+| Settings → Performance and memory | **Game threads** | **Game default** |
+| Settings → Performance and memory | **Unified memory** | **Automatic** |
+| Settings → Performance and memory | **Read-only GPU memory** | **Off** |
+| Settings → Performance and memory | Every other checkbox (**Renderer patches**, **Reduce GPU waits**, **Wait for GPU submissions**, **Faster small GPU readbacks**, the memory sharing and cache options, **Trace shared memory**, **Check upload memory**, **Keep draw counters on the GPU**, **Texture cache**, **RTX residency preset**, **Reduce graphics cleanup pauses**, **Shorter pauses for new graphics effects**) | **Off** |
+| Settings → Diagnostics | **Memory diagnostics**, **Graphics and allocator census**, **Measure GPU passes**, **Allocator tracing**, **Detailed logs** | **Off** |
+| Settings | **Extra engine switches** | Empty |
 
 ### Test 1. Prepare graphics and check the game opens
 
-1. Open **Help & tests → Prepare graphics** (**Prepare shaders** in the Advanced view). Leave the launcher open until it says **Shaders are ready**. The launcher picks how many shaders to prepare at once from your CPU and free memory, so the PC may be busy for a while.
+1. Open **Prepare graphics** on the home screen. Leave the launcher open until it says **Shaders are ready**. The launcher picks how many shaders to prepare at once from your CPU and free memory, so the PC may be busy for a while.
 2. Click **Play**. Load the save you'll use for testing and spend a few minutes in the open world. Check that you can move around and that the scene looks right. Quit through the game menu.
 3. Run **Prepare graphics** once more. This builds the graphics pipelines the game used during that session.
 
@@ -184,14 +184,14 @@ The first time you see a new effect or area, the game can still pause briefly wh
 **If something goes wrong:**
 - **Preparation fails:** click **Save report** and save `01-graphics-preparation.txt`.
 - **The game won't open or load the save:** save `01-startup.txt`.
-- **Crash or black screen at launch:** run **Help & tests → Try safer settings** once and save `01-safer-settings.txt`.
+- **Crash or black screen at launch:** run **Help → Try safer settings** once and save `01-safer-settings.txt`.
 
 ### Test 2. Baseline play test
 
 This run is the reference for every comparison that follows.
 
 1. Restart Windows and confirm **Use less memory** is on.
-2. Select **Help & tests → Record a play test → Start play test**. **Record a memory test** on the Advanced home screen starts the same test.
+2. Select **Help → Record a play test → Start play test**. **Record a memory test** on the Advanced home screen starts the same test.
 3. Load your save. Once you can control the character in the open world, start a timer and play for **10 minutes**. Use a route you can repeat, and write down where it starts and ends.
 4. Quit through the game menu, click **Save report**, and save `02-baseline.txt`.
 
@@ -259,7 +259,7 @@ When finished, turn **Wait for GPU submissions** and **Share memory without wait
 
 #### Map graphics calls for the native port
 
-After Test 2 succeeds, return to its settings and turn on **Advanced →
+After Test 2 succeeds, return to its settings and turn on **Settings →
 Diagnostics → Graphics and allocator census**. Use **Record a play test**
 from the same warmed save and play for at least two minutes in the open world.
 Quit through the game menu and use **Save report** to save `native-callers.txt`.
@@ -289,7 +289,7 @@ cache states. Leave it at **Automatic** for the baseline.
 
 #### Check for duplicate graphics work
 
-In **Advanced**, set **Identical pipeline reuse** to **Measure duplicates**.
+In **Settings**, set **Identical pipeline reuse** to **Measure duplicates**.
 Use **Record a play test** on the same warmed save and route as Test 2. Save
 the report as `17-pipeline-duplicates.txt`. If the report's `ready pipeline
 reuse` line shows frequent `exact_matches` relative to `checked`, repeat the
@@ -300,7 +300,7 @@ after the comparison.
 
 #### Measure GPU passes in the open world
 
-Start from the Test 2 settings. In **Advanced → Diagnostics**, turn on
+Start from the Test 2 settings. In **Settings → Diagnostics**, turn on
 **Measure GPU passes**, save, and use **Play**. Load the same warmed save and
 play the usual open-world route for two minutes. Quit through the game menu
 and use **Save report** to save `19-gpu-passes.txt`. The `GPU pass cost` lines
@@ -311,7 +311,7 @@ before repeating an FPS test.
 #### Check one upload arena
 
 Start from the Test 2 settings and keep **Unified memory** on **Automatic**.
-In **Advanced → Performance and memory**, turn on **Check upload memory (test only)**.
+In **Settings → Performance and memory**, turn on **Check upload memory (test only)**.
 Save and use **Play** on the same warmed save. Follow the usual route for two
 minutes, quit through the game menu, then save `20-upload-feed-check.txt`
 using **Save report**.

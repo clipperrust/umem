@@ -7,19 +7,18 @@
     <link rel="stylesheet" href="./launcher.css">
     <script type="module" src="./launcher.js"></script>
   </head>
-  <body>
+  <body class="launcher-page">
     <header class="topbar">
       <div class="shell topbar-inner">
         <div class="brand"><span class="brand-icon" aria-hidden="true">VI</span><span>umemVI</span></div>
-        <div class="topbar-actions">
-          <button class="quiet" id="switch-view" type="button" aria-controls="technical-tools" hidden>Switch to Advanced</button>
-          <button class="quiet" id="tester-suite" type="button" disabled>Tester runs</button>
-          <button class="quiet" id="advanced" type="button" disabled>Advanced</button>
-          <button class="quiet" id="help" type="button" disabled>Help &amp; tests</button>
-        </div>
+        <nav class="topbar-actions" aria-label="Launcher">
+          <button class="quiet settings-entry" id="advanced" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" disabled>Settings <kbd id="settings-key" aria-hidden="true">Ctrl K</kbd></button>
+          <button class="quiet" id="help" type="button" aria-haspopup="dialog" disabled>Help</button>
+          <button class="quiet update-entry" id="open-updates" type="button" aria-haspopup="dialog" disabled><span class="update-dot" aria-hidden="true"></span>Updates</button>
+        </nav>
       </div>
     </header>
-    <main class="shell">
+    <main class="shell launcher-main">
       <div class="launch-grid">
         <section class="launch-card" aria-labelledby="headline">
           <div class="launch-content">
@@ -37,7 +36,7 @@
               <span class="label">Game folder</span>
               <span id="folder-path" class="folder-path">No folder selected</span>
             </div>
-            <button class="quiet" id="change-folder" type="button" hidden>Change</button>
+            <button class="quiet" id="change-folder" type="button" aria-label="Change game folder" hidden>Change</button>
           </div>
         </section>
 
@@ -45,32 +44,22 @@
           <h2 id="tools-title">Quick settings</h2>
           <label class="quick-option">
             <span class="setting-icon memory-icon" aria-hidden="true"></span>
-            <span><strong>Use less memory</strong><small>Try this on a PC with 16 GB of RAM. Some textures may take longer to load.</small></span>
+            <span><strong>Use less memory</strong><small>For PCs with 16 GB of RAM. Some textures may load later.</small></span>
             <input id="quick-memory" type="checkbox" role="switch" disabled>
           </label>
           <label class="quick-option">
             <span class="setting-icon keyboard-icon" aria-hidden="true"></span>
-            <span><strong>Keyboard and mouse</strong><small>Mouse and keyboard only. Click the game window to capture the mouse. F10 opens the settings menu.</small></span>
+            <span><strong>Keyboard and mouse</strong><small>Ignore controllers. Click inside the game window to capture the mouse.</small></span>
             <input id="quick-input" type="checkbox" role="switch" disabled>
           </label>
+          <p class="quick-note">Quick settings save automatically.</p>
           <p class="preview-note" id="preview-note" hidden>Choose a folder and try the settings here. The game runs on Windows.</p>
-          <a class="guide-link" href="./guide.html"><span>Launcher guide</span><span aria-hidden="true">→</span></a>
         </aside>
       </div>
 
       <p class="notice" id="error" role="alert" hidden></p>
       <p class="notice" id="feedback" role="status" hidden></p>
       <p class="notice update-notice" id="update-notice" role="status" hidden></p>
-
-      <section class="technical-tools" id="technical-tools" aria-labelledby="technical-title" hidden>
-        <h2 id="technical-title">Testing tools</h2>
-        <div class="technical-grid">
-          <div class="setting tool-setting"><button class="quiet" id="advanced-prepare" type="button" aria-describedby="advanced-prepare-note" disabled>Prepare shaders</button><small id="advanced-prepare-note">Build the shaders and saved pipelines before playing.</small></div>
-          <div class="setting tool-setting"><button class="quiet" id="advanced-test" type="button" disabled>Record a detailed test</button><small>Run the game with extra graphics and memory logging.</small></div>
-          <div class="setting tool-setting"><button class="quiet" id="advanced-memory-test" type="button" disabled>Record a memory test</button><small>Measure memory use, Windows paging, and frame times.</small></div>
-          <div class="setting tool-setting"><button class="quiet" id="advanced-logs" type="button" disabled>Open all session folders</button><small>Find the logs from previous games and tests.</small></div>
-        </div>
-      </section>
 
       <section class="session" id="session" aria-labelledby="session-title" hidden>
         <div class="session-header">
@@ -79,9 +68,12 @@
             <p id="session-status"></p>
             <p id="session-checkpoint" hidden></p>
           </div>
-          <button class="quiet" id="continue-comparison" type="button" hidden>Start apply run →</button>
-          <button class="quiet" id="save-report" type="button" hidden>Save report</button>
+          <div class="session-actions">
+            <button class="quiet" id="continue-comparison" type="button" hidden>Start apply run →</button>
+            <button class="primary" id="save-report" type="button" hidden>Save report</button>
+          </div>
         </div>
+        <p id="sequence-results" role="status" hidden></p>
         <details id="details">
           <summary>Technical details</summary>
           <button class="quiet" id="session-logs" type="button">Open session folder</button>
@@ -89,19 +81,60 @@
         </details>
       </section>
 
+      <section class="launch-tools" aria-labelledby="launch-tools-title">
+        <header class="tool-heading">
+          <h2 id="launch-tools-title">Tools</h2>
+          <button class="quiet" id="switch-view" type="button" aria-controls="technical-tools" hidden>Show advanced tools</button>
+        </header>
+        <div class="shortcut-grid">
+          <button class="shortcut" id="home-prepare" type="button" disabled>
+            <span class="shortcut-icon prepare-icon" aria-hidden="true"></span>
+            <span><strong>Prepare graphics</strong><small id="home-prepare-note">Choose a game folder first.</small></span>
+            <span class="shortcut-arrow" aria-hidden="true">→</span>
+          </button>
+          <button class="shortcut" id="tester-suite" type="button" aria-haspopup="dialog" disabled>
+            <span class="shortcut-icon test-icon" aria-hidden="true"></span>
+            <span><strong>Tester runs</strong><small>Start with a preset for startup, performance, or stability.</small></span>
+            <span class="shortcut-arrow" aria-hidden="true">→</span>
+          </button>
+          <a class="shortcut" href="./guide.html">
+            <span class="shortcut-icon guide-icon" aria-hidden="true"></span>
+            <span><strong>Launcher guide</strong><small>Get set up or look up any option.</small></span>
+            <span class="shortcut-arrow" aria-hidden="true">→</span>
+          </a>
+        </div>
+      </section>
+
+      <section class="technical-tools" id="technical-tools" aria-labelledby="technical-title" hidden>
+        <h2 id="technical-title">Advanced tools</h2>
+        <div class="technical-grid">
+          <div class="setting tool-setting"><button class="quiet" id="advanced-test" type="button" disabled>Record a detailed test</button><small>Run the game with extra graphics and memory logging.</small></div>
+          <div class="setting tool-setting"><button class="quiet" id="advanced-memory-test" type="button" disabled>Record a memory test</button><small>Measure memory use, Windows paging, and frame times.</small></div>
+          <div class="setting tool-setting"><button class="quiet" id="advanced-logs" type="button" disabled>Open all session folders</button><small>Find the logs from previous games and tests.</small></div>
+        </div>
+      </section>
     </main>
 
     <dialog id="tester-dialog" aria-labelledby="tester-title">
-      <header class="settings-heading"><h2 id="tester-title">Tester runs</h2><p>Each run uses a temporary preset. For comparisons, use the same save, route and in-game settings. Quit the game normally and click Save report.</p></header>
+      <header class="settings-heading"><h2 id="tester-title">Tester runs</h2><p>Presets apply for one run. Use the same save and route to compare results.</p></header>
       <div class="settings-body">
+        <div class="preset-picks" role="group" aria-label="Common tests">
+          <button class="quiet" type="button" data-preset="01-startup" aria-pressed="false"><strong>Check startup</strong><small>Reach the open world</small></button>
+          <button class="quiet" type="button" data-preset="02-baseline" aria-pressed="false"><strong>Series S baseline</strong><small>Record a reference run</small></button>
+          <button class="quiet" type="button" data-preset="long-session-memory" aria-pressed="false"><strong>Long session</strong><small>Track memory and stutter</small></button>
+        </div>
+        <label class="setting search-field"><span>Find a test</span><input type="search" id="tester-search" placeholder="Search by name, feature, or preset ID" autocomplete="off"></label>
         <label class="setting"><span>Choose a test</span><select id="tester-case"></select></label>
-        <p id="tester-instructions"></p>
+        <p class="test-instructions" id="tester-instructions"></p>
         <p id="tester-status" role="status"></p>
         <fieldset class="setting" id="stability-auto">
           <legend>Stability (automatic)</legend>
-          <p>Runs every stability step one after another and stops each after the time below. Load your save in each step; umemVI writes a results table when they are done.</p>
-          <label class="setting"><span>Minutes per step</span><input id="stability-minutes" type="number" min="1" max="240" value="30"></label>
-          <button class="quiet" id="stability-start" type="button" disabled>Run all stability steps</button>
+          <p>Load the same save in each step. umemVI moves to the next step and writes a results table when the sequence finishes.</p>
+          <div class="stability-controls">
+            <label class="setting"><span>Minutes per step</span><input id="stability-minutes" type="number" min="1" max="240" value="30" required></label>
+            <button class="quiet" id="stability-start" type="button" disabled>Run all stability steps</button>
+          </div>
+          <output id="stability-estimate" for="stability-minutes"></output>
         </fieldset>
       </div>
       <div class="settings-footer dialog-actions">
@@ -117,8 +150,14 @@
         <div class="help-option"><button class="quiet" id="prepare" type="button" disabled>Prepare graphics</button><p id="prepare-note">Do this before playing if the game stutters while loading new areas. It may take several minutes.</p></div>
         <div class="help-option"><button class="quiet" id="memory-test" type="button" disabled>Record a play test</button><p>Play for about ten minutes and quit from the game menu. The report includes memory use and frame timing.</p></div>
         <div class="help-option"><button class="quiet" id="help-report" type="button" disabled>Save latest report</button><p>Save one text file to send to whoever is helping you. It may contain local file paths.</p></div>
-        <section class="help-option" aria-labelledby="updates-title">
-          <h3 id="updates-title">Updates <small id="launcher-version"></small></h3>
+        <div class="help-option"><button class="quiet" id="help-updates" type="button" aria-haspopup="dialog">Updates</button><p>Check the installed version or open Windows downloads.</p></div>
+      </div>
+      <div class="settings-footer dialog-actions"><button class="quiet" id="help-close" type="button">Close</button></div>
+    </dialog>
+
+    <dialog id="updates-dialog" aria-labelledby="updates-title">
+      <header class="settings-heading"><h2 id="updates-title">Updates <small id="launcher-version"></small></h2></header>
+      <div class="settings-body update-body">
           <p id="update-status" role="status">Checking update settings…</p>
           <div id="update-controls" hidden>
             <p>umemVI updates the launcher and engine when you’re done playing.</p>
@@ -131,16 +170,27 @@
             <button class="quiet" id="open-downloads" type="button">Open downloads</button>
           </div>
           <p id="update-error" role="alert" hidden></p>
-        </section>
       </div>
-      <div class="settings-footer dialog-actions"><button class="quiet" id="help-close" type="button">Close</button></div>
+      <div class="settings-footer dialog-actions"><button class="quiet" id="updates-close" type="button">Close</button></div>
     </dialog>
 
     <dialog id="settings" aria-labelledby="settings-title">
       <form id="settings-form">
-        <header class="settings-heading"><h2 id="settings-title">Advanced options</h2><p>Settings are used the next time you play or prepare shaders.</p></header>
+        <header class="settings-heading"><h2 id="settings-title">Settings</h2></header>
+        <div class="settings-navigation">
+          <label class="setting search-field"><span>Find a setting</span><input type="search" id="settings-search" placeholder="Try DLSS, memory, or controller" autocomplete="off"></label>
+          <nav class="section-nav" aria-label="Settings categories">
+            <button type="button" data-section="all" aria-pressed="true">All</button>
+            <button type="button" data-section="graphics" aria-pressed="false">Graphics</button>
+            <button type="button" data-section="memory" aria-pressed="false">Performance &amp; memory</button>
+            <button type="button" data-section="controls" aria-pressed="false">Controls</button>
+            <button type="button" data-section="diagnostics" aria-pressed="false">Diagnostics</button>
+            <button type="button" data-section="testing" aria-pressed="false">Testing tools</button>
+          </nav>
+          <p class="filter-results" id="settings-results" role="status" hidden></p>
+        </div>
         <div class="settings-body">
-        <fieldset><legend>Graphics</legend><div class="settings-grid">
+        <fieldset data-category="graphics"><legend>Graphics</legend><div class="settings-grid">
           <label class="setting"><span>Console profile</span><select name="console"><option value="series-s">Series S</option><option value="series-x">Series X</option></select><small>Series S uses less memory. Choose Series X for PC upscaling or a custom output resolution.</small></label>
           <label class="setting"><span>Prepare shaders for</span><select name="gpu"><option value="auto">This PC</option><option value="nvidia">NVIDIA</option><option value="amd">AMD</option></select><small>Choose This PC to prepare shaders and saved pipelines locally. AMD and NVIDIA prepare shaders for a specific GPU family.</small></label>
           <label class="setting"><span>Graphics preparation workers</span><select name="preparationWorkers"><option value="">Automatic</option><option value="1">Up to 1</option><option value="2">Up to 2</option><option value="4">Up to 4</option></select><small>Limits how many jobs Prepare graphics runs at once. A lower limit leaves more CPU and memory free while it works.</small></label>
@@ -166,7 +216,7 @@
           <label class="setting check"><input type="checkbox" name="fastFrames"><span><strong>Allow up to 60 FPS</strong><small>Raises the game’s frame cap from 30 to 60 FPS. Actual frame rate depends on the PC.</small></span></label>
           <label class="setting check"><input type="checkbox" name="panel"><span><strong>Performance overlay</strong><small>Shows frame timing in the corner while you play. Press F3 to toggle it.</small></span></label>
         </div></fieldset>
-        <fieldset><legend>Performance and memory</legend><div class="settings-grid">
+        <fieldset data-category="memory"><legend>Performance and memory</legend><div class="settings-grid">
           <label class="setting check"><input type="checkbox" name="renderer"><span><strong>Renderer patches</strong><small>Enables experimental graphics optimizations that reduce the work the engine does each frame.</small></span></label>
           <label class="setting check"><input type="checkbox" name="preciseBarriers"><span><strong>Reduce GPU waits (experimental)</strong><small>Reduces how much graphics work pauses while the game finishes some calculations. It may improve frame times on supported Windows PCs. Safe mode turns it off.</small></span></label>
           <label class="setting check"><input type="checkbox" name="adaptiveSweep"><span><strong>Reduce graphics cleanup pauses (experimental)</strong><small>Lets the graphics card keep working longer between cleanup pauses when memory has room. Leave Wait for GPU submissions off for this test.</small></span></label>
@@ -193,7 +243,7 @@
           <label class="setting check"><input type="checkbox" name="gpuOnlyIndirectBudget"><span><strong>Keep draw counters on the GPU (experimental)</strong><small>Keeps the safety counters for GPU-generated draws on the graphics card and skips copying their statistics to the CPU.</small></span></label>
           <label class="setting"><span>Read-only GPU memory</span><select name="gpuReadOnly"><option value="off">Off</option><option value="verify">Verify (first test)</option><option value="optimize">Optimize (experimental)</option></select><small>Verify checks whether the game writes to memory it marked read-only and records the result in the session log. Optimize skips those memory checks to reduce graphics work. Safe mode turns this setting off.</small></label>
         </div></fieldset>
-        <fieldset><legend>Controls</legend><div class="settings-grid">
+        <fieldset data-category="controls"><legend>Controls</legend><div class="settings-grid">
           <label class="setting check"><input type="checkbox" name="keyboardMouse"><span><strong>Mouse and keyboard only</strong><small>Mouse and keyboard work by default and pads take over when used. This option ignores pads. Keys are in controls.ini and in the F10 menu.</small></span></label>
           <label class="setting check"><input type="checkbox" name="invertMouse"><span><strong>Invert vertical mouse look</strong><small>Reverses up and down mouse movement.</small></span></label>
           <label class="setting check"><input type="checkbox" name="dualsenseHaptics"><span><strong>Force DualSense USB haptics</strong><small>Haptics start automatically when a PlayStation controller connects. Turn this on to start the audio path even before a controller is detected.</small></span></label>
@@ -202,7 +252,7 @@
           <label class="setting check"><input type="checkbox" name="skipIntro"><span><strong>Skip the intro movie</strong><small>Skips only the startup movie. Cutscenes, TVs and menus still play.</small></span></label>
           <label class="setting"><span>Mouse sensitivity</span><input type="number" name="mouseSensitivity" step="any" placeholder="1.0"><small>Adjusts how far the camera turns with the mouse. 1.0 is the default. Higher values turn faster.</small></label>
         </div></fieldset>
-        <fieldset><legend>Diagnostics</legend><div class="settings-grid">
+        <fieldset data-category="diagnostics"><legend>Diagnostics</legend><div class="settings-grid">
           <label class="setting check"><input type="checkbox" name="memory"><span><strong>Memory diagnostics</strong><small>Logs memory use and enables memory-saving settings, including a small Windows memory reserve to help recover from allocation failures.</small></span></label>
           <label class="setting check"><input type="checkbox" name="census"><span><strong>Graphics and allocator census</strong><small>Records where graphics calls come from and details about the game’s allocators. Use it for developer troubleshooting.</small></span></label>
           <label class="setting check"><input type="checkbox" name="gpuPassTiming"><span><strong>Measure GPU passes</strong><small>Samples which draws and effects take the most graphics card time and adds the results to the session report. Use it for a separate play test.</small></span></label>
@@ -210,7 +260,7 @@
           <label class="setting check"><input type="checkbox" name="debug"><span><strong>Detailed logs</strong><small>Adds debug messages to the session logs. Use it when asked for more detail because logs can grow substantially.</small></span></label>
           <label class="setting wide"><span>Extra engine switches</span><textarea name="more" rows="3" placeholder="VICTORY_RESIDENCY_LIMITED=1" spellcheck="false"></textarea><small>For documented engine settings that aren’t listed here. Enter one VICTORY_NAME=value setting per line.</small></label>
         </div></fieldset>
-        <fieldset><legend>Testing tools</legend>
+        <fieldset data-category="testing"><legend>Testing tools</legend>
           <p>Save your changes to apply them before starting a tool.</p>
           <div class="settings-tools">
             <div class="setting tool-setting"><button class="quiet" id="test" type="button">Record a detailed test</button><small>Starts the game with extra graphics and memory logging for the developer.</small></div>
@@ -241,8 +291,9 @@
         <div class="settings-footer">
           <p class="settings-error" id="settings-error" role="alert" hidden></p>
           <div class="dialog-actions">
+            <span id="settings-dirty" role="status" hidden>Unsaved changes</span>
             <button class="quiet" id="settings-cancel" type="button">Cancel</button>
-            <button class="primary" type="submit">Save options</button>
+            <button class="primary" id="settings-save" type="submit" disabled>Save options</button>
           </div>
         </div>
       </form>

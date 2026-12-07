@@ -146,18 +146,17 @@ The native PlayStation path handles standard gamepad input. Touch gestures, the 
 3. Click **Play**. The launcher remembers the folder and your switches.
    The first launch may take a few minutes.
 
-Both views share the engine and your saved launcher settings. Use **Switch to
-Advanced** or **Switch to Simple** to try the other view for the current session.
+Both views share the engine and your saved launcher settings. Use **Show
+advanced tools** or **Hide advanced tools** to change the home screen for this session.
 The choice you made in Setup is used each time the launcher opens.
 
 The default profile is Series S. **Use less memory** enables the
 experimental memory-saving mode. **Keyboard and mouse** enables PC-style
-controls. Open **Help & tests** from the home screen to try safer settings,
-prepare graphics, or record a play test. **Save report** writes the latest
+controls. The home screen links to **Prepare graphics**, **Tester runs** and the
+launcher guide. Open **Help** to try safer settings or record a play test. **Save report** writes the latest
 session to one text file, which may include local paths. Completed play sessions show the last startup checkpoint the engine logged, and **Save report** includes it.
 
-**Advanced** in Simple view and **Engine settings** in Advanced view open the
-settings for your console profile, output resolution, 4K
+**Settings** opens the searchable options for your console profile, output resolution, 4K
 FSR/DLSS settings, GPU selection, ray-traced lighting, NVIDIA Wave64 shaders,
 renderer patches, texture cache, RTX residency preset, thread placement,
 unified memory, PC-style controls, performance overlay and diagnostics.
@@ -212,13 +211,13 @@ the PC needs it.
 
 Install the first signed umemVI build manually when moving from VIctory Launcher. The renamed Windows installer registers umemVI separately. Keep your app data if you uninstall the old launcher so umemVI can use your saved game location, options and past reports.
 
-If **Help & tests → Updates** says the current build was packaged without
+If **Updates** says the current build was packaged without
 automatic updates, install a build whose release assets include
 `launcher-update-<version>.sig`. A release with only the installer and its
 checksum is available by manual download.
 
 umemVI checks public GitHub releases on startup and about once an hour while open. In either
-launcher view, open **Help & tests → Updates** to **Check for updates** or turn
+launcher view, open **Updates** to **Check for updates** or turn
 automatic updates on or off. The launcher can check public releases without
 a GitHub account.
 

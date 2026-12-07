@@ -8,13 +8,29 @@ const details = byId("details");
 const dialog = byId("confirm");
 const settings = byId("settings");
 const help = byId("help-dialog");
+const updates = byId("updates-dialog");
 const tester = byId("tester-dialog");
 const testerSelect = byId("tester-case");
+const testerSearch = byId("tester-search");
+const presetButtons = [...tester.querySelectorAll("[data-preset]")];
 const testerCases = new Map();
+let testerGroups = [];
 const quickMemory = byId("quick-memory");
 const quickInput = byId("quick-input");
 const settingsForm = byId("settings-form");
 const settingsFields = [...settingsForm.querySelectorAll("[name]")];
+const settingsSearch = byId("settings-search");
+const sectionButtons = [...settingsForm.querySelectorAll("[data-section]")];
+const settingsBody = settingsForm.querySelector(".settings-body");
+if (navigator.platform.startsWith("Mac")) byId("settings-key").textContent = "⌘ K";
+const groups = [...settingsBody.querySelectorAll("[data-category]")].map((field) => ({
+  field,
+  rows: [...field.querySelectorAll(".settings-grid > .setting, .settings-tools > .setting")].map((row) => ({
+    row,
+    text: row.textContent.toLowerCase(),
+  })),
+}));
+let section = "all";
 const actionNames = {
   play: "Game session", test: "Detailed test", memoryTest: "Play test", prepare: "Preparing graphics",
   memoryLearn: "Memory comparison · Learning", memoryApply: "Memory comparison · Applying",
@@ -25,10 +41,19 @@ const actionNames = {
 let snapshot;
 let viewOverride;
 let pending = false;
+let choosingFolder = false;
+let quickDraft;
 let readVersion = 0;
 let settingsDirty = false;
 let update;
 let updatePending = false;
+
+const searchTerms = (value) => value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+const matchesSearch = (text, terms) => terms.every((term) => text.includes(term));
+
+function setText(element, text) {
+  if (element.textContent !== text) element.textContent = text;
+}
 
 function error(message) {
   const notice = byId("error");
@@ -51,7 +76,7 @@ function render() {
   const available = Boolean(snapshot?.windows);
   const engineAvailable = available && snapshot.engineReady && !active && !pending && !update?.installing;
   const canRun = engineAvailable && gameReady;
-  const canChoose = Boolean(snapshot) && !active && !pending;
+  const canChoose = Boolean(snapshot) && !active && !pending && !update?.installing;
   const advancedView = (viewOverride ?? snapshot?.launcherMode) === "advanced";
 
   let label = "Checking setup";
@@ -88,7 +113,7 @@ function render() {
     kind = "stop";
     disabled = pending || stopping;
   } else if (gameReady) {
-    label = snapshot.engineReady ? "Ready to play" : "Installation needs repair";
+    label = snapshot.engineReady ? "Game folder connected" : "Installation needs repair";
     tone = snapshot.engineReady ? "ready" : "attention";
     instructions = snapshot.engineReady
       ? "Press Play to open the game. The first launch may take a few minutes."
@@ -100,21 +125,25 @@ function render() {
   } else if (snapshot) {
     label = gameFolder ? "Game files missing" : "Game folder needed";
     tone = "attention";
-    if (gameFolder) instructions = "Reconnect your game drive or choose the folder again if the files moved.";
+    instructions = gameFolder
+      ? "Reconnect your game drive or choose the folder again if the files moved."
+      : "Select the folder containing the game executable and shaders.rpf. Connect your external drive first.";
+  }
+  if (choosingFolder) {
+    label = "Opening folder picker";
+    if (kind === "choose") button = "Opening folder picker…";
   }
 
   byId("readiness").dataset.tone = tone;
-  if (byId("readiness-label").textContent !== label) {
-    byId("readiness-label").textContent = label;
-  }
-  byId("instructions").textContent = instructions;
-  byId("primary-label").textContent = button;
-  byId("primary-icon").textContent = symbol;
+  setText(byId("readiness-label"), label);
+  setText(byId("instructions"), instructions);
+  setText(byId("primary-label"), button);
+  setText(byId("primary-icon"), symbol);
   primary.dataset.kind = kind;
   primary.disabled = disabled;
 
   const folderPath = byId("folder-path");
-  folderPath.textContent = gameFolder || "No folder selected";
+  setText(folderPath, gameFolder || "No folder selected");
   folderPath.title = gameFolder || "";
   byId("change-folder").hidden = !available || !gameReady;
   byId("change-folder").disabled = !canChoose;
@@ -122,17 +151,20 @@ function render() {
   byId("technical-tools").hidden = !advancedView;
   const switchView = byId("switch-view");
   switchView.hidden = !snapshot;
-  switchView.textContent = advancedView ? "Switch to Simple" : "Switch to Advanced";
-  switchView.title = "Change views until you close the launcher.";
+  setText(switchView, advancedView ? "Hide advanced tools" : "Show advanced tools");
   switchView.setAttribute("aria-expanded", String(advancedView));
   const shadersMissing = gameReady && !snapshot.shadersReady;
-  byId("prepare").disabled = byId("advanced-prepare").disabled = !canRun || !snapshot?.shadersReady;
-  byId("prepare-note").textContent = shadersMissing
+  byId("prepare").disabled = byId("home-prepare").disabled = !canRun || !snapshot?.shadersReady;
+  setText(byId("prepare-note"), shadersMissing
     ? "The selected folder is missing the graphics files needed for this step."
-    : "Do this before playing if the game stutters while loading new areas. It may take several minutes.";
-  byId("advanced-prepare-note").textContent = shadersMissing
-    ? "The selected folder is missing shaders.rpf."
-    : "Build the shaders and saved pipelines before playing.";
+    : "Do this before playing if the game stutters while loading new areas. It may take several minutes.");
+  setText(byId("home-prepare-note"), !snapshot ? "Checking your setup…"
+    : !available ? "Available on Windows."
+    : active ? "Available when this session ends."
+    : !gameReady ? "Choose a game folder first."
+    : !snapshot.engineReady ? "Reinstall umemVI to restore the engine."
+    : shadersMissing ? "The game folder needs shaders.rpf."
+    : "Build shaders before you play.");
   byId("advanced-test").disabled = !canRun;
   byId("test").disabled = !canRun || settingsDirty;
   byId("memory-test").disabled = byId("advanced-memory-test").disabled = !canRun;
@@ -144,19 +176,19 @@ function render() {
   const sequenceRunning = Boolean(snapshot?.sequence && !snapshot.sequence.done);
   byId("stability-start").disabled = !canRun || !snapshot?.shadersReady || sequenceRunning;
   renderSequence(snapshot?.sequence);
-  byId("tester-status").textContent = !test ? "" : !available
+  setText(byId("tester-status"), !test ? "" : !available
     ? "Test runs launch the game on Windows."
     : !gameReady ? "Choose the game folder before starting a test."
     : !snapshot.shadersReady ? "The game folder must contain shaders.rpf."
     : !snapshot.engineReady ? "Install the Windows engine before starting a test."
     : needsLearning ? "Finish Learn a memory plan in Tester runs first."
-    : active ? "A session is already running." : "";
+    : active ? "A session is already running." : "");
   byId("all-logs").disabled = byId("advanced-logs").disabled = !available;
-  byId("advanced").textContent = advancedView ? "Engine settings" : "Advanced";
-  byId("advanced").disabled = !snapshot || active || pending;
+  byId("advanced").disabled = !snapshot || active || pending || Boolean(update?.installing);
   byId("help").disabled = !snapshot || pending;
-  quickMemory.checked = Boolean(snapshot?.lowMemory);
-  quickInput.checked = Boolean(snapshot?.keyboardMouse);
+  byId("open-updates").disabled = !update;
+  quickMemory.checked = Boolean(quickDraft?.lowMemory ?? snapshot?.lowMemory);
+  quickInput.checked = Boolean(quickDraft?.keyboardMouse ?? snapshot?.keyboardMouse);
   quickMemory.disabled = quickInput.disabled = !canChoose;
   byId("help-report").disabled = !snapshot?.reportReady || pending;
   for (const id of ["memory-learn", "memory-apply", "pipeline-import", "pipeline-export"]) {
@@ -165,9 +197,11 @@ function render() {
   if (snapshot?.guidedComparisonReady) byId("memory-apply").disabled = true;
   byId("compare-gpu-waits").disabled = !engineAvailable || settingsDirty;
   byId("memory-apply-setting").hidden = !snapshot?.comparisonReady;
+  byId("settings-save").disabled = !settingsDirty || pending;
+  byId("settings-dirty").hidden = !settingsDirty;
 
   const session = byId("session");
-  session.hidden = !snapshot?.run;
+  session.hidden = !snapshot?.run && !snapshot?.sequence;
   const continueComparison = byId("continue-comparison");
   continueComparison.hidden = !snapshot?.comparisonReady || snapshot.run?.action !== "memoryLearn";
   continueComparison.disabled = !canRun;
@@ -180,9 +214,7 @@ function render() {
       : outcome === "complete" && action === "memoryTest"
       ? "Test finished. Save the report and send it to the person helping you."
       : stage;
-    if (byId("session-status").textContent !== message) {
-      byId("session-status").textContent = message;
-    }
+    setText(byId("session-status"), message);
     const checkpointLabel = byId("session-checkpoint");
     checkpointLabel.hidden = !checkpoint;
     const checkpointMessage = checkpoint ? `Last startup checkpoint · ${checkpoint}` : "";
@@ -225,7 +257,11 @@ async function refresh() {
 function renderUpdate() {
   if (!update) return;
   const busy = update.busy || updatePending;
-  byId("launcher-version").textContent = `v${update.version}`;
+  setText(byId("launcher-version"), `v${update.version}`);
+  const entry = byId("open-updates");
+  const manual = snapshot?.windows && !update.enabled;
+  entry.dataset.state = update.busy ? "busy" : manual ? "manual" : "idle";
+  entry.title = manual ? "Manual downloads" : "";
   const status = byId("update-status");
   if (status.textContent !== update.message) status.textContent = update.message;
   byId("update-controls").hidden = !update.enabled;
@@ -259,6 +295,7 @@ async function runUpdateAction(action) {
 async function perform(command, args) {
   if (pending) return;
   pending = true;
+  choosingFolder = command === "choose_game";
   error("");
   render();
   try {
@@ -267,6 +304,7 @@ async function perform(command, args) {
     error(String(failure));
   } finally {
     pending = false;
+    choosingFolder = false;
     await refresh();
   }
 }
@@ -279,26 +317,59 @@ function run(action, safeMode = false) {
 }
 
 async function openTesterSuite() {
+  if (tester.open) return;
   if (!testerCases.size) {
-    const groups = await perform("tester_suite");
-    if (!groups) return;
-    for (const group of groups) {
-      const choices = document.createElement("optgroup");
-      choices.label = group.title;
+    const catalog = await perform("tester_suite");
+    if (!catalog) return;
+    testerGroups = catalog;
+    for (const group of testerGroups) {
       for (const test of group.cases) {
         testerCases.set(test.id, test);
-        choices.append(new Option(test.title, test.id));
       }
-      testerSelect.append(choices);
     }
+    for (const button of presetButtons) button.hidden = !testerCases.has(button.dataset.preset);
   }
-  updateTesterCase();
+  filterTests(testerSelect.value || "01-startup");
+  updateStabilityEstimate();
   tester.showModal();
 }
 
+function filterTests(preferred = testerSelect.value) {
+  const terms = searchTerms(testerSearch.value);
+  const choices = [];
+  for (const group of testerGroups) {
+    const options = group.cases.filter((test) => matchesSearch(
+      `${group.title} ${test.title} ${test.instructions} ${test.id}`.toLowerCase(), terms));
+    if (!options.length) continue;
+    const optgroup = document.createElement("optgroup");
+    optgroup.label = group.title;
+    optgroup.append(...options.map((test) => new Option(test.title, test.id)));
+    choices.push(optgroup);
+  }
+  testerSelect.replaceChildren(...choices);
+  if ([...testerSelect.options].some((option) => option.value === preferred)) testerSelect.value = preferred;
+  testerSelect.disabled = !choices.length;
+  updateTesterCase();
+}
+
 function updateTesterCase() {
-  byId("tester-instructions").textContent = testerCases.get(testerSelect.value)?.instructions || "";
+  setText(byId("tester-instructions"), testerCases.get(testerSelect.value)?.instructions
+    || "No matching tests. Clear the search to see every preset.");
+  for (const button of presetButtons) button.setAttribute("aria-pressed", String(button.dataset.preset === testerSelect.value));
   render();
+}
+
+function updateStabilityEstimate() {
+  const input = byId("stability-minutes");
+  const steps = testerGroups.filter((group) => group.sequence)
+    .reduce((total, group) => total + group.cases.length, 0);
+  byId("stability-auto").hidden = steps === 0;
+  const estimate = byId("stability-estimate");
+  const total = steps * input.valueAsNumber;
+  const hours = Math.floor(total / 60);
+  const minutes = total % 60;
+  const duration = [hours && `${hours} hr`, minutes && `${minutes} min`].filter(Boolean).join(" ");
+  setText(estimate, input.validity.valid && steps ? `${steps} steps · About ${duration} plus loading` : "");
 }
 
 const stepResults = {
@@ -310,37 +381,22 @@ const stepResults = {
 };
 
 function renderSequence(seq) {
-  let box = byId("sequence-results");
-  if (!seq) {
-    if (box) box.hidden = true;
-    return;
-  }
-  if (!box) {
-    box = document.createElement("section");
-    box.id = "sequence-results";
-    box.setAttribute("aria-live", "polite");
-    byId("instructions").after(box);
-  }
-  box.hidden = false;
+  const box = byId("sequence-results");
+  box.hidden = !seq;
+  if (!seq) return;
   const rows = seq.rows
     .map((r) => `${r.title}: ${stepResults[r.result] || r.result} after ${r.minutes.toFixed(1)} min${r.checkpoint ? ` (last checkpoint: ${r.checkpoint})` : ""}`)
     .join("\n");
   const head = seq.done
     ? `Automatic tests done. Results table: ${seq.summary || "not written"}`
     : `Automatic tests: step ${seq.current + 1} of ${seq.steps}, ${seq.minutes} minutes each.`;
-  const text = rows ? `${head}\n${rows}` : head;
-  if (box.textContent !== text) {
-    box.textContent = text;
-    box.style.whiteSpace = "pre-line";
-  }
+  setText(box, rows ? `${head}\n${rows}` : head);
 }
 
 function runStabilitySteps() {
-  const minutes = Number(byId("stability-minutes").value);
-  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 240) {
-    feedback("Choose between 1 and 240 minutes per step.");
-    return;
-  }
+  const input = byId("stability-minutes");
+  if (!input.reportValidity()) return;
+  const minutes = input.valueAsNumber;
   if (tester.open) tester.close();
   details.open = false;
   byId("log").textContent = "";
@@ -366,6 +422,36 @@ function markSettingsDirty() {
   render();
 }
 
+function filterSettings() {
+  const terms = searchTerms(settingsSearch.value);
+  let matches = 0;
+  for (const { field, rows } of groups) {
+    const inSection = section === "all" || field.dataset.category === section;
+    let visible = 0;
+    for (const { row, text } of rows) {
+      const matchesRow = matchesSearch(text, terms);
+      row.toggleAttribute("data-filtered", !matchesRow);
+      if (matchesRow && !row.hidden) visible++;
+    }
+    field.hidden = !inSection || visible === 0;
+    if (inSection) matches += visible;
+  }
+  for (const button of sectionButtons) {
+    button.setAttribute("aria-pressed", String(button.dataset.section === section));
+  }
+  const result = byId("settings-results");
+  result.hidden = terms.length === 0;
+  setText(result, matches === 0 ? "No matching settings in this category."
+    : `${matches} matching ${matches === 1 ? "setting" : "settings"}`);
+  settingsBody.scrollTop = 0;
+}
+
+function resetSettingsFilter() {
+  section = "all";
+  settingsSearch.value = "";
+  filterSettings();
+}
+
 function updateUpscalingOutputs() {
   const { fsr, output } = settingsForm.elements;
   const unsupported = ["1280x720", "1664x936"];
@@ -376,7 +462,7 @@ function updateUpscalingOutputs() {
 }
 
 async function openSettings() {
-  if (pending) return;
+  if (pending || byId("advanced").disabled) return;
   pending = true;
   render();
   try {
@@ -392,7 +478,9 @@ async function openSettings() {
     updateGpuWaitOptions();
     settingsDirty = false;
     settingsError("");
+    resetSettingsFilter();
     settings.showModal();
+    settingsSearch.focus();
   } catch (failure) {
     error(String(failure));
   } finally {
@@ -401,7 +489,23 @@ async function openSettings() {
   }
 }
 
-settingsForm.addEventListener("input", markSettingsDirty);
+settingsSearch.addEventListener("input", () => {
+  section = "all";
+  filterSettings();
+});
+settingsSearch.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") event.preventDefault();
+});
+for (const button of sectionButtons) {
+  button.addEventListener("click", () => {
+    section = button.dataset.section;
+    filterSettings();
+  });
+}
+settingsForm.addEventListener("input", (event) => {
+  if (event.target.name) markSettingsDirty();
+});
+settingsForm.addEventListener("invalid", resetSettingsFilter, true);
 const { adaptiveSweep, memoryPlan, waitForGpu, lowMemory, umemLargeBuffers, umemResidency } = settingsForm.elements;
 function updateGpuWaitOptions() {
   adaptiveSweep.disabled = waitForGpu.checked;
@@ -435,7 +539,7 @@ settingsForm.elements.output.addEventListener("change", () => {
 });
 settingsForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (pending) return;
+  if (pending || !settingsDirty) return;
   pending = true;
   render();
   const options = Object.fromEntries(settingsFields.map((field) => [
@@ -509,11 +613,33 @@ byId("switch-view").addEventListener("click", () => {
   render();
 });
 byId("advanced").addEventListener("click", openSettings);
+document.addEventListener("keydown", (event) => {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== "k"
+    || dialog.open || help.open || updates.open || tester.open || byId("advanced").disabled) return;
+  event.preventDefault();
+  if (settings.open) settingsSearch.focus();
+  else openSettings();
+});
 byId("settings-cancel").addEventListener("click", () => settings.close());
 byId("help").addEventListener("click", () => help.showModal());
+function openUpdates() {
+  if (help.open) help.close();
+  updates.showModal();
+}
+byId("open-updates").addEventListener("click", openUpdates);
+byId("help-updates").addEventListener("click", openUpdates);
+byId("updates-close").addEventListener("click", () => updates.close());
 byId("tester-suite").addEventListener("click", openTesterSuite);
 byId("tester-close").addEventListener("click", () => tester.close());
+testerSearch.addEventListener("input", () => filterTests());
+for (const button of presetButtons) {
+  button.addEventListener("click", () => {
+    testerSearch.value = "";
+    filterTests(button.dataset.preset);
+  });
+}
 testerSelect.addEventListener("change", updateTesterCase);
+byId("stability-minutes").addEventListener("input", updateStabilityEstimate);
 byId("tester-start").addEventListener("click", () => runTesterCase(testerSelect.value));
 byId("stability-start").addEventListener("click", runStabilitySteps);
 byId("help-close").addEventListener("click", () => help.close());
@@ -535,10 +661,12 @@ byId("open-downloads").addEventListener("click", async () => {
 });
 settings.addEventListener("close", () => { settingsDirty = false; render(); });
 for (const toggle of [quickMemory, quickInput]) {
-  toggle.addEventListener("change", () => perform("save_quick_options", {
-    lowMemory: quickMemory.checked,
-    keyboardMouse: quickInput.checked,
-  }));
+  toggle.addEventListener("change", async () => {
+    quickDraft = { lowMemory: quickMemory.checked, keyboardMouse: quickInput.checked };
+    await perform("save_quick_options", quickDraft);
+    quickDraft = undefined;
+    render();
+  });
 }
 async function saveReport() {
   if (help.open) help.close();
@@ -583,7 +711,7 @@ byId("prepare").addEventListener("click", () => {
   help.close();
   run("prepare");
 });
-byId("advanced-prepare").addEventListener("click", () => run("prepare"));
+byId("home-prepare").addEventListener("click", () => run("prepare"));
 function recordMemoryTest() {
   if (help.open) help.close();
   confirmAction("Record a play test", "Load your save, follow the route you were asked to test for about ten minutes, then quit from the game menu. Come back here to save the report.", "Start play test", () => run("memoryTest"));
