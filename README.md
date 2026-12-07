@@ -212,6 +212,11 @@ the PC needs it.
 
 Install the first signed umemVI build manually when moving from VIctory Launcher. The renamed Windows installer registers umemVI separately. Keep your app data if you uninstall the old launcher so umemVI can use your saved game location, options and past reports.
 
+If **Help & tests → Updates** says the current build was packaged without
+automatic updates, install a build whose release assets include
+`launcher-update-<version>.sig`. A release with only the installer and its
+checksum is available by manual download.
+
 umemVI checks public GitHub releases on startup and about once an hour while open. In either
 launcher view, open **Help & tests → Updates** to **Check for updates** or turn
 automatic updates on or off. The launcher can check public releases without

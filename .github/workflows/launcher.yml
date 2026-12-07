@@ -83,10 +83,12 @@ jobs:
           sha256sum --check umemVI-Windows-x64-setup.exe.sha256
           assets=(umemVI-Windows-x64-setup.exe umemVI-Windows-x64-setup.exe.sha256)
           signature="launcher-update-0.3.$GITHUB_RUN_NUMBER.sig"
-          update_note="Automatic updates require a build with a Tauri update signature."
+          update_note="Manual download only. This installer has no Tauri update signature."
           if [[ -f "$signature" ]]; then
             assets+=("$signature")
             update_note="The launcher can verify this installer using its Tauri update signature."
+          else
+            echo "::warning title=Automatic updates unavailable::This release is manual-download only. Configure VICTORY_UPDATER_PUBLIC_KEY and TAURI_SIGNING_PRIVATE_KEY on main to publish an update-enabled installer."
           fi
           cat > release-notes.md <<EOF
           Windows x64 test installer with umemVI, the VIctory engine, AMD and NVIDIA runtimes, and experimental hardware ray-tracing shaders.

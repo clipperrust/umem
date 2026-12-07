@@ -229,6 +229,7 @@ function renderUpdate() {
   const status = byId("update-status");
   if (status.textContent !== update.message) status.textContent = update.message;
   byId("update-controls").hidden = !update.enabled;
+  byId("manual-update").hidden = !snapshot?.windows || update.enabled;
   byId("check-update").disabled = busy;
   const toggle = byId("toggle-automatic-updates");
   toggle.disabled = busy;
@@ -522,6 +523,16 @@ byId("toggle-automatic-updates").addEventListener("click", () => runUpdateAction
   if (enabled) await invoke("check_for_update");
 }));
 byId("check-update").addEventListener("click", () => runUpdateAction(() => invoke("check_for_update")));
+byId("open-downloads").addEventListener("click", async () => {
+  const notice = byId("update-error");
+  notice.hidden = true;
+  try {
+    await invoke("open_downloads");
+  } catch (failure) {
+    notice.textContent = String(failure);
+    notice.hidden = false;
+  }
+});
 settings.addEventListener("close", () => { settingsDirty = false; render(); });
 for (const toggle of [quickMemory, quickInput]) {
   toggle.addEventListener("change", () => perform("save_quick_options", {

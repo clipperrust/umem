@@ -1,9 +1,12 @@
 use serde::Serialize;
 use tauri::AppHandle;
+use tauri_plugin_opener::OpenerExt;
 
 #[cfg(windows)]
 #[path = "windows_updates.rs"]
 mod windows;
+
+const DOWNLOADS_PAGE: &str = "https://github.com/clipperrust/umem/releases";
 
 #[cfg(windows)]
 pub(crate) use windows::setup;
@@ -30,8 +33,19 @@ pub(crate) fn update_status(app: AppHandle) -> UpdateStatus {
         automatic: false,
         busy: false,
         installing: false,
-        message: "Automatic updates are available in signed Windows releases.".into(),
+        message: if cfg!(windows) {
+            "This build was packaged without automatic updates. Install a build with an updater signature once to enable them."
+        } else {
+            "Automatic updates are available in the Windows launcher."
+        }.into(),
     }
+}
+
+#[tauri::command]
+pub(crate) fn open_downloads(app: AppHandle) -> Result<(), String> {
+    app.opener()
+        .open_url(DOWNLOADS_PAGE, None::<&str>)
+        .map_err(|error| format!("Could not open the downloads page. {error}"))
 }
 
 #[tauri::command]
