@@ -23,12 +23,16 @@
       <div class="launch-grid">
         <section class="launch-card" aria-labelledby="headline">
           <div class="launch-content">
-            <div class="status" id="readiness" data-tone="neutral" role="status"><span class="status-dot"></span><span id="readiness-label">Checking setup</span></div>
-            <h1 id="headline">Play your game</h1>
-            <p id="instructions">Choose the folder where you copied your game files.</p>
-            <button class="primary" id="primary" type="button" disabled><span id="primary-icon" aria-hidden="true">→</span><span id="primary-label">Choose game folder</span></button>
+            <div class="launch-art" aria-hidden="true"><canvas id="launch-art"></canvas></div>
+            <div class="launch-copy">
+              <div class="status" id="readiness" data-tone="neutral" role="status"><span class="status-dot"></span><span id="readiness-label">Checking setup</span></div>
+              <h1 id="headline">Play your game</h1>
+              <p id="instructions">Choose the folder where you copied your game files.</p>
+              <button class="primary" id="primary" type="button" disabled><span id="primary-icon" aria-hidden="true">→</span><span id="primary-label">Choose game folder</span></button>
+            </div>
           </div>
           <div class="folder">
+            <span class="folder-icon" aria-hidden="true"></span>
             <div class="folder-text">
               <span class="label">Game folder</span>
               <span id="folder-path" class="folder-path">No folder selected</span>
@@ -40,10 +44,12 @@
         <aside class="tools" aria-labelledby="tools-title">
           <h2 id="tools-title">Quick settings</h2>
           <label class="quick-option">
+            <span class="setting-icon memory-icon" aria-hidden="true"></span>
             <span><strong>Use less memory</strong><small>Try this on a PC with 16 GB of RAM. Some textures may take longer to load.</small></span>
             <input id="quick-memory" type="checkbox" role="switch" disabled>
           </label>
           <label class="quick-option">
+            <span class="setting-icon keyboard-icon" aria-hidden="true"></span>
             <span><strong>Keyboard and mouse</strong><small>Mouse and keyboard only. Click the game window to capture the mouse. F10 opens the settings menu.</small></span>
             <input id="quick-input" type="checkbox" role="switch" disabled>
           </label>

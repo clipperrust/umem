@@ -1,5 +1,8 @@
+import { mountLaunchArt } from "./launch-art.js";
+
 const invoke = window.__TAURI__?.core?.invoke;
 const byId = (id) => document.getElementById(id);
+const pauseLaunchArt = mountLaunchArt(byId("launch-art"));
 const primary = byId("primary");
 const details = byId("details");
 const dialog = byId("confirm");
@@ -43,6 +46,7 @@ function render() {
   const gameReady = Boolean(snapshot?.gameReady);
   const gameFolder = snapshot?.gameFolder;
   const active = Boolean(snapshot?.run && !snapshot.run.outcome);
+  pauseLaunchArt(active || pending || Boolean(update?.installing));
   const stopping = active && snapshot.run.stage === "Stopping…";
   const available = Boolean(snapshot?.windows);
   const engineAvailable = available && snapshot.engineReady && !active && !pending && !update?.installing;
