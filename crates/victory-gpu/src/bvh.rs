@@ -52,27 +52,38 @@ fn read<T: Copy + Default>(at: u64) -> Option<T> {
 /// records after it, then a dword per triangle (the second header dword
 /// counts them), then 16-bit indices, which a block record places at up
 /// to 2 × 0x1FFFF bytes and a triangle's dword up to 254 bytes further.
-/// The end is taken from the block records (at most 4096 read); 0 if the
+/// The end is taken from all the block records; 0 if the
 /// header cannot be read. The bytes are read from the system copy of a
 /// piece's address.
 pub(crate) fn packed_indices(ib: u64) -> u64 {
+    let Some(records_at) = ib.checked_add(12) else {
+        return 0;
+    };
     let (Some(d0), Some(d1)) = (read::<u32>(ib), read::<u32>(ib + 4)) else {
         return 0;
     };
-    let blocks = u64::from(d0 & 0x1FFFF);
-    let triangles = 12 + 16 * blocks;
-    let indices = triangles + 4 * u64::from(d1);
-    let mut furthest = 0u64;
-    let mut records = vec![0u8; (blocks.min(4096) * 16) as usize];
-    if !records.is_empty() && crate::host::read_into((ib + 12) as *const u8, &mut records) {
+    let blocks = (d0 & 0x1FFFF) as usize;
+    let mut records = vec![0u8; blocks * 16];
+    if !records.is_empty() && !crate::host::read_into(records_at as *const u8, &mut records) {
+        records.clear();
+    }
+    packed_indices_len(blocks, d1, &records)
+}
+
+fn packed_indices_len(blocks: usize, triangles: u32, records: &[u8]) -> u64 {
+    let indices = 12 + 16 * blocks as u64 + 4 * u64::from(triangles);
+    let furthest = if records.is_empty() {
+        // Without readable records, cover the largest offset the format allows.
+        0x1FFFF
+    } else {
+        let mut furthest = 0;
         for r in records.chunks_exact(16) {
             let x = u32::from_le_bytes([r[0], r[1], r[2], r[3]]);
             let y = u32::from_le_bytes([r[4], r[5], r[6], r[7]]);
             furthest = furthest.max(u64::from(((x << 2) & 0x1_0000) | (y & 0xFFFF)));
         }
-    } else {
-        furthest = 0x1FFFF;
-    }
+        furthest
+    };
     indices + 2 * furthest + 256 + 4
 }
 
@@ -310,4 +321,24 @@ pub(crate) fn timing_line(by: &[(String, (u64, u64, u64))], frames: f64) {
         ms(walks.iter().map(|w| w.2).sum()),
         if walk_text.is_empty() { "none".to_owned() } else { walk_text.join(", ") },
     );
+}
+
+#[cfg(test)]
+mod indices_tests {
+    use super::{packed_indices, packed_indices_len};
+
+    #[test]
+    fn reads_placements_beyond_the_first_4096_blocks() {
+        let mut data = vec![0; 12 + 5000 * 16];
+        data[..4].copy_from_slice(&5000u32.to_le_bytes());
+        data[4..8].copy_from_slice(&10000u32.to_le_bytes());
+        let index = 12 + 4500 * 16 + 4;
+        data[index..index + 4].copy_from_slice(&0xFFFFu32.to_le_bytes());
+        assert_eq!(packed_indices(data.as_ptr() as u64), 251342);
+    }
+
+    #[test]
+    fn unreadable_records_use_the_largest_possible_placement() {
+        assert_eq!(packed_indices_len(5000, 10000, &[]), 382414);
+    }
 }

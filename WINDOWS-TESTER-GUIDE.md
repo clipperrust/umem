@@ -311,13 +311,14 @@ before repeating an FPS test.
 #### Check one upload arena
 
 Start from the Test 2 settings and keep **Unified memory** on **Automatic**.
+Leave **Wait for GPU submissions** off for the usual async run.
 In **Settings → Performance and memory**, turn on **Check upload memory (test only)**.
 Save and use **Play** on the same warmed save. Follow the usual route for two
 minutes, quit through the game menu, then save `20-upload-feed-check.txt`
 using **Save report**.
-The `upload feed check` lines report which declared reads and writes touch
-the selected arena, when allocations were reused, and how many staged bytes
-overlapped known writes. Use separate runs for this check and GPU pass timing.
+Send the `upload feed check` lines. They report `close_snapshot_bytes`,
+`snapshot_matching_bytes`, `snapshot_mismatched_bytes`, `snapshot_unknown_bytes`,
+and reuse before GPU completion. Use separate runs for this check and GPU pass timing.
 Turn the option back off after saving the report.
 
 #### Engine switches the developer may ask for

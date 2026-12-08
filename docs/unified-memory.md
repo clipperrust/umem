@@ -42,11 +42,20 @@ the shader never touches, so a conflicting block is a lead for investigation.
 
 The check compares CPU shadow staging with the existing explicit write
 notices as a coverage estimate. A notice credits its overlapping bytes once.
-The notice history is bounded, and the report counts discarded history. The
-counts describe observed ranges, not content equality, title announcement
-coverage, actual PCIe transfer bytes, or shader-discovered raw addresses.
-Refresh time sums the sampled calls across threads. The current shadow,
-write-watch, copy and submission paths still supply all live data.
+It also snapshots the contents of upload allocations at title command-list
+close, on the recording thread even when translation runs in the background.
+Explicit CPU write notices refresh the affected snapshot bytes. Allocation
+reuse and declared GPU writes invalidate those ranges. The check compares
+actual shadow staging bytes with the latest snapshot. The extra snapshot
+storage is capped at 4 MiB, and discarded history is reported.
+
+`snapshot_matching_bytes` and `snapshot_mismatched_bytes` count bytes covered
+by a snapshot. `snapshot_first_mismatch_offset` is relative to the arena.
+`snapshot_unknown_bytes` includes bytes outside captured ranges, such as
+allocation padding. These counters describe observed CPU
+staging. Shader-discovered raw reads and actual PCIe transfers need separate
+coverage. Refresh time sums the sampled calls across threads. The existing
+shadow path supplies live GPU data during this check.
 
 ## Large graphics buffer trial
 

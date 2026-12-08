@@ -1,4 +1,4 @@
-//! Dry-run tracking for one ordinary command-list upload arena.
+//! Validates CPU write snapshots against one ordinary command-list upload arena.
 
 use std::ops::Range;
 
@@ -43,8 +43,16 @@ struct Stats {
     write_ranges: u64,
     write_bytes: u64,
     notified_bytes: u64,
+    #[cfg(windows)]
+    close_snapshot_bytes: u64,
+    unreadable_snapshot_bytes: u64,
     staged_bytes: u64,
     staged_bytes_with_notice: u64,
+    matching_bytes: u64,
+    mismatched_bytes: u64,
+    first_mismatch_offset: Option<usize>,
+    unknown_bytes: u64,
+    dropped_snapshot_history: u64,
     dropped_notice_history: u64,
     refreshes: u64,
     refresh_us: u64,
@@ -54,6 +62,12 @@ struct Stats {
 struct Notices(Vec<Range<usize>>);
 
 impl Notices {
+    fn overlaps(&self, span: &Range<usize>) -> &[Range<usize>] {
+        let first = self.0.partition_point(|old| old.end <= span.start);
+        let end = first + self.0[first..].partition_point(|old| old.start < span.end);
+        &self.0[first..end]
+    }
+
     fn insert(&mut self, mut span: Range<usize>) -> bool {
         let first = self.0.partition_point(|old| old.end < span.start);
         let end = first + self.0[first..].partition_point(|old| old.start <= span.end);
@@ -102,6 +116,8 @@ struct Arena {
     blocks: [Block; BLOCKS],
     stats: Stats,
     notices: Notices,
+    snapshot: Box<[u8]>,
+    known: Notices,
 }
 
 impl Arena {
@@ -112,6 +128,8 @@ impl Arena {
             blocks: [Block::default(); BLOCKS],
             stats: Stats::default(),
             notices: Notices::default(),
+            snapshot: vec![0; ARENA_BYTES].into_boxed_slice(),
+            known: Notices::default(),
         }
     }
 
@@ -145,8 +163,10 @@ impl Arena {
     }
 
     fn forget_notices(&mut self, span: Range<usize>) {
-        let (_, dropped) = self.notices.take(span);
+        let (_, dropped) = self.notices.take(span.clone());
         self.stats.dropped_notice_history += u64::from(dropped);
+        let (_, dropped) = self.known.take(span);
+        self.stats.dropped_snapshot_history += u64::from(dropped);
     }
 
     fn record(&self, reads: &mut Reads, span: Range<usize>) {
@@ -185,6 +205,8 @@ impl Arena {
         for block in &mut self.blocks[Self::blocks(&span)] {
             block.last_use = block.last_use.max(submission);
         }
+        let (_, dropped) = self.known.take(span);
+        self.stats.dropped_snapshot_history += u64::from(dropped);
     }
 
     fn refresh_cost(&mut self, us: u64) {
@@ -197,11 +219,46 @@ impl Arena {
         self.stats.dropped_notice_history += u64::from(self.notices.insert(span));
     }
 
-    fn staged(&mut self, span: Range<usize>) {
+    fn snapshot(&mut self, span: Range<usize>, read: impl FnOnce(&mut [u8]) -> bool) -> bool {
+        if read(&mut self.snapshot[span.clone()]) {
+            self.stats.dropped_snapshot_history += u64::from(self.known.insert(span));
+            true
+        } else {
+            // A failed read may have written only part of the destination.
+            self.stats.unreadable_snapshot_bytes += span.len() as u64;
+            let (_, dropped) = self.known.take(span);
+            self.stats.dropped_snapshot_history += u64::from(dropped);
+            false
+        }
+    }
+
+    fn staged(&mut self, span: Range<usize>, actual: &[u8]) {
         self.stats.staged_bytes += span.len() as u64;
-        let (covered, dropped) = self.notices.take(span);
+        let (covered, dropped) = self.notices.take(span.clone());
         self.stats.staged_bytes_with_notice += covered as u64;
         self.stats.dropped_notice_history += u64::from(dropped);
+
+        let (mut compared, mut mismatched) = (0, 0);
+        for range in self.known.overlaps(&span) {
+            let start = range.start.max(span.start);
+            let end = range.end.min(span.end);
+            let expected = &self.snapshot[start..end];
+            let actual = &actual[start - span.start..end - span.start];
+            compared += expected.len();
+            if expected != actual {
+                for (offset, (expected, actual)) in expected.iter().zip(actual).enumerate() {
+                    if expected != actual {
+                        mismatched += 1;
+                        self.stats
+                            .first_mismatch_offset
+                            .get_or_insert(start + offset);
+                    }
+                }
+            }
+        }
+        self.stats.matching_bytes += (compared - mismatched) as u64;
+        self.stats.mismatched_bytes += mismatched as u64;
+        self.stats.unknown_bytes += (span.len() - compared) as u64;
     }
 }
 
@@ -243,11 +300,11 @@ mod tests {
         arena.allocate(block.clone(), 0);
         arena.announced(5..20);
         arena.announced(18..24);
-        arena.staged(10..22);
-        arena.staged(8..30);
+        arena.staged(10..22, &[0; 12]);
+        arena.staged(8..30, &[0; 22]);
         arena.release(block.clone(), 0);
         arena.allocate(block, 0);
-        arena.staged(0..30);
+        arena.staged(0..30, &[0; 30]);
         assert_eq!(arena.stats.notified_bytes, 21);
         assert_eq!(arena.stats.staged_bytes, 64);
         assert_eq!(arena.stats.staged_bytes_with_notice, 16);
@@ -271,8 +328,68 @@ mod tests {
         for i in 0..=MAX_NOTICES {
             arena.announced(2 * i..2 * i + 1);
         }
-        arena.staged(0..2 * MAX_NOTICES + 1);
+        arena.staged(0..2 * MAX_NOTICES + 1, &[0; 2 * MAX_NOTICES + 1]);
         assert_eq!(arena.stats.dropped_notice_history, 1);
         assert_eq!(arena.stats.staged_bytes_with_notice, 0);
+    }
+
+    #[test]
+    fn snapshots_follow_the_latest_bytes_and_are_invalidated_on_reuse() {
+        let mut arena = Arena::new(ARENA_BYTES);
+        let block = 0..BLOCK_BYTES;
+        arena.allocate(block.clone(), 0);
+        arena.snapshot(2..5, |bytes| {
+            bytes.copy_from_slice(&[1, 2, 3]);
+            true
+        });
+        arena.snapshot(4..6, |bytes| {
+            bytes.copy_from_slice(&[7, 8]);
+            true
+        });
+        arena.staged(1..7, &[0, 1, 2, 7, 9, 0]);
+        assert_eq!(arena.stats.first_mismatch_offset, Some(5));
+        assert_eq!(
+            (
+                arena.stats.matching_bytes,
+                arena.stats.mismatched_bytes,
+                arena.stats.unknown_bytes
+            ),
+            (3, 1, 2)
+        );
+        arena.release(block.clone(), 0);
+        arena.allocate(block, 0);
+        arena.staged(2..6, &[1, 2, 7, 8]);
+        assert_eq!(
+            (
+                arena.stats.matching_bytes,
+                arena.stats.mismatched_bytes,
+                arena.stats.unknown_bytes
+            ),
+            (3, 1, 6)
+        );
+    }
+
+    #[test]
+    fn gpu_writes_and_incomplete_snapshots_remove_only_affected_bytes() {
+        let mut arena = Arena::new(ARENA_BYTES);
+        arena.snapshot(0..6, |bytes| {
+            bytes.fill(7);
+            true
+        });
+        arena.declared_write(1..3, 1);
+        assert!(!arena.snapshot(3..5, |bytes| {
+            bytes[0] = 7;
+            false
+        }));
+        arena.staged(0..6, &[7; 6]);
+        assert_eq!(
+            (
+                arena.stats.matching_bytes,
+                arena.stats.mismatched_bytes,
+                arena.stats.unknown_bytes
+            ),
+            (2, 0, 4)
+        );
+        assert_eq!(arena.stats.unreadable_snapshot_bytes, 2);
     }
 }

@@ -849,18 +849,72 @@ pub(crate) extern "system" fn allocation_info(
         unsafe { std::slice::from_raw_parts(descs, count as usize) }
     };
     // SAFETY: the caller passes room for the value.
-    unsafe { out.write(place(descs.iter(), |_, _| ())) };
+    unsafe { out.write(place(descs.iter().copied(), |_, _| ())) };
     out
 }
 
-/// The newer description: the plain one, then a sampler feedback mip
-/// region (width, height, depth).
+/// The newer description. The mip region starts at byte 52, where
+/// `ResourceDesc` has tail padding, so nesting it gives the wrong stride.
 #[repr(C)]
 pub(crate) struct ResourceDesc1 {
-    desc: ResourceDesc,
-    mip_region: [u32; 3],
+    dimension: u32,
+    alignment: u64,
+    width: u64,
+    height: u32,
+    depth_or_array_size: u16,
+    mip_levels: u16,
+    format: u32,
+    sample_count: u32,
+    sample_quality: u32,
+    layout: u32,
+    flags: u32,
+    mip_region: [std::mem::MaybeUninit<u32>; 3],
 }
-const _: () = assert!(size_of::<ResourceDesc1>() == 72);
+const _: () = {
+    assert!(size_of::<ResourceDesc1>() == 64);
+    assert!(std::mem::offset_of!(ResourceDesc1, mip_region) == 52);
+};
+
+#[cfg(windows)]
+const _: () = {
+    use std::mem::{align_of, offset_of};
+    use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC1 as Native;
+
+    assert!(size_of::<ResourceDesc1>() == size_of::<Native>());
+    assert!(align_of::<ResourceDesc1>() == align_of::<Native>());
+    assert!(offset_of!(ResourceDesc1, dimension) == offset_of!(Native, Dimension));
+    assert!(offset_of!(ResourceDesc1, alignment) == offset_of!(Native, Alignment));
+    assert!(offset_of!(ResourceDesc1, width) == offset_of!(Native, Width));
+    assert!(offset_of!(ResourceDesc1, height) == offset_of!(Native, Height));
+    assert!(offset_of!(ResourceDesc1, depth_or_array_size) == offset_of!(Native, DepthOrArraySize));
+    assert!(offset_of!(ResourceDesc1, mip_levels) == offset_of!(Native, MipLevels));
+    assert!(offset_of!(ResourceDesc1, format) == offset_of!(Native, Format));
+    assert!(offset_of!(ResourceDesc1, sample_count) == offset_of!(Native, SampleDesc.Count));
+    assert!(offset_of!(ResourceDesc1, sample_quality) == offset_of!(Native, SampleDesc.Quality));
+    assert!(offset_of!(ResourceDesc1, layout) == offset_of!(Native, Layout));
+    assert!(offset_of!(ResourceDesc1, flags) == offset_of!(Native, Flags));
+    assert!(offset_of!(ResourceDesc1, mip_region) == offset_of!(Native, SamplerFeedbackMipRegion));
+};
+
+impl ResourceDesc1 {
+    fn as_desc(&self) -> ResourceDesc {
+        // These are console resources. In particular, formats 189 and 190
+        // describe console textures here, despite what those IDs mean on PC.
+        ResourceDesc {
+            dimension: self.dimension,
+            alignment: self.alignment,
+            width: self.width,
+            height: self.height,
+            depth_or_array_size: self.depth_or_array_size,
+            mip_levels: self.mip_levels,
+            format: self.format,
+            sample_count: self.sample_count,
+            sample_quality: self.sample_quality,
+            layout: self.layout,
+            flags: self.flags,
+        }
+    }
+}
 
 /// Where one resource goes in [`allocation_info2`]'s placement.
 #[repr(C)]
@@ -880,13 +934,13 @@ pub(crate) extern "system" fn allocation_info2(
     descs: *const ResourceDesc1,
     each: *mut AllocationInfo1,
 ) -> *mut AllocationInfo {
-    let descs = if descs.is_null() {
-        &[][..]
-    } else {
-        // SAFETY: the title passes `count` descriptions.
-        unsafe { std::slice::from_raw_parts(descs, count as usize) }
-    };
-    let total = place(descs.iter().map(|d| &d.desc), |i, info| {
+    let count = if descs.is_null() { 0 } else { count as usize };
+    let descriptions = (0..count).map(|i| {
+        // SAFETY: the title passes `count` contiguous descriptions, which
+        // may be stored with the alignment of a packed console table.
+        unsafe { descs.add(i).read_unaligned() }.as_desc()
+    });
+    let total = place(descriptions, |i, info| {
         if !each.is_null() {
             // SAFETY: the title passes room for `count` entries.
             unsafe { each.add(i).write(info) };
@@ -899,8 +953,8 @@ pub(crate) extern "system" fn allocation_info2(
 
 /// Resources placed one after another: the whole footprint, telling `each`
 /// where every resource goes. Unknown sizes give the documented `u64::MAX`.
-fn place<'a>(
-    descs: impl Iterator<Item = &'a ResourceDesc>,
+fn place(
+    descs: impl Iterator<Item = ResourceDesc>,
     mut each: impl FnMut(usize, AllocationInfo1),
 ) -> AllocationInfo {
     let mut total = AllocationInfo {
@@ -908,7 +962,7 @@ fn place<'a>(
         alignment: KIB_64,
     };
     for (i, desc) in descs.enumerate() {
-        let Some(one) = footprint(desc) else {
+        let Some(one) = footprint(&desc) else {
             tracing::warn!(?desc, "no size for this resource");
             each(
                 i,
@@ -3037,7 +3091,7 @@ pub(crate) extern "system" fn create_committed3(
     this: This,
     heap: *const HeapProperties,
     heap_flags: u32,
-    desc: *const ResourceDesc,
+    desc: *const ResourceDesc1,
     _layout: u32,
     clear: *const c_void,
     _protected: This,
@@ -3046,8 +3100,13 @@ pub(crate) extern "system" fn create_committed3(
     iid: *const Iid,
     out: *mut This,
 ) -> HRESULT {
+    if desc.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: the title passes a readable description, possibly unaligned.
+    let desc = unsafe { desc.read_unaligned() }.as_desc();
     const COMMON: u32 = 0;
-    create_committed(this, heap, heap_flags, desc, COMMON, clear, iid, out)
+    create_committed(this, heap, heap_flags, &desc, COMMON, clear, iid, out)
 }
 
 /// Registered page pools (64 KiB pages the title maps into tiled
@@ -3093,21 +3152,32 @@ pub(crate) extern "system" fn unregister_page_pool(_: This, handle: usize) -> HR
 /// address the title mapped itself, `(address, desc1, initial barrier
 /// layout, clear value, iid, out)`, as `CreatePlacedResourceX` with
 /// enhanced barriers. GPU addresses are CPU addresses, so the resource is
-/// a view of that memory. `D3D12_RESOURCE_DESC1` starts like the plain
-/// description; its sampler feedback region is not needed.
+/// a view of that memory.
 pub(crate) extern "system" fn create_at_address(
     _: This,
     address: u64,
-    desc: *const ResourceDesc,
+    desc: *const ResourceDesc1,
     layout: u32,
     clear: *const c_void,
     iid: *const Iid,
     out: *mut This,
 ) -> HRESULT {
-    // SAFETY: the title passes a description (null is tolerated).
-    let Some(&desc) = (unsafe { desc.as_ref() }) else {
+    if desc.is_null() {
         return E_INVALIDARG;
-    };
+    }
+    // SAFETY: the title passes a readable description, possibly unaligned.
+    let desc = unsafe { desc.read_unaligned() }.as_desc();
+    resource_at_address(address, desc, layout, clear, iid, out)
+}
+
+fn resource_at_address(
+    address: u64,
+    desc: ResourceDesc,
+    layout: u32,
+    clear: *const c_void,
+    iid: *const Iid,
+    out: *mut This,
+) -> HRESULT {
     if address == 0 {
         return E_INVALIDARG;
     }
@@ -3286,10 +3356,9 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
         return None;
     }
     let mut out = std::ptr::null();
-    let made = create_at_address(
-        std::ptr::null(),
+    let made = resource_at_address(
         address,
-        &d,
+        d,
         0,
         std::ptr::null(),
         &RESOURCE_IIDS[0],
@@ -3645,7 +3714,7 @@ mod tests {
         type At = extern "system" fn(
             This,
             u64,
-            *const ResourceDesc,
+            *const ResourceDesc1,
             u32,
             *const c_void,
             *const Iid,
@@ -3655,7 +3724,20 @@ mod tests {
         let address = memory.as_ptr() as u64;
         let mut r = std::ptr::null();
         let create = slot::<At>(device, 0x428);
-        let desc = buffer(0x1_0000);
+        let desc = ResourceDesc1 {
+            dimension: BUFFER,
+            alignment: 0,
+            width: KIB_64,
+            height: 1,
+            depth_or_array_size: 1,
+            mip_levels: 1,
+            format: 0,
+            sample_count: 1,
+            sample_quality: 0,
+            layout: 1,
+            flags: 0,
+            mip_region: [std::mem::MaybeUninit::uninit(); 3],
+        };
         let null = std::ptr::null();
         assert_eq!(
             create(
@@ -3741,6 +3823,55 @@ mod tests {
         );
         allocation_info(&mut info, std::ptr::null(), 0, 1, &texture(1, 1, 999, 1));
         assert_eq!(info.size, u64::MAX);
+    }
+
+    #[test]
+    fn allocation_info2_reads_contiguous_enhanced_descriptions() {
+        // Start each description on a 4-byte boundary, out of alignment
+        // for its u64 fields. Each row has the API's 64-byte stride.
+        #[repr(C, align(8))]
+        struct Packed {
+            pad: u32,
+            descriptors: [[u32; 16]; 3],
+        }
+        let descriptors = Packed {
+            pad: 0,
+            descriptors: [
+                [BUFFER, 0, 0, 0, 100, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0, 0, 0],
+                [BUFFER, 0, 0, 0, 0x1_0001, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0, 0, 0],
+                [BUFFER, 0, 0, 0, 100, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0, 0, 0],
+            ],
+        };
+        let mut infos = [const {
+            AllocationInfo1 {
+                offset: 0,
+                alignment: 0,
+                size: 0,
+            }
+        }; 3];
+        let mut total = AllocationInfo {
+            size: 0,
+            alignment: 0,
+        };
+        allocation_info2(
+            &mut total,
+            std::ptr::null(),
+            0,
+            3,
+            descriptors.descriptors.as_ptr().cast(),
+            infos.as_mut_ptr(),
+        );
+        assert_eq!(
+            total,
+            AllocationInfo {
+                size: 4 * KIB_64,
+                alignment: KIB_64,
+            },
+        );
+        assert_eq!(
+            infos.map(|info| (info.offset, info.size)),
+            [(0, KIB_64), (KIB_64, 2 * KIB_64), (3 * KIB_64, KIB_64)],
+        );
     }
 
     #[test]

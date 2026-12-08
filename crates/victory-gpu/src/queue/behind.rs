@@ -49,7 +49,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use super::This;
+use super::{FenceRef, This};
 
 /// One thing in the line: what it stands at, if it does, and what it does.
 pub(super) trait Work: Send {
@@ -205,10 +205,16 @@ impl<W: Work> Lane<W> {
     /// Adds `what` if `queue` has anything in the line or being done (or
     /// `always`); else does `now`, with nothing of the queue's able to come
     /// in between.
-    pub(super) fn push_behind(&self, queue: usize, always: bool, what: W, now: impl FnOnce()) {
+    pub(super) fn push_behind(
+        &self,
+        queue: usize,
+        always: bool,
+        what: impl FnOnce() -> W,
+        now: impl FnOnce(),
+    ) {
         let mut state = self.lock();
         if always || state.running == Some(queue) || state.items.iter().any(|e| e.queue == queue) {
-            Self::put(&mut state, queue, what, 0);
+            Self::put(&mut state, queue, what(), 0);
         } else {
             now();
         }
@@ -446,8 +452,8 @@ struct Origin {
 
 /// What the title's queues put in the line.
 enum Job {
-    /// The queue waits for the fence (its address) to reach the value.
-    Wait(usize, u64),
+    /// The queue waits for the fence to reach the value.
+    Wait(FenceRef, u64),
     /// A part of a submission waits for a memory value.
     Value(crate::list::ValueWait),
     /// A submission, or a part of one: the lists' host sides and the order
@@ -458,9 +464,15 @@ enum Job {
     Lists(Origin, Recordings),
     /// Parts taken along with a submission ([`crate::host::joins`]): where they
     /// begin in the order, and the signals given behind them.
-    Joined(Origin, Vec<crate::list::Detached>, Vec<usize>, Vec<usize>, Vec<(usize, u64)>),
+    Joined(
+        Origin,
+        Vec<crate::list::Detached>,
+        Vec<usize>,
+        Vec<usize>,
+        Vec<(FenceRef, u64)>,
+    ),
     /// A signal of the queue's.
-    Signal(usize, u64),
+    Signal(FenceRef, u64),
     /// A frame is shown: the base texture (and optional overlay plane) and the states their lists leave them in.
     Present(
         Option<(std::sync::Arc<crate::resource::HostTexture>, u32)>,
@@ -475,7 +487,7 @@ enum Job {
 unsafe impl Send for Job {}
 
 enum Ask {
-    Wait(usize, u64),
+    Wait(FenceRef, u64),
     Value(crate::list::ValueWait),
     Lists(Recordings),
 }
@@ -485,7 +497,7 @@ impl Work for Job {
 
     fn ask(&self) -> Option<Ask> {
         match self {
-            &Job::Wait(fence, value) => Some(Ask::Wait(fence, value)),
+            Job::Wait(fence, value) => Some(Ask::Wait(fence.clone(), *value)),
             Job::Value(wait) => Some(Ask::Value(*wait)),
             Job::Lists(_, lists) => Some(Ask::Lists(lists.clone())),
             _ => None,
@@ -543,7 +555,7 @@ impl Work for Job {
 
     fn met(ask: &Ask) -> bool {
         match ask {
-            &Ask::Wait(fence, value) => crate::fence::completed(fence as This) >= value,
+            Ask::Wait(fence, value) => crate::fence::completed(fence.as_this()) >= *value,
             Ask::Value(wait) => super::value_met(wait),
             Ask::Lists(recordings) => recordings.iter().all(|r| r.done()),
         }
@@ -578,8 +590,10 @@ impl Work for Job {
                     return Err(next);
                 }
             }
-            &Job::Wait(fence, value) => {
-                if crate::fence::completed(fence as This) < value && !signals.iter().any(|&(f, v)| f == fence && v >= value) {
+            Job::Wait(fence, value) => {
+                if crate::fence::completed(fence.as_this()) < *value
+                    && !signals.iter().any(|(f, v)| f == fence && v >= value)
+                {
                     return Err(next);
                 }
             }
@@ -592,14 +606,22 @@ impl Work for Job {
             }
             Job::Joined(..) | Job::Present(..) | Job::Lists(..) => return Err(next),
         }
-        let taken = std::mem::replace(self, Job::Wait(0, 0));
-        let (queue, mut lists, mut order, mut parts, mut signals) = match taken {
-            Job::Run(queue, lists, order) => (queue, lists, order, Vec::new(), Vec::new()),
-            Job::Joined(queue, lists, order, parts, signals) => (queue, lists, order, parts, signals),
-            other => {
-                *self = other;
-                return Err(next);
-            }
+        let (queue, mut lists, mut order, mut parts, mut signals) = match self {
+            Job::Run(queue, lists, order) => (
+                *queue,
+                std::mem::take(lists),
+                std::mem::take(order),
+                Vec::new(),
+                Vec::new(),
+            ),
+            Job::Joined(queue, lists, order, parts, signals) => (
+                *queue,
+                std::mem::take(lists),
+                std::mem::take(order),
+                std::mem::take(parts),
+                std::mem::take(signals),
+            ),
+            _ => return Err(next),
         };
         let run = matches!(next, Job::Run(..));
         match next {
@@ -658,14 +680,14 @@ impl Work for Job {
                 // (A part that had no list is one all the same.)
                 QUEUED.fetch_sub(1 + parts.len() as u64, Relaxed);
                 for (fence, value) in signals {
-                    if !crate::host::late_signal(fence, value) {
-                        crate::fence::set(fence as This, value);
+                    if !crate::host::late_signal(fence.as_this(), value) {
+                        crate::fence::set(fence.as_this(), value);
                     }
                 }
             }
             Job::Signal(fence, value) => {
-                if !crate::host::late_signal(fence, value) {
-                    crate::fence::set(fence as This, value);
+                if !crate::host::late_signal(fence.as_this(), value) {
+                    crate::fence::set(fence.as_this(), value);
                 }
             }
             Job::Present(texture, overlay, shown) => {
@@ -898,19 +920,28 @@ fn jobs_of(queue: Origin, lists: &[This]) -> Vec<Job> {
 /// A signal of queue `this`: behind what it has in the line; if that is
 /// nothing, behind the flights in the air, or now.
 pub(super) fn signal(this: This, fence: This, value: u64) {
-    let fence = fence as usize;
-    LANE.push_behind(this as usize, false, Job::Signal(fence, value), || {
-        if !crate::host::late_signal(fence, value) {
-            crate::fence::set(fence as This, value);
-        }
-    });
+    LANE.push_behind(
+        this as usize,
+        false,
+        || Job::Signal(FenceRef::retain(fence), value),
+        || {
+            if !crate::host::late_signal(fence, value) {
+                crate::fence::set(fence, value);
+            }
+        },
+    );
 }
 
 /// Queue `this` waits for `fence`: nothing if it has nothing in the line and
 /// the fence is there already.
 pub(super) fn wait(this: This, fence: This, value: u64) {
     let always = crate::fence::completed(fence) < value;
-    LANE.push_behind(this as usize, always, Job::Wait(fence as usize, value), || {});
+    LANE.push_behind(
+        this as usize,
+        always,
+        || Job::Wait(FenceRef::retain(fence), value),
+        || {},
+    );
 }
 
 /// A present on queue `this` of `texture`, in the state the lists recorded so
@@ -957,6 +988,23 @@ pub(super) fn line(frames: f64) {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn inspecting_a_wait_keeps_its_fence_alive_after_the_job_is_removed() {
+        let mut fence = std::ptr::null();
+        assert_eq!(
+            crate::fence::create(std::ptr::null(), 0, 0, &crate::fence::FENCE_IIDS[0], &mut fence),
+            crate::object::S_OK,
+        );
+        let job = Job::Wait(FenceRef::retain(fence), 7);
+        let release = crate::object::slot::<extern "system" fn(This) -> u32>(fence, 0x10);
+        assert_eq!(release(fence), 1);
+        let ask = job.ask().unwrap();
+        drop(job);
+        assert!(!Job::met(&ask));
+        crate::fence::set(fence, 7);
+        assert!(Job::met(&ask));
+    }
 
     type Log = Arc<Mutex<Vec<String>>>;
 
@@ -1128,14 +1176,14 @@ mod tests {
         // The compute queue waits for what the graphics queue signals later.
         lane.push(2, [T::Wait(f, 1), run("compute")]);
         lane.push(1, [run("draw 1")]);
-        lane.push_behind(1, false, T::Signal(f, 1, log.clone()), || panic!("the queue is not empty"));
+        lane.push_behind(1, false, || T::Signal(f, 1, log.clone()), || panic!("the queue is not empty"));
         lane.push(1, [run("draw 2")]);
         look(&lane);
         assert_eq!(*log.lock().unwrap(), ["draw 1", "signal 1", "compute", "draw 2"]);
         assert_eq!(value(f), 1);
         // Nothing in the line: a signal is at once.
         let mut done = false;
-        lane.push_behind(1, false, T::Signal(f, 2, log.clone()), || done = true);
+        lane.push_behind(1, false, || T::Signal(f, 2, log.clone()), || done = true);
         assert!(done);
     }
 
@@ -1205,7 +1253,7 @@ mod tests {
         let f = fence();
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
         lane.push(1, [T::Slow("slow", log.clone(), gate.clone())]);
-        lane.push_behind(1, false, T::Signal(f, 1, log.clone()), || panic!("behind the submission"));
+        lane.push_behind(1, false, || T::Signal(f, 1, log.clone()), || panic!("behind the submission"));
         lane.push(1, [T::Present("present 1", log.clone())]);
         // One present may be in the line: this returns with it there.
         lane.wait_presents(1);

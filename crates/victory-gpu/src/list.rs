@@ -769,12 +769,27 @@ extern "system" fn list_type(this: This) -> u32 {
     unsafe { (*this.cast::<List>()).kind }
 }
 extern "system" fn close(this: This) -> HRESULT {
+    #[cfg(windows)]
+    if crate::upload_feed::active() && !this.is_null() {
+        // SAFETY: the title passes its live list and has finished recording.
+        let uploads = unsafe { &(*this.cast::<List>()).uploads };
+        let uploads = uploads.lock().unwrap_or_else(|e| e.into_inner());
+        for (at, len) in uploads.iter().filter_map(Upload::feed_span) {
+            crate::upload_feed::closed(at, len);
+        }
+    }
+    close_recording(this)
+}
+
+fn close_recording(this: This) -> HRESULT {
     let _called = crate::timeline::span("the title's Close");
     #[cfg(windows)]
     if let Some(host) = host_list(this) {
         crate::callers::boundary(crate::callers::Boundary::ListClose);
         host.close();
     }
+    #[cfg(not(windows))]
+    let _ = this;
     S_OK
 }
 extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT {

@@ -31,9 +31,13 @@ pub(crate) fn active() -> bool {
     BASE.load(Ordering::Acquire) != 0
 }
 
-fn range(at: usize, len: usize, observe: impl FnOnce(&mut Arena, Range<usize>)) {
+pub(crate) fn tracks(at: usize, len: usize) -> bool {
     let base = BASE.load(Ordering::Acquire);
-    if base == 0 || len == 0 || at >= base + ARENA_BYTES || at.saturating_add(len) <= base {
+    base != 0 && len != 0 && at < base + ARENA_BYTES && at.saturating_add(len) > base
+}
+
+fn range(at: usize, len: usize, observe: impl FnOnce(&mut Arena, Range<usize>)) {
+    if !tracks(at, len) {
         return;
     }
     let mut tracker = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
@@ -76,11 +80,33 @@ pub(crate) fn declared_write(at: usize, len: usize, submission: u64) {
 }
 
 pub(crate) fn announced(at: usize, len: usize) {
-    range(at, len, |arena, span| arena.announced(span));
+    range(at, len, |arena, span| {
+        arena.announced(span.clone());
+        read_snapshot(arena, span);
+    });
 }
 
-pub(crate) fn staged(at: usize, len: usize) {
-    range(at, len, |arena, span| arena.staged(span));
+/// The title closed a command list that owns this CPU-written upload.
+pub(crate) fn closed(at: usize, len: usize) {
+    range(at, len, |arena, span| {
+        let len = span.len();
+        if read_snapshot(arena, span) {
+            arena.stats.close_snapshot_bytes += len as u64;
+        }
+    });
+}
+
+fn read_snapshot(arena: &mut Arena, span: Range<usize>) -> bool {
+    let at = arena.at + span.start;
+    arena.snapshot(span, |bytes| crate::host::read_into(at as *const u8, bytes))
+}
+
+pub(crate) fn staged(at: usize, bytes: &[u8]) {
+    range(at, bytes.len(), |arena, span| {
+        let offset = arena.at + span.start - at;
+        let actual = &bytes[offset..offset + span.len()];
+        arena.staged(span, actual);
+    });
 }
 
 pub(crate) fn refresh_cost(at: usize, len: usize, us: u64) {
@@ -120,8 +146,15 @@ pub(crate) fn report() {
         declared_gpu_write_ranges = stats.write_ranges,
         declared_gpu_write_bytes = stats.write_bytes,
         known_write_bytes = stats.notified_bytes,
+        close_snapshot_bytes = stats.close_snapshot_bytes,
+        unreadable_snapshot_bytes = stats.unreadable_snapshot_bytes,
         baseline_staged_bytes = stats.staged_bytes,
         staged_bytes_with_known_write = stats.staged_bytes_with_notice,
+        snapshot_matching_bytes = stats.matching_bytes,
+        snapshot_mismatched_bytes = stats.mismatched_bytes,
+        snapshot_first_mismatch_offset = ?stats.first_mismatch_offset,
+        snapshot_unknown_bytes = stats.unknown_bytes,
+        dropped_snapshot_history = stats.dropped_snapshot_history,
         dropped_notice_history = stats.dropped_notice_history,
         refreshes = stats.refreshes,
         refresh_us = stats.refresh_us,

@@ -64,6 +64,7 @@ pub(crate) fn wanted() -> bool {
 pub(super) struct Front {
     recording: Option<Arc<Recording>>,
     words: Vec<u64>,
+    feed_uploads: Vec<(usize, usize)>,
     closed: bool,
     submitted: bool,
 }
@@ -84,6 +85,7 @@ impl Front {
             recording.abandoned.store(true, Release);
         }
         self.words.clear();
+        self.feed_uploads.clear();
     }
 
     /// Begins a recording, with `pipeline` bound.
@@ -156,6 +158,11 @@ impl Front {
     fn close(&mut self) {
         if self.closed {
             return;
+        }
+        // Snapshot on the producer thread, before the CLOSE job can be
+        // handled by the translation worker.
+        for (at, len) in self.feed_uploads.drain(..) {
+            crate::upload_feed::closed(at, len);
         }
         self.put(CLOSE, &[]);
         self.closed = true;
@@ -279,7 +286,7 @@ impl Drop for Recording {
             if !inner.closed {
                 // Left in the middle.
                 STATS[3].fetch_add(1, Relaxed);
-                super::close(inner.back as This);
+                super::close_recording(inner.back as This);
             }
             held(&BACKS).push(inner.back);
         }
@@ -304,7 +311,7 @@ fn back_list(kind: u32) -> This {
         return back as This;
     }
     let list: This = Box::into_raw(super::boxed(kind, std::ptr::null(), false)).cast_const().cast();
-    super::close(list);
+    super::close_recording(list);
     list
 }
 
@@ -591,6 +598,9 @@ extern "system" fn allocate_upload(this: This, size: u64, alignment: u64) -> *mu
     let start = block.start();
     // SAFETY: the offset is below `align`, so `size` bytes fit after it.
     let place = unsafe { start.add(start.align_offset(align)) };
+    if let Some(span) = block.feed_span() {
+        front.feed_uploads.push(span);
+    }
     front.put(UPLOAD, &[Box::into_raw(Box::new(block)) as u64]);
     place
 }
@@ -768,7 +778,7 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool)
                 super::reset(list, allocator, w[0] as This);
             }
             CLOSE => {
-                super::close(list);
+                super::close_recording(list);
                 closed = true;
             }
             BARRIER => {

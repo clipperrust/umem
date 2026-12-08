@@ -485,10 +485,11 @@
       {
         "id": "20-upload-feed-check",
         "title": "Check one upload arena",
-        "instructions": "Play the warmed route for two minutes. Keep this run separate from GPU pass timing.",
+        "instructions": "Play the warmed route for two minutes, then quit and save the report. The report compares game writes with data prepared for the GPU.",
         "action": "play",
         "settings": {
-          "uploadFeedCheck": true
+          "uploadFeedCheck": true,
+          "waitForGpu": false
         }
       },
       {

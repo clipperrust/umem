@@ -148,6 +148,11 @@ impl Upload {
             Kind::Heap(block) => block.as_mut_ptr(),
         }
     }
+
+    pub(crate) fn feed_span(&self) -> Option<(usize, usize)> {
+        let Kind::Low(at, len) = self.0 else { return None };
+        upload_feed::tracks(at, len).then_some((at, len))
+    }
 }
 
 impl Drop for Upload {

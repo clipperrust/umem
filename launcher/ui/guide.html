@@ -144,7 +144,7 @@
             <div data-option="umemResidency"><dt>Adaptive memory cache (experimental)</dt><dd>Favors buffers used frequently and releases less-used ones under memory pressure. Turns on <strong>Low-memory mode</strong>.</dd></div>
             <div data-option="umemPrefetch"><dt>Prepare shader memory early (experimental)</dt><dd>Prepares a limited amount of known shader data ahead of first use. Compare early stutters and peak memory on the same route.</dd></div>
             <div data-option="umemOwnership"><dt>Trace shared memory (test only)</dt><dd>Logs sampled shared-memory use and when GPU work finishes with it. Use a separate diagnostic run.</dd></div>
-            <div data-option="uploadFeedCheck"><dt>Check upload memory (test only)</dt><dd>Tracks reads and reuse in a small pool that sends game data to the GPU. Use a separate run from GPU pass timing.</dd></div>
+            <div data-option="uploadFeedCheck"><dt>Check upload memory (test only)</dt><dd>Compares the data prepared for the GPU with what the game wrote. Use a separate run from GPU pass timing and save the report.</dd></div>
             <div data-option="gpuOnlyIndirectBudget"><dt>Keep draw counters on the GPU (experimental)</dt><dd>Leaves the safety counters for GPU-generated draws on the graphics card and skips copying their statistics back. Verify characters and scenery still draw correctly.</dd></div>
             <div data-option="gpuReadOnly"><dt>Read-only GPU memory</dt><dd><strong>Off</strong> is the baseline. <strong>Verify</strong> logs writes to memory marked read-only. Only try <strong>Optimize</strong> if verification reports no mismatches. Watch for visual changes.</dd></div>
           </dl>

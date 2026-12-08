@@ -82,6 +82,39 @@ extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT
 extern "system" fn release(this: This) -> u32 {
     object::release_boxed::<Fence>(this)
 }
+
+/// An owned reference to a title fence while work that uses it is deferred.
+#[cfg(any(windows, test))]
+#[derive(PartialEq, Eq)]
+pub(crate) struct FenceRef(usize);
+
+#[cfg(any(windows, test))]
+impl FenceRef {
+    /// Retain a live fence returned by `create`.
+    pub(crate) fn retain(this: This) -> Self {
+        object::add_ref(this);
+        Self(this as usize)
+    }
+
+    pub(crate) fn as_this(&self) -> This {
+        self.0 as This
+    }
+}
+
+#[cfg(any(windows, test))]
+impl Clone for FenceRef {
+    fn clone(&self) -> Self {
+        Self::retain(self.as_this())
+    }
+}
+
+#[cfg(any(windows, test))]
+impl Drop for FenceRef {
+    fn drop(&mut self) {
+        release(self.as_this());
+    }
+}
+
 pub(crate) extern "system" fn completed(this: This) -> u64 {
     fence(this).value.load(Ordering::Acquire)
 }
@@ -208,6 +241,21 @@ static FUNCTIONS: Table<24> = {
 mod tests {
     use super::*;
     use crate::object::slot;
+
+    #[test]
+    fn deferred_refs_keep_the_fence_alive_until_the_last_owner_drops() {
+        let mut f = std::ptr::null();
+        assert_eq!(create(std::ptr::null(), 1, 0, &FENCE_IIDS[0], &mut f), S_OK);
+        let queued = FenceRef::retain(f);
+        let waiting = queued.clone();
+        assert_eq!(release(f), 2);
+        set(queued.as_this(), 5);
+        drop(queued);
+        assert_eq!(completed(waiting.as_this()), 5);
+        assert_eq!(object::add_ref(waiting.as_this()), 2);
+        drop(waiting);
+        assert_eq!(release(f), 0);
+    }
 
     #[cfg(windows)]
     #[test]

@@ -175,8 +175,9 @@ match for a pipeline that is ready, or share that pipeline and skip a new
 host root signature and pipeline load or build. It defaults to **Off**.
 
 **Check upload memory (test only)** (`VICTORY_UPLOAD_FEED_CHECK=1`) monitors
-one ordinary command-list upload arena. It reports staged bytes, overlap with
-known CPU write ranges, and observed GPU use relative to allocation reuse.
+one ordinary command-list upload arena. It compares staged bytes with snapshots
+taken at command-list close and on explicit CPU writes Victory sees. It also
+reports observed GPU use relative to allocation reuse.
 The option defaults to **Off**. [Tester steps](WINDOWS-TESTER-GUIDE.md#check-one-upload-arena)
 
 For a CrossOver install check, run `node build.mjs --cross --crossover` from `launcher/` with the Windows cross-build tools. The resulting `umemVI-CrossOver-Windows-x64-setup.exe` skips the Microsoft WebView2 installer step. The launcher still needs WebView2 installed in the same bottle. To test the engine independently, use the bottle's Run Command to run the installed `victory.exe` with `--version`. [CrossOver guide](https://support.codeweavers.com/en_US/crossover-mac-user-guide)
