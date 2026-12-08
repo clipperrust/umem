@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::{Either, select};
 use reqwest::header::ACCEPT;
@@ -11,7 +11,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use tokio::sync::oneshot;
 
-use super::{DownloadProgress, UpdateStatus};
+use super::{DownloadProgress, UpdateStatus, build_tag_is_valid, take_install_receipt};
 use crate::session::Launcher;
 
 const RELEASES: &str = "https://api.github.com/repos/clipperrust/umem/releases";
@@ -40,7 +40,9 @@ impl Phase {
             Self::Ready if !automatic => "Automatic updates are off.",
             Self::Ready => "Automatic updates are on.",
             Self::Checking => "Checking for updates…",
-            Self::Deferred => "An update is ready. It will install after your current session.",
+            Self::Deferred => {
+                "An update is available. The download starts after your current session."
+            }
             Self::Downloading(progress) => return progress.message(),
             Self::Cancelling => "Cancelling the update download…",
             Self::Cancelled => {
@@ -57,6 +59,7 @@ impl Phase {
 
 struct Updates {
     preference: PathBuf,
+    installed_by_updater: bool,
     progress: Mutex<Progress>,
     request: tokio::sync::Mutex<()>,
 }
@@ -65,9 +68,21 @@ struct Progress {
     automatic: bool,
     phase: Phase,
     cancel: Option<oneshot::Sender<()>>,
+    target: Option<(Version, String)>,
+    checked_at: Option<u64>,
 }
 
 impl Progress {
+    fn new(automatic: bool, phase: Phase) -> Self {
+        Self {
+            automatic,
+            phase,
+            cancel: None,
+            target: None,
+            checked_at: None,
+        }
+    }
+
     fn start_download(&mut self) -> oneshot::Receiver<()> {
         let (cancel, cancelled) = oneshot::channel();
         self.phase = Phase::Downloading(DownloadProgress::default());
@@ -97,9 +112,9 @@ impl Progress {
 
 pub(super) fn status(app: &AppHandle) -> Option<UpdateStatus> {
     let updates = app.try_state::<Updates>()?;
-    let Progress {
-        automatic, phase, ..
-    } = *updates.progress.lock().unwrap();
+    let progress = updates.progress.lock().unwrap();
+    let automatic = progress.automatic;
+    let phase = progress.phase;
     let download = match phase {
         Phase::Downloading(progress) => Some(progress),
         _ => None,
@@ -118,7 +133,24 @@ pub(super) fn status(app: &AppHandle) -> Option<UpdateStatus> {
         cancellable: download.is_some(),
         failed: matches!(phase, Phase::Error(_)),
         message: phase.message(automatic),
+        target_version: progress
+            .target
+            .as_ref()
+            .map(|(version, _)| version.to_string()),
+        checked_at: progress.checked_at,
+        installed_by_updater: updates.installed_by_updater,
     })
+}
+
+pub(super) fn target_tag(app: &AppHandle) -> Option<String> {
+    let updates = app.try_state::<Updates>()?;
+    updates
+        .progress
+        .lock()
+        .unwrap()
+        .target
+        .as_ref()
+        .map(|(_, tag)| tag.clone())
 }
 
 pub(crate) fn setup(app: &AppHandle, preference: PathBuf) -> tauri::Result<()> {
@@ -137,13 +169,16 @@ pub(crate) fn setup(app: &AppHandle, preference: PathBuf) -> tauri::Result<()> {
         Ok(disabled) => (!disabled, Phase::Ready),
         Err(_) => (false, Phase::Error(SETTINGS_ERROR)),
     };
+    let installed_by_updater = std::env::current_exe().is_ok_and(|launcher| {
+        take_install_receipt(
+            &launcher.with_file_name("umemvi-update-receipt.txt"),
+            &app.package_info().version.to_string(),
+        )
+    });
     app.manage(Updates {
         preference,
-        progress: Mutex::new(Progress {
-            automatic,
-            phase,
-            cancel: None,
-        }),
+        installed_by_updater,
+        progress: Mutex::new(Progress::new(automatic, phase)),
         request: tokio::sync::Mutex::new(()),
     });
     let app = app.clone();
@@ -186,11 +221,10 @@ pub(super) fn set_automatic(app: &AppHandle, enabled: bool) -> Result<(), String
             .and_then(|()| fs::File::create(path))
             .map_err(|_| SETTINGS_ERROR)?;
     }
-    *updates.progress.lock().unwrap() = Progress {
-        automatic: enabled,
-        phase: Phase::Ready,
-        cancel: None,
-    };
+    let mut progress = updates.progress.lock().unwrap();
+    progress.automatic = enabled;
+    progress.phase = Phase::Ready;
+    progress.target = None;
     Ok(())
 }
 
@@ -219,6 +253,7 @@ pub(super) async fn check(app: &AppHandle, automatic: bool) {
             return;
         }
         progress.phase = Phase::Checking;
+        progress.target = None;
     }
     let phase = match check_and_install(app, &updates).await {
         Ok(phase) => phase,
@@ -243,14 +278,7 @@ struct Asset {
 fn update_candidate(releases: Vec<Release>, current: &Version) -> Option<(Version, String)> {
     releases
         .into_iter()
-        .filter(|release| {
-            !release.draft
-                && release.tag_name.starts_with("windows-build-")
-                && release
-                    .tag_name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
-        })
+        .filter(|release| !release.draft && build_tag_is_valid(&release.tag_name))
         .filter_map(|release| {
             if !release
                 .assets
@@ -304,7 +332,16 @@ async fn check_and_install(app: &AppHandle, updates: &Updates) -> Result<Phase, 
         .json()
         .await
         .map_err(|_| network_error)?;
-    let Some((version, tag)) = update_candidate(releases, &app.package_info().version) else {
+    let candidate = update_candidate(releases, &app.package_info().version);
+    {
+        let mut progress = updates.progress.lock().unwrap();
+        progress.checked_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .map(|when| when.as_secs());
+        progress.target.clone_from(&candidate);
+    }
+    let Some((version, tag)) = candidate else {
         return Ok(Phase::Current);
     };
     let launcher = app.state::<Arc<Launcher>>();
@@ -419,11 +456,7 @@ mod tests {
 
     #[test]
     fn cancelling_a_download_signals_the_waiter_and_cannot_be_overwritten_by_completion() {
-        let mut progress = Progress {
-            automatic: true,
-            phase: Phase::Checking,
-            cancel: None,
-        };
+        let mut progress = Progress::new(true, Phase::Checking);
         let mut cancelled = progress.start_download();
         assert!(progress.cancel_download().is_ok());
         assert!(cancelled.try_recv().is_ok());
@@ -435,11 +468,7 @@ mod tests {
 
     #[test]
     fn verifying_a_download_disables_cancellation() {
-        let mut progress = Progress {
-            automatic: true,
-            phase: Phase::Checking,
-            cancel: None,
-        };
+        let mut progress = Progress::new(true, Phase::Checking);
         let mut cancelled = progress.start_download();
         progress.download_finished();
         assert!(matches!(progress.phase, Phase::Verifying));

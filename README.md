@@ -269,6 +269,11 @@ the installer and its version before running setup and reopening the launcher.
 Setup replaces the launcher, engine, and bundled GPU runtimes. Your game
 folder, launcher view, and settings carry over.
 
+The Updates panel shows the installed and available versions, the last
+successful check, and a release notes link. After an automatic installation,
+the reopened launcher shows **Updated to v…** once. The installer writes
+that confirmation after it finishes copying the new files.
+
 #### Publishing a signed update locally
 
 Use the Windows build tools above and Python 3. From `launcher/`, run `npm ci`

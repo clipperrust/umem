@@ -51,6 +51,7 @@ let readVersion = 0;
 let settingsDirty = false;
 let update;
 let updatePending = false;
+let updateNoticeDismissed = false;
 
 const searchTerms = (value) => value.trim().toLowerCase().split(/\s+/).filter(Boolean);
 const matchesSearch = (text, terms) => terms.every((term) => text.includes(term));
@@ -295,6 +296,12 @@ function renderUpdate() {
   if (!update) return;
   const busy = update.busy || updatePending;
   setText(byId("launcher-version"), `v${update.version}`);
+  byId("update-target").hidden = !update.target_version;
+  setText(byId("update-target-version"), update.target_version ? `v${update.target_version}` : "");
+  const installedMessage = `Updated to v${update.version}.`;
+  const success = byId("update-success");
+  success.hidden = !update.installed_by_updater;
+  setText(success, update.installed_by_updater ? installedMessage : "");
   const entry = byId("open-updates");
   const manual = snapshot?.windows && !update.enabled;
   entry.dataset.state = update.busy ? "busy" : manual ? "manual" : "idle";
@@ -302,23 +309,42 @@ function renderUpdate() {
   const status = byId("update-status");
   if (status.textContent !== update.message) status.textContent = update.message;
   const progress = byId("update-progress");
-  progress.hidden = !update.download;
+  byId("update-transfer").hidden = !update.download;
+  const percentage = byId("update-percentage");
+  percentage.hidden = !update.download?.total;
   if (update.download?.total) {
     progress.max = update.download.total;
     progress.value = update.download.received;
+    setText(percentage, `${Math.floor(progress.value / progress.max * 100)}%`);
   } else {
     progress.removeAttribute("value");
+  }
+  const checked = byId("update-checked");
+  checked.hidden = !update.checked_at;
+  if (update.checked_at) {
+    const time = new Date(update.checked_at * 1000).toLocaleString(undefined, {
+      month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+    });
+    setText(checked, `Last checked ${time}`);
   }
   byId("update-controls").hidden = !update.enabled;
   byId("manual-update").hidden = !snapshot?.windows;
   byId("cancel-update").hidden = !update.cancellable;
   byId("check-update").disabled = busy;
+  setText(byId("check-update"), update.failed ? "Try again" : "Check for updates");
+  const openTests = byId("update-tester-runs");
+  openTests.hidden = !update.installed_by_updater;
+  openTests.disabled = byId("tester-suite").disabled;
   const toggle = byId("toggle-automatic-updates");
   toggle.disabled = busy;
   toggle.textContent = update.automatic ? "Turn off automatic updates" : "Turn on automatic updates";
   const notice = byId("update-notice");
-  notice.hidden = !update.blocking_launch && !update.failed;
-  if (notice.textContent !== status.textContent) notice.textContent = status.textContent;
+  const showInstalled = update.installed_by_updater && !updateNoticeDismissed && !update.blocking_launch;
+  notice.hidden = !update.blocking_launch && !update.failed && !showInstalled;
+  notice.dataset.state = showInstalled ? "installed" : update.failed ? "error" : "working";
+  setText(byId("update-notice-text"), showInstalled ? installedMessage : update.message);
+  setText(byId("update-notice-open"), showInstalled ? "What’s new" : "View update");
+  byId("update-notice-dismiss").hidden = !showInstalled;
 }
 
 async function runUpdateAction(action) {
@@ -729,7 +755,16 @@ function openUpdates() {
 }
 byId("open-updates").addEventListener("click", openUpdates);
 byId("help-updates").addEventListener("click", openUpdates);
+byId("update-notice-open").addEventListener("click", openUpdates);
+byId("update-notice-dismiss").addEventListener("click", () => {
+  updateNoticeDismissed = true;
+  renderUpdate();
+});
 byId("updates-close").addEventListener("click", () => updates.close());
+byId("update-tester-runs").addEventListener("click", () => {
+  updates.close();
+  openTesterSuite();
+});
 byId("tester-suite").addEventListener("click", openTesterSuite);
 byId("tester-close").addEventListener("click", () => tester.close());
 byId("compare-reports").addEventListener("click", () => {
@@ -768,6 +803,7 @@ async function updateUtility(command) {
   }
 }
 byId("open-downloads").addEventListener("click", () => updateUtility("open_downloads"));
+byId("update-release-notes").addEventListener("click", () => updateUtility("open_update_release_notes"));
 byId("cancel-update").addEventListener("click", () => updateUtility("cancel_update_download"));
 settings.addEventListener("close", () => { settingsDirty = false; render(); });
 for (const toggle of [quickMemory, quickInput]) {

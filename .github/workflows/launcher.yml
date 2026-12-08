@@ -44,6 +44,7 @@ jobs:
           VICTORY_REQUIRE_RT_SHADERS: '1'
           VICTORY_UPSCALER_SDK_DIR: ${{ runner.temp }}/victory-upscalers
           VICTORY_LAUNCHER_VERSION: 0.3.${{ github.run_number }}
+          VICTORY_LAUNCHER_RELEASE_TAG: windows-build-${{ github.run_id }}-${{ github.run_attempt }}
           VICTORY_UPDATER_PUBLIC_KEY: ${{ github.ref == 'refs/heads/main' && vars.VICTORY_UPDATER_PUBLIC_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ github.ref == 'refs/heads/main' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.ref == 'refs/heads/main' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
@@ -79,6 +80,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.installer.outputs.tag }}
+          RELEASE_COMMIT_MESSAGE: ${{ github.event.head_commit.message || '' }}
         run: |
           sha256sum --check umemVI-Windows-x64-setup.exe.sha256
           assets=(umemVI-Windows-x64-setup.exe umemVI-Windows-x64-setup.exe.sha256)
@@ -100,6 +102,10 @@ jobs:
           Commit: $GITHUB_SHA
           Build: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
           EOF
+          summary=${RELEASE_COMMIT_MESSAGE%%$'\n'*}
+          if [[ -n "$summary" ]]; then
+            printf '\n## What changed\n\n%s\n' "$summary" >> release-notes.md
+          fi
           latest=false
           if [[ "$GITHUB_REF" == refs/heads/main ]] &&
              head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq '.sha') &&

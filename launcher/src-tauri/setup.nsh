@@ -5,6 +5,7 @@
 
 Var SimpleLauncherOption
 Var AdvancedLauncherOption
+!define UMEMVI_UPDATE_RECEIPT "umemvi-update-receipt.txt"
 
 Function ChooseLauncherMode
   Call SkipIfPassive
@@ -71,9 +72,25 @@ FunctionEnd
   !define MUI_FINISHPAGE_RUN_TEXT "Open umemVI"
 !macroend
 
+!macro NSIS_HOOK_POSTINSTALL
+  Delete "$INSTDIR\${UMEMVI_UPDATE_RECEIPT}"
+  ${If} $UpdateMode = 1
+    Push $0
+    ClearErrors
+    FileOpen $0 "$INSTDIR\${UMEMVI_UPDATE_RECEIPT}" w
+    ${IfNot} ${Errors}
+      FileWrite $0 "${VERSION}"
+      FileClose $0
+    ${EndIf}
+    Pop $0
+  ${EndIf}
+  ClearErrors
+!macroend
+
 !macro NSIS_HOOK_POSTUNINSTALL
   ${If} $UpdateMode <> 1
     Delete "$INSTDIR\launcher-mode.txt"
+    Delete "$INSTDIR\${UMEMVI_UPDATE_RECEIPT}"
     RMDir "$INSTDIR"
   ${EndIf}
 !macroend

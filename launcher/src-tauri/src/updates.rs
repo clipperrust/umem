@@ -22,6 +22,31 @@ pub(crate) struct UpdateStatus {
     cancellable: bool,
     failed: bool,
     message: String,
+    target_version: Option<String>,
+    checked_at: Option<u64>,
+    installed_by_updater: bool,
+}
+
+#[cfg(any(windows, test))]
+fn take_install_receipt(path: &std::path::Path, version: &str) -> bool {
+    use std::io::Read as _;
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut contents = String::new();
+    let matches = file.take(65).read_to_string(&mut contents).is_ok()
+        && contents.len() <= 64
+        && contents.trim() == version;
+    // Consume stale receipts as well, so they cannot match a later launch.
+    let _ = std::fs::remove_file(path);
+    matches
+}
+
+fn build_tag_is_valid(tag: &str) -> bool {
+    tag.starts_with("windows-build-")
+        && tag
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
 }
 
 #[derive(Clone, Copy, Default, Serialize)]
@@ -70,6 +95,9 @@ pub(crate) fn update_status(app: AppHandle) -> UpdateStatus {
         download: None,
         cancellable: false,
         failed: false,
+        target_version: None,
+        checked_at: None,
+        installed_by_updater: false,
         message: if cfg!(windows) {
             "This build was packaged without automatic updates. Install a build with an updater signature once to enable them."
         } else {
@@ -83,6 +111,24 @@ pub(crate) fn open_downloads(app: AppHandle) -> Result<(), String> {
     app.opener()
         .open_url(DOWNLOADS_PAGE, None::<&str>)
         .map_err(|error| format!("Could not open the downloads page. {error}"))
+}
+
+#[tauri::command]
+pub(crate) fn open_update_release_notes(app: AppHandle) -> Result<(), String> {
+    #[cfg(windows)]
+    let target = windows::target_tag(&app);
+    #[cfg(not(windows))]
+    let target: Option<String> = None;
+    let tag = target
+        .as_deref()
+        .or(option_env!("VICTORY_LAUNCHER_RELEASE_TAG"));
+    let url = tag.filter(|tag| build_tag_is_valid(tag)).map_or_else(
+        || format!("{DOWNLOADS_PAGE}/latest"),
+        |tag| format!("{DOWNLOADS_PAGE}/tag/{tag}"),
+    );
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|error| format!("Could not open the release notes. {error}"))
 }
 
 #[tauri::command]
@@ -118,6 +164,19 @@ pub(crate) fn cancel_update_download(app: AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_matching_installer_receipt_confirms_an_update_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let receipt = directory.path().join("umemvi-update-receipt.txt");
+        assert!(!take_install_receipt(&receipt, "0.3.48"));
+        std::fs::write(&receipt, "0.3.47").unwrap();
+        assert!(!take_install_receipt(&receipt, "0.3.48"));
+        assert!(!receipt.exists());
+        std::fs::write(&receipt, "0.3.48").unwrap();
+        assert!(take_install_receipt(&receipt, "0.3.48"));
+        assert!(!take_install_receipt(&receipt, "0.3.48"));
+    }
 
     #[test]
     fn update_progress_counts_chunks_and_handles_unknown_or_invalid_totals() {

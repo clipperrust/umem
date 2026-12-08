@@ -71,7 +71,11 @@
 
       <p class="notice" id="error" role="alert" hidden></p>
       <p class="notice" id="feedback" role="status" hidden></p>
-      <p class="notice update-notice" id="update-notice" role="status" hidden></p>
+      <section class="notice update-notice" id="update-notice" aria-label="Launcher update" hidden>
+        <p id="update-notice-text" role="status"></p>
+        <button class="quiet" id="update-notice-open" type="button" aria-haspopup="dialog">View update</button>
+        <button class="quiet" id="update-notice-dismiss" type="button" hidden>Dismiss</button>
+      </section>
 
       <section class="session" id="session" aria-labelledby="session-title" hidden>
         <div class="session-header">
@@ -196,10 +200,19 @@
     </dialog>
 
     <dialog id="updates-dialog" aria-labelledby="updates-title">
-      <header class="settings-heading"><h2 id="updates-title">Updates <small id="launcher-version"></small></h2></header>
+      <header class="settings-heading"><h2 id="updates-title">Launcher updates</h2></header>
       <div class="settings-body update-body">
+          <dl class="update-versions">
+            <div><dt>Installed</dt><dd id="launcher-version">—</dd></div>
+            <div id="update-target" hidden><dt>Available</dt><dd id="update-target-version"></dd></div>
+          </dl>
+          <p class="update-success" id="update-success" hidden></p>
           <p id="update-status" role="status">Checking update settings…</p>
-          <progress class="update-progress" id="update-progress" aria-label="Update download progress" hidden></progress>
+          <div class="update-transfer" id="update-transfer" hidden>
+            <progress class="update-progress" id="update-progress" aria-label="Update download progress"></progress>
+            <output id="update-percentage" hidden></output>
+          </div>
+          <p id="update-checked" hidden></p>
           <div id="update-controls" hidden>
             <p>umemVI updates the launcher and engine when you’re done playing.</p>
             <div class="update-actions">
@@ -209,11 +222,15 @@
             </div>
           </div>
           <div class="update-actions" id="manual-update" hidden>
+            <button class="quiet" id="update-release-notes" type="button">Release notes</button>
             <button class="quiet" id="open-downloads" type="button">Open downloads</button>
           </div>
           <p id="update-error" role="alert" hidden></p>
       </div>
-      <div class="settings-footer dialog-actions"><button class="quiet" id="updates-close" type="button">Close</button></div>
+      <div class="settings-footer dialog-actions">
+        <button class="quiet" id="update-tester-runs" type="button" hidden>Open tester runs</button>
+        <button class="quiet" id="updates-close" type="button">Close</button>
+      </div>
     </dialog>
 
     <dialog id="settings" aria-labelledby="settings-title">
