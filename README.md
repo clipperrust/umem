@@ -233,7 +233,8 @@ The setup executable is under
 `launcher/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`.
 The **Windows launcher installer** workflow runs on pushes to `main` and can
 also be started from Actions. Each successful build gets its own GitHub
-prerelease tagged `windows-build-<run-id>-<attempt>` with the x64
+release titled **umemVI v&lt;version&gt; — Windows x64** and tagged
+`windows-build-<run-id>-<attempt>`, with the x64
 installer and its SHA-256 checksum. The installer includes the engine,
 launcher, and pinned AMD and NVIDIA runtimes. It can download WebView2 if
 the PC needs it.
@@ -251,6 +252,10 @@ umemVI checks public GitHub releases on startup and about once an hour while ope
 launcher view, open **Updates** to **Check for updates** or turn
 automatic updates on or off. The launcher can check public releases without
 a GitHub account.
+
+If your launcher only checks pre-releases, install a newer signed build
+from GitHub once. Launchers with regular release support also see signed
+legacy pre-releases during the transition.
 
 When a newer signed build is available, umemVI waits for any launcher session
 to finish. **Updates** shows how much has downloaded and offers **Cancel
@@ -284,7 +289,7 @@ Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY, Env:TAURI_SIGNING_PRIVATE_KEY_PASSWOR
 
 The command prints the upload folder and its release tag, such as
 `windows-build-manual-0.3.42`. On the repository's **Releases** page, create
-a release with that tag, mark it as a **pre-release**, and upload all three
+a regular release with that tag and upload all three
 files from the printed folder. Publish the release when the files are in
 place. The launcher discovers it through the same update check.
 
