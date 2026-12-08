@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
+use serde::Serialize;
 
 #[derive(Default)]
 struct Run {
@@ -59,6 +60,10 @@ struct Run {
     streaming: Streaming,
     deferred_pipeline_builds: Option<f64>,
     speculative_pipeline_residency: [Option<f64>; 2],
+    console: Option<String>,
+    tester_run: Option<String>,
+    result: Option<String>,
+    frame_generation: bool,
 }
 
 #[derive(Default)]
@@ -255,6 +260,18 @@ fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
         let line = line?;
         let line = String::from_utf8_lossy(&line);
         let line = line.trim_end();
+        if let Some(console) = line.strip_prefix("Console profile: ") {
+            run.console = Some(console.chars().take(24).collect());
+        }
+        if let Some(test) = line.strip_prefix("Tester run: ") {
+            run.tester_run = Some(test.chars().take(120).collect());
+        }
+        if let Some(result) = line.strip_prefix("Result: ") {
+            run.result = Some(result.chars().take(240).collect());
+        }
+        if let Some(mode) = line.strip_prefix("VICTORY_FRAMEGEN=") {
+            run.frame_generation |= matches!(mode, "dlss" | "fsr");
+        }
         if let Some((_, intervals)) = line.split_once(INTERVALS) {
             interval_windows += 1;
             if interval_windows > skip_windows {
@@ -736,9 +753,13 @@ impl Run {
 pub fn report(baseline: &Path, candidate: Option<&Path>, skip_windows: usize) -> Result<String> {
     let baseline = read(baseline, skip_windows)?;
     let candidate = candidate.map(|path| read(path, skip_windows)).transpose()?;
+    Ok(render_report(&baseline, candidate.as_ref(), skip_windows))
+}
+
+fn render_report(baseline: &Run, candidate: Option<&Run>, skip_windows: usize) -> String {
     let mut out = String::new();
     let display = |n: Option<f64>| n.map_or_else(|| "—".into(), |n| format!("{n:.2}"));
-    if let Some(candidate) = &candidate {
+    if let Some(candidate) = candidate {
         let _ = writeln!(
             out,
             "{:<37} {:>10} {:>10} {:>10}",
@@ -775,12 +796,135 @@ pub fn report(baseline: &Path, candidate: Option<&Path>, skip_windows: usize) ->
         out,
         "— means no comparable measurement. GPU meter averages include VIctory's work."
     );
-    Ok(out)
+    out
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayComparison {
+    pub baseline: PlayRun,
+    pub candidate: PlayRun,
+    pub metrics: Vec<PlayMetric>,
+    pub details: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayRun {
+    pub filename: String,
+    pub intervals: usize,
+    pub console: Option<String>,
+    pub tester_run: Option<String>,
+    pub result: Option<String>,
+    pub frame_generation: bool,
+}
+
+#[derive(Serialize)]
+pub struct PlayMetric {
+    pub name: &'static str,
+    pub baseline: Option<f64>,
+    pub candidate: Option<f64>,
+}
+
+impl PlayRun {
+    fn from_log(path: &Path, run: &Run) -> Self {
+        Self {
+            filename: path
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+            intervals: run.intervals_ms.len(),
+            console: run.console.clone(),
+            tester_run: run.tester_run.clone(),
+            result: run.result.clone(),
+            frame_generation: run.frame_generation,
+        }
+    }
+}
+
+/// Compare two exported play reports with the same measurements as the CLI.
+pub fn compare_play_reports(baseline_path: &Path, candidate_path: &Path) -> Result<PlayComparison> {
+    ensure!(
+        baseline_path != candidate_path,
+        "Choose a different report for the second run."
+    );
+    let baseline = read(baseline_path, 0).context("Could not read the baseline report")?;
+    let candidate = read(candidate_path, 0).context("Could not read the comparison report")?;
+    let metric = |name, baseline, candidate| PlayMetric { name, baseline, candidate };
+    let frames = |name, quantile| {
+        metric(
+            name,
+            percentile(&baseline.intervals_ms, quantile),
+            percentile(&candidate.intervals_ms, quantile),
+        )
+    };
+    let ms = |elapsed: Option<f64>| elapsed.map(|us| us / 1000.0);
+    let mut metrics = vec![
+        frames("Typical frame (ms)", 50),
+        frames("Slow frames, p95 (ms)", 95),
+        frames("Slow frames, p99 (ms)", 99),
+        metric("Peak process commit (MiB)", baseline.process_peak, candidate.process_peak),
+        metric(
+            "Peak local VRAM (MiB)",
+            peak(&baseline.dedicated_mb),
+            peak(&candidate.dedicated_mb),
+        ),
+        metric(
+            "System page reads/sec, p95",
+            percentile(&baseline.page_reads, 95),
+            percentile(&candidate.page_reads, 95),
+        ),
+        metric(
+            "Longest pipeline wait (ms)",
+            ms(baseline.streaming.peak_pipeline_us),
+            ms(candidate.streaming.peak_pipeline_us),
+        ),
+        metric(
+            "Longest storage queue delay (ms)",
+            ms(baseline.streaming.queue_us),
+            ms(candidate.streaming.queue_us),
+        ),
+    ];
+    metrics.retain(|row| row.baseline.is_some() || row.candidate.is_some());
+    Ok(PlayComparison {
+        baseline: PlayRun::from_log(baseline_path, &baseline),
+        candidate: PlayRun::from_log(candidate_path, &candidate),
+        metrics,
+        details: render_report(&baseline, Some(&candidate), 0),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launcher_compares_saved_reports_with_sample_counts_and_run_results() {
+        let directory = tempfile::tempdir().unwrap();
+        let baseline = directory.path().join("baseline.txt");
+        let candidate = directory.path().join("reserve-compiler.txt");
+        std::fs::write(&baseline, concat!(
+            "Result: Game closed\r\n",
+            "INFO frame intervals (us): 10000 20000 40000\n",
+            "INFO pipeline wait window total_us=12000 peak_us=7000\n",
+        )).unwrap();
+        std::fs::write(&candidate, concat!(
+            "Console profile: series-s\nTester run: Reserve a compiler\nResult: Session stopped\nVICTORY_FRAMEGEN=dlss\n",
+            "INFO frame intervals (us): 12000 18000 30000\n",
+            "INFO dstorage streaming window peak_queue_us=10000\n",
+        )).unwrap();
+        let comparison = compare_play_reports(&baseline, &candidate).unwrap();
+        assert_eq!(comparison.baseline.intervals, 3);
+        assert_eq!(comparison.candidate.filename, "reserve-compiler.txt");
+        assert_eq!(comparison.candidate.tester_run.as_deref(), Some("Reserve a compiler"));
+        assert_eq!(comparison.candidate.console.as_deref(), Some("series-s"));
+        assert_eq!(comparison.candidate.result.as_deref(), Some("Session stopped"));
+        assert!(comparison.candidate.frame_generation);
+        let row = |name| comparison.metrics.iter().find(|row| row.name == name).unwrap();
+        assert_eq!((row("Slow frames, p99 (ms)").baseline, row("Slow frames, p99 (ms)").candidate), (Some(40.0), Some(30.0)));
+        assert_eq!((row("Longest storage queue delay (ms)").baseline, row("Longest storage queue delay (ms)").candidate), (None, Some(10.0)));
+        assert!(comparison.details.contains("Present interval p99 (ms)"));
+        assert!(compare_play_reports(&baseline, &baseline).is_err());
+    }
 
     #[test]
     fn compares_streaming_window_peaks_and_counts() {

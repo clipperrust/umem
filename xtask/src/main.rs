@@ -1,7 +1,6 @@
 //! Repository maintenance. Run with `cargo xtask <command>`.
 
 mod policy;
-mod run_logs;
 #[cfg(test)]
 mod switches;
 
@@ -10,6 +9,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use victory_core::run_logs;
 
 #[derive(Parser)]
 #[command(name = "xtask")]

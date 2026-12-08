@@ -10,6 +10,7 @@ const settings = byId("settings");
 const help = byId("help-dialog");
 const updates = byId("updates-dialog");
 const tester = byId("tester-dialog");
+const comparison = byId("comparison-dialog");
 const testerSelect = byId("tester-case");
 const testerSearch = byId("tester-search");
 const presetButtons = [...tester.querySelectorAll("[data-preset]")];
@@ -457,6 +458,58 @@ function runTesterCase(id) {
   return perform("start_tester_run", { id });
 }
 
+const metricFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+
+function showComparison(result) {
+  const describe = (run) => [run.testerRun || run.filename, run.console, run.result].filter(Boolean).join(" · ");
+  setText(byId("comparison-baseline"), describe(result.baseline));
+  setText(byId("comparison-candidate"), describe(result.candidate));
+  const samples = `${metricFormat.format(result.baseline.intervals)} baseline and ${metricFormat.format(result.candidate.intervals)} comparison frame intervals.`;
+  const timingNote = !result.baseline.intervals || !result.candidate.intervals
+    ? " Record both runs with a play test to measure slow frames."
+    : "";
+  const frameGenNote = result.baseline.frameGeneration || result.candidate.frameGeneration
+    ? " Frame generation was enabled in at least one report. Compare rendered performance with it off."
+    : "";
+  const profileNote = result.baseline.console && result.candidate.console && result.baseline.console !== result.candidate.console
+    ? " These runs use different console profiles. Check image quality alongside timing."
+    : "";
+  setText(byId("comparison-samples"), samples + timingNote + frameGenNote + profileNote);
+  const number = (value) => value == null ? "—" : metricFormat.format(value);
+  const rows = result.metrics.map(({ name, baseline, candidate }) => {
+    const row = document.createElement("tr");
+    const label = document.createElement("th");
+    label.scope = "row";
+    label.textContent = name;
+    row.append(label);
+    const change = baseline > 0 && candidate != null ? (candidate / baseline - 1) * 100 : null;
+    for (const value of [number(baseline), number(candidate), change == null ? "—" : `${change > 0 ? "+" : ""}${change.toFixed(1)}%`]) {
+      row.insertCell().textContent = value;
+    }
+    return row;
+  });
+  byId("comparison-table").hidden = !rows.length;
+  byId("comparison-metrics").replaceChildren(...rows);
+  setText(byId("comparison-details"), result.details);
+  byId("comparison-results").hidden = false;
+}
+
+async function pickComparisonReports() {
+  const button = byId("comparison-pick");
+  const notice = byId("comparison-error");
+  button.disabled = true;
+  notice.hidden = true;
+  try {
+    const result = await invoke("compare_play_reports");
+    if (result) showComparison(result);
+  } catch (failure) {
+    setText(notice, String(failure));
+    notice.hidden = false;
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function settingsError(message) {
   byId("settings-error").textContent = message;
   byId("settings-error").hidden = !message;
@@ -663,7 +716,7 @@ byId("switch-view").addEventListener("click", () => {
 byId("advanced").addEventListener("click", openSettings);
 document.addEventListener("keydown", (event) => {
   if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== "k"
-    || dialog.open || help.open || updates.open || tester.open || byId("advanced").disabled) return;
+    || dialog.open || help.open || updates.open || tester.open || comparison.open || byId("advanced").disabled) return;
   event.preventDefault();
   if (settings.open) settingsSearch.focus();
   else openSettings();
@@ -679,6 +732,12 @@ byId("help-updates").addEventListener("click", openUpdates);
 byId("updates-close").addEventListener("click", () => updates.close());
 byId("tester-suite").addEventListener("click", openTesterSuite);
 byId("tester-close").addEventListener("click", () => tester.close());
+byId("compare-reports").addEventListener("click", () => {
+  tester.close();
+  comparison.showModal();
+});
+byId("comparison-close").addEventListener("click", () => comparison.close());
+byId("comparison-pick").addEventListener("click", pickComparisonReports);
 testerSearch.addEventListener("input", () => filterTests());
 for (const button of presetButtons) {
   button.addEventListener("click", () => {

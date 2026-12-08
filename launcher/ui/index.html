@@ -151,7 +151,35 @@
       </div>
       <div class="settings-footer dialog-actions">
         <button class="quiet" id="tester-close" type="button">Close</button>
+        <button class="quiet" id="compare-reports" type="button" aria-haspopup="dialog">Compare reports</button>
         <button class="primary" id="tester-start" type="button" disabled>Start test</button>
+      </div>
+    </dialog>
+
+    <dialog id="comparison-dialog" aria-labelledby="comparison-title">
+      <header class="settings-heading"><h2 id="comparison-title">Compare play reports</h2></header>
+      <div class="settings-body comparison-body">
+        <p>Choose the saved baseline report first, then the report from the same route with the setting you tried.</p>
+        <p id="comparison-error" role="alert" hidden></p>
+        <section id="comparison-results" aria-label="Comparison results" hidden>
+          <dl class="comparison-runs">
+            <div><dt>Baseline</dt><dd id="comparison-baseline"></dd></div>
+            <div><dt>Comparison</dt><dd id="comparison-candidate"></dd></div>
+          </dl>
+          <p id="comparison-samples" role="status"></p>
+          <div class="comparison-table" id="comparison-table">
+            <table aria-label="Frame time, memory and storage results">
+              <thead><tr><th scope="col">Metric</th><th scope="col">Baseline</th><th scope="col">Comparison</th><th scope="col">Change</th></tr></thead>
+              <tbody id="comparison-metrics"></tbody>
+            </table>
+          </div>
+          <p>Lower p95 and p99 mean shorter slow frames. Check for visual problems and missing textures before choosing a setting.</p>
+          <details><summary>Full measurements</summary><pre id="comparison-details" tabindex="0"></pre></details>
+        </section>
+      </div>
+      <div class="settings-footer dialog-actions">
+        <button class="quiet" id="comparison-close" type="button">Close</button>
+        <button class="primary" id="comparison-pick" type="button">Choose reports</button>
       </div>
     </dialog>
 

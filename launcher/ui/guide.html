@@ -57,6 +57,7 @@
         </header>
         <div class="guide-scenarios">
           <article><h3>Tests 1–3</h3><p><strong>Test 1</strong> checks whether the save opens. <strong>Test 2</strong> records a ten-minute Series S drive. Repeat that drive in <strong>Test 3</strong> to compare streaming and stutter. Each test applies its own settings for that run.</p></article>
+          <article><h3>Tune stutter and streaming</h3><p>Tests 4 and 5 isolate the two settings in Test 3. Tests 6 and 7 compare two and four streaming workers on the same SSD. Test 8 compares fresh allocations with the normal streaming buffer pool.</p></article>
           <article><h3>Stability (automatic)</h3><p>Set <strong>Minutes per step</strong> (30 by default) and click <strong>Run all stability steps</strong>. Load the same save each time. The launcher advances after a timeout or crash and writes a summary. The first three steps leave off the F10 menu and mouse hooks. The hardware RT step requires DXR 1.1.</p></article>
           <article><h3>Frame-time comparisons</h3><p>Compare one change per run with the Series S reference. Check stutter and visual changes as well as average FPS. Run <strong>Verify read-only GPU memory</strong> before its Optimize preset.</p></article>
           <article><h3>Series X upscaling and frame generation</h3><p>Prepare Series X graphics at 1080p, then record its own baseline before trying DLSS or FSR. Keep output resolution fixed when comparing upscalers. Use the frame generation runs separately and watch the HUD, map, and pause menu.</p></article>
@@ -94,6 +95,7 @@
             <div><dt>Try safer settings</dt><dd>Starts one game session with conservative Series S settings. Use it after a crash, a black screen, or a device removal.</dd></div>
             <div><dt>Prepare graphics / Prepare shaders</dt><dd>Builds shaders ahead of play. On This PC it can also prepare eligible saved pipelines, which are graphics recipes the game has used.</dd></div>
             <div><dt>Record a play test / Record a memory test</dt><dd>Runs a test with memory, paging, and frame-time measurements. Play the same route for about ten minutes, then quit normally and save the report.</dd></div>
+            <div><dt>Compare reports</dt><dd>In Tester runs, choose Compare reports and open two saved text reports. Use the same save and route. Look at slow frames, memory, and storage delays alongside any rendering problems.</dd></div>
             <div><dt>Check for updates / Automatic updates</dt><dd>The Updates panel shows the installed version and download progress. Use <strong>Cancel download</strong> if you need to play, or <strong>Open downloads</strong> to get the Windows installer directly.</dd></div>
           </dl>
         </section>
