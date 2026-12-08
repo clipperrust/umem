@@ -232,7 +232,7 @@ Choose from **Tune stutter and streaming** if you want to isolate a change.
 | Test 7 · Up to four streaming workers | Test 2 and Test 6 | Shorter storage queues and textures arriving on time |
 | Test 8 · Allocate fresh streaming buffers | Test 2 | Storage latency and peak memory with reuse disabled |
 
-### Test 3. Faster frames
+### Other frame-time comparisons
 
 Each row is one recorded run of the Test 2 route with **one** change from the baseline. Start with the first three rows; they are the most likely to help.
 
@@ -249,7 +249,7 @@ Each row is one recorded run of the Test 2 route with **one** change from the ba
 
 Note any visual difference from the baseline, even a small one.
 
-### Test 4. Upscaling and frame generation
+### Upscaling and frame generation
 
 These runs use **Series X** at a lower output resolution, so they aren't compared with the Series S baseline. Start with 4a, and compare each run with it.
 
@@ -276,7 +276,7 @@ the shared depth and motion inputs.
 
 Note any smearing, ghosting, flicker, missing frames or blurry HUD. Afterwards, set everything back to the baseline settings and run **Prepare graphics** again.
 
-### Test 5. Memory sharing
+### Memory sharing
 
 These options let the game and the graphics card share memory instead of copying it. They need **Wait for GPU submissions**, which changes frame pacing, so this test has its own reference run (5a).
 
