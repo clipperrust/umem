@@ -338,6 +338,7 @@ h2 { font-size: 18px; font-weight: 680; letter-spacing: -0.025em; }
 .help-option h3 { margin: 0; font-size: 15px; }
 #launcher-version { margin-inline-start: 8px; color: var(--muted); font-weight: normal; }
 .update-body > p { margin-block: 5px 12px; }
+.update-progress { width: 100%; accent-color: var(--accent); }
 .update-body #update-controls p { margin-block: 8px; }
 .update-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
 #update-error { color: var(--error); }

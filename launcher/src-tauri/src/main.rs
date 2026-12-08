@@ -310,6 +310,7 @@ fn main() {
             open_logs,
             updates::update_status,
             updates::open_downloads,
+            updates::cancel_update_download,
             updates::set_automatic_updates,
             updates::check_for_update
         ])

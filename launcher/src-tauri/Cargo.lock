@@ -4735,6 +4735,7 @@ name = "victory-launcher"
 version = "0.2.5"
 dependencies = [
  "anyhow",
+ "futures-util",
  "reqwest",
  "semver",
  "serde",

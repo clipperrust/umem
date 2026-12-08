@@ -171,10 +171,12 @@
       <header class="settings-heading"><h2 id="updates-title">Updates <small id="launcher-version"></small></h2></header>
       <div class="settings-body update-body">
           <p id="update-status" role="status">Checking update settings…</p>
+          <progress class="update-progress" id="update-progress" aria-label="Update download progress" hidden></progress>
           <div id="update-controls" hidden>
             <p>umemVI updates the launcher and engine when you’re done playing.</p>
             <div class="update-actions">
               <button class="quiet" id="check-update" type="button">Check for updates</button>
+              <button class="quiet" id="cancel-update" type="button" hidden>Cancel download</button>
               <button class="quiet" id="toggle-automatic-updates" type="button">Turn off automatic updates</button>
             </div>
           </div>

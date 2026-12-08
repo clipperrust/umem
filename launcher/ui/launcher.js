@@ -74,12 +74,12 @@ function render() {
   const gameReady = Boolean(snapshot?.gameReady);
   const gameFolder = snapshot?.gameFolder;
   const active = Boolean(snapshot?.run && !snapshot.run.outcome);
-  pauseLaunchArt(active || pending || Boolean(update?.installing));
+  pauseLaunchArt(active || pending || Boolean(update?.blocking_launch));
   const stopping = active && snapshot.run.stage === "Stopping…";
   const available = Boolean(snapshot?.windows);
-  const engineAvailable = available && snapshot.engineReady && !active && !pending && !update?.installing;
+  const engineAvailable = available && snapshot.engineReady && !active && !pending && !update?.blocking_launch;
   const canRun = engineAvailable && gameReady;
-  const canChoose = Boolean(snapshot) && !active && !pending && !update?.installing;
+  const canChoose = Boolean(snapshot) && !active && !pending && !update?.blocking_launch;
   const advancedView = (viewOverride ?? snapshot?.launcherMode) === "advanced";
 
   let label = "Checking setup";
@@ -187,7 +187,7 @@ function render() {
     : needsLearning ? "Finish Learn a memory plan in Tester runs first."
     : active ? "A session is already running." : "");
   byId("all-logs").disabled = byId("advanced-logs").disabled = !available;
-  byId("advanced").disabled = !snapshot || active || pending || Boolean(update?.installing);
+  byId("advanced").disabled = !snapshot || active || pending || Boolean(update?.blocking_launch);
   byId("help").disabled = !snapshot || pending;
   byId("open-updates").disabled = !update;
   const selectedProfile = snapshot?.playProfile ?? "custom";
@@ -300,14 +300,23 @@ function renderUpdate() {
   entry.title = manual ? "Manual downloads" : "";
   const status = byId("update-status");
   if (status.textContent !== update.message) status.textContent = update.message;
+  const progress = byId("update-progress");
+  progress.hidden = !update.download;
+  if (update.download?.total) {
+    progress.max = update.download.total;
+    progress.value = update.download.received;
+  } else {
+    progress.removeAttribute("value");
+  }
   byId("update-controls").hidden = !update.enabled;
-  byId("manual-update").hidden = !snapshot?.windows || update.enabled;
+  byId("manual-update").hidden = !snapshot?.windows;
+  byId("cancel-update").hidden = !update.cancellable;
   byId("check-update").disabled = busy;
   const toggle = byId("toggle-automatic-updates");
   toggle.disabled = busy;
   toggle.textContent = update.automatic ? "Turn off automatic updates" : "Turn on automatic updates";
   const notice = byId("update-notice");
-  notice.hidden = !update.installing;
+  notice.hidden = !update.blocking_launch && !update.failed;
   if (notice.textContent !== status.textContent) notice.textContent = status.textContent;
 }
 
@@ -688,16 +697,19 @@ byId("toggle-automatic-updates").addEventListener("click", () => runUpdateAction
   if (enabled) await invoke("check_for_update");
 }));
 byId("check-update").addEventListener("click", () => runUpdateAction(() => invoke("check_for_update")));
-byId("open-downloads").addEventListener("click", async () => {
+async function updateUtility(command) {
   const notice = byId("update-error");
   notice.hidden = true;
   try {
-    await invoke("open_downloads");
+    await invoke(command);
+    if (command === "cancel_update_download") await refresh();
   } catch (failure) {
     notice.textContent = String(failure);
     notice.hidden = false;
   }
-});
+}
+byId("open-downloads").addEventListener("click", () => updateUtility("open_downloads"));
+byId("cancel-update").addEventListener("click", () => updateUtility("cancel_update_download"));
 settings.addEventListener("close", () => { settingsDirty = false; render(); });
 for (const toggle of [quickMemory, quickInput]) {
   toggle.addEventListener("change", async () => {

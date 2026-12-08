@@ -253,9 +253,12 @@ automatic updates on or off. The launcher can check public releases without
 a GitHub account.
 
 When a newer signed build is available, umemVI waits for any launcher session
-to finish. It verifies the installer and its version before running setup and
-reopening the launcher. Setup replaces the launcher, engine, and bundled GPU
-runtimes. Your game folder, launcher view, and settings carry over.
+to finish. **Updates** shows how much has downloaded and offers **Cancel
+download** until verification starts. If a transfer stalls, you can retry
+or use **Open downloads** to get the installer directly. umemVI verifies
+the installer and its version before running setup and reopening the launcher.
+Setup replaces the launcher, engine, and bundled GPU runtimes. Your game
+folder, launcher view, and settings carry over.
 
 #### Publishing a signed update locally
 

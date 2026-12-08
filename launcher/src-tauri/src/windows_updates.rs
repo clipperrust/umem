@@ -3,29 +3,56 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::future::{Either, select};
 use reqwest::header::ACCEPT;
 use semver::Version;
 use serde::Deserialize;
 use tauri::{AppHandle, Manager};
-use tauri_plugin_updater::UpdaterExt;
+use tauri_plugin_updater::{Update, UpdaterExt};
+use tokio::sync::oneshot;
 
-use super::UpdateStatus;
+use super::{DownloadProgress, UpdateStatus};
 use crate::session::Launcher;
 
 const RELEASES: &str = "https://api.github.com/repos/clipperrust/umem/releases";
 const DOWNLOADS: &str = "https://github.com/clipperrust/umem/releases/download";
 const INSTALLER: &str = "umemVI-Windows-x64-setup.exe";
 const SETTINGS_ERROR: &str = "umemVI could not open your automatic update setting.";
+const DOWNLOAD_TIMEOUT: &str = "The update download timed out. Try again or open Downloads.";
 
 #[derive(Clone, Copy)]
 enum Phase {
     Ready,
     Checking,
     Deferred,
-    Downloading,
+    Downloading(DownloadProgress),
+    Cancelling,
+    Cancelled,
+    Verifying,
     Installing,
     Current,
     Error(&'static str),
+}
+
+impl Phase {
+    fn message(self, automatic: bool) -> String {
+        match self {
+            Self::Ready if !automatic => "Automatic updates are off.",
+            Self::Ready => "Automatic updates are on.",
+            Self::Checking => "Checking for updates…",
+            Self::Deferred => "An update is ready. It will install after your current session.",
+            Self::Downloading(progress) => return progress.message(),
+            Self::Cancelling => "Cancelling the update download…",
+            Self::Cancelled => {
+                "Update download cancelled. You can play or check for updates again."
+            }
+            Self::Verifying => "Verifying the signed update…",
+            Self::Installing => "Installing the update. umemVI will reopen when it finishes.",
+            Self::Current => "umemVI is up to date.",
+            Self::Error(message) => message,
+        }
+        .into()
+    }
 }
 
 struct Updates {
@@ -37,31 +64,60 @@ struct Updates {
 struct Progress {
     automatic: bool,
     phase: Phase,
+    cancel: Option<oneshot::Sender<()>>,
+}
+
+impl Progress {
+    fn start_download(&mut self) -> oneshot::Receiver<()> {
+        let (cancel, cancelled) = oneshot::channel();
+        self.phase = Phase::Downloading(DownloadProgress::default());
+        self.cancel = Some(cancel);
+        cancelled
+    }
+
+    fn cancel_download(&mut self) -> Result<(), &'static str> {
+        if !matches!(self.phase, Phase::Downloading(_)) {
+            return Err("There is no update download in progress.");
+        }
+        let cancel = self
+            .cancel
+            .take()
+            .ok_or("The update is no longer downloading.")?;
+        self.phase = Phase::Cancelling;
+        let _ = cancel.send(());
+        Ok(())
+    }
+
+    fn download_finished(&mut self) {
+        if matches!(self.phase, Phase::Downloading(_)) {
+            self.phase = Phase::Verifying;
+        }
+    }
 }
 
 pub(super) fn status(app: &AppHandle) -> Option<UpdateStatus> {
     let updates = app.try_state::<Updates>()?;
-    let Progress { automatic, phase } = *updates.progress.lock().unwrap();
-    let message = match phase {
-        Phase::Ready if !automatic => "Automatic updates are off.",
-        Phase::Ready => "Automatic updates are on.",
-        Phase::Checking => "Checking for updates…",
-        Phase::Deferred => "An update is ready. It will install after your current session.",
-        Phase::Downloading => "Downloading a launcher and engine update…",
-        Phase::Installing => "Installing the update. umemVI will reopen when it finishes.",
-        Phase::Current => "umemVI is up to date.",
-        Phase::Error(message) => message,
+    let Progress {
+        automatic, phase, ..
+    } = *updates.progress.lock().unwrap();
+    let download = match phase {
+        Phase::Downloading(progress) => Some(progress),
+        _ => None,
     };
+    let blocking_launch = matches!(
+        phase,
+        Phase::Downloading(_) | Phase::Cancelling | Phase::Verifying | Phase::Installing
+    );
     Some(UpdateStatus {
         version: app.package_info().version.to_string(),
         enabled: true,
         automatic,
-        busy: matches!(
-            phase,
-            Phase::Checking | Phase::Downloading | Phase::Installing
-        ),
-        installing: matches!(phase, Phase::Downloading | Phase::Installing),
-        message: message.into(),
+        busy: blocking_launch || matches!(phase, Phase::Checking),
+        blocking_launch,
+        download,
+        cancellable: download.is_some(),
+        failed: matches!(phase, Phase::Error(_)),
+        message: phase.message(automatic),
     })
 }
 
@@ -83,7 +139,11 @@ pub(crate) fn setup(app: &AppHandle, preference: PathBuf) -> tauri::Result<()> {
     };
     app.manage(Updates {
         preference,
-        progress: Mutex::new(Progress { automatic, phase }),
+        progress: Mutex::new(Progress {
+            automatic,
+            phase,
+            cancel: None,
+        }),
         request: tokio::sync::Mutex::new(()),
     });
     let app = app.clone();
@@ -129,8 +189,21 @@ pub(super) fn set_automatic(app: &AppHandle, enabled: bool) -> Result<(), String
     *updates.progress.lock().unwrap() = Progress {
         automatic: enabled,
         phase: Phase::Ready,
+        cancel: None,
     };
     Ok(())
+}
+
+pub(super) fn cancel_download(app: &AppHandle) -> Result<(), String> {
+    let updates = app
+        .try_state::<Updates>()
+        .ok_or("There is no update download in progress.")?;
+    updates
+        .progress
+        .lock()
+        .unwrap()
+        .cancel_download()
+        .map_err(str::to_owned)
 }
 
 pub(super) async fn check(app: &AppHandle, automatic: bool) {
@@ -240,29 +313,76 @@ async fn check_and_install(app: &AppHandle, updates: &Updates) -> Result<Phase, 
     let Some(_reservation) = launcher.reserve_update() else {
         return Ok(Phase::Deferred);
     };
-    updates.progress.lock().unwrap().phase = Phase::Downloading;
+    let cancelled = updates.progress.lock().unwrap().start_download();
+    let download = download_update(app, updates, &client, &tag, &version);
+    let package = match select(cancelled, std::pin::pin!(download)).await {
+        Either::Left(_) => None,
+        Either::Right((result, _)) => Some(result),
+    };
+    let (update, installer) = {
+        let mut progress = updates.progress.lock().unwrap();
+        progress.cancel = None;
+        // A cancel can arrive during the final poll while the updater verifies
+        // the signature. Honor it before handing the installer to Windows.
+        let Some(package) = package.filter(|_| !matches!(progress.phase, Phase::Cancelling)) else {
+            return Ok(Phase::Cancelled);
+        };
+        let package = package?;
+        progress.phase = Phase::Installing;
+        package
+    };
+    update.install(installer).map_err(|_| "Windows could not start the verified installer. Open Downloads to install it manually.")?;
+    Ok(Phase::Installing)
+}
+
+async fn download_update(
+    app: &AppHandle,
+    updates: &Updates,
+    client: &reqwest::Client,
+    tag: &str,
+    version: &Version,
+) -> Result<(Update, Vec<u8>), &'static str> {
+    let signature_error =
+        "The update signature could not be downloaded. Try again or open Downloads.";
     let release = format!("{DOWNLOADS}/{tag}");
     let signature = client
         .get(format!("{release}/launcher-update-{version}.sig"))
         .send()
         .await
-        .map_err(|_| network_error)?
+        .map_err(|error| {
+            if error.is_timeout() {
+                DOWNLOAD_TIMEOUT
+            } else {
+                signature_error
+            }
+        })?
         .error_for_status()
-        .map_err(|_| network_error)?;
+        .map_err(|_| signature_error)?;
     if signature.content_length().is_some_and(|len| len > 8192) {
         return Err("The update signature is invalid.");
     }
-    let signature = signature.text().await.map_err(|_| network_error)?;
+    let signature = signature.text().await.map_err(|error| {
+        if error.is_timeout() {
+            DOWNLOAD_TIMEOUT
+        } else {
+            signature_error
+        }
+    })?;
     if signature.len() > 8192 {
         return Err("The update signature is invalid.");
     }
-    let updater_error = "The update could not be verified or installed. Try again later.";
+    let updater_error = "The update could not be verified. Try again or open Downloads.";
     // The builder requires an endpoint even though the candidate is selected above.
     let updater = app
         .updater_builder()
         .endpoints(vec![RELEASES.parse().map_err(|_| updater_error)?])
         .map_err(|_| updater_error)?
-        .configure_client(|client| client.https_only(true))
+        .configure_client(|client| {
+            client
+                .https_only(true)
+                .connect_timeout(Duration::from_secs(12))
+                .read_timeout(Duration::from_secs(30))
+        })
         .build()
         .map_err(|_| updater_error)?;
     // The updater requires the installer signature to cover the selected version.
@@ -276,17 +396,61 @@ async fn check_and_install(app: &AppHandle, updates: &Updates) -> Result<Phase, 
         .ok_or(updater_error)?;
     update.timeout = Some(Duration::from_secs(900));
     let installer = update
-        .download(|_, _| {}, || {})
+        .download(
+            |bytes, total| {
+                if let Phase::Downloading(progress) = &mut updates.progress.lock().unwrap().phase {
+                    progress.add(bytes, total);
+                }
+            },
+            || updates.progress.lock().unwrap().download_finished(),
+        )
         .await
-        .map_err(|_| updater_error)?;
-    updates.progress.lock().unwrap().phase = Phase::Installing;
-    update.install(installer).map_err(|_| updater_error)?;
-    Ok(Phase::Installing)
+        .map_err(|error| match error {
+            tauri_plugin_updater::Error::Reqwest(error) if error.is_timeout() => DOWNLOAD_TIMEOUT,
+            tauri_plugin_updater::Error::Reqwest(_) | tauri_plugin_updater::Error::Network(_) => {
+                "GitHub could not send the installer. Try again or open Downloads."
+            }
+            _ => updater_error,
+        })?;
+    Ok((update, installer))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelling_a_download_signals_the_waiter_and_cannot_be_overwritten_by_completion() {
+        let mut progress = Progress {
+            automatic: true,
+            phase: Phase::Checking,
+            cancel: None,
+        };
+        let mut cancelled = progress.start_download();
+        assert!(progress.cancel_download().is_ok());
+        assert!(cancelled.try_recv().is_ok());
+        progress.download_finished();
+        assert!(matches!(progress.phase, Phase::Cancelling));
+        assert!(progress.cancel_download().is_err());
+        assert!(progress.automatic);
+    }
+
+    #[test]
+    fn verifying_a_download_disables_cancellation() {
+        let mut progress = Progress {
+            automatic: true,
+            phase: Phase::Checking,
+            cancel: None,
+        };
+        let mut cancelled = progress.start_download();
+        progress.download_finished();
+        assert!(matches!(progress.phase, Phase::Verifying));
+        assert!(progress.cancel_download().is_err());
+        assert!(matches!(
+            cancelled.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+    }
 
     fn build(version: &str, id: u64) -> Release {
         Release {
