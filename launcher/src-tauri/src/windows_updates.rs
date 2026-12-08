@@ -231,7 +231,6 @@ pub(super) async fn check(app: &AppHandle, automatic: bool) {
 struct Release {
     tag_name: String,
     draft: bool,
-    prerelease: bool,
     assets: Vec<Asset>,
 }
 
@@ -246,7 +245,6 @@ fn update_candidate(releases: Vec<Release>, current: &Version) -> Option<(Versio
         .into_iter()
         .filter(|release| {
             !release.draft
-                && release.prerelease
                 && release.tag_name.starts_with("windows-build-")
                 && release
                     .tag_name
@@ -456,7 +454,6 @@ mod tests {
         Release {
             tag_name: format!("windows-build-{id}-1"),
             draft: false,
-            prerelease: true,
             assets: vec![
                 Asset {
                     name: INSTALLER.into(),
@@ -491,6 +488,31 @@ mod tests {
         pending.assets[0].state = "starter".into();
         let releases = vec![build("0.3.9", 9), build("0.3.10", 10), pending];
         assert!(update_candidate(releases, &current).is_none());
+    }
+
+    #[test]
+    fn finds_regular_releases_and_legacy_prereleases_during_the_transition() {
+        let signed = |patch, prerelease| {
+            serde_json::from_value::<Release>(serde_json::json!({
+                "tag_name": format!("windows-build-{patch}-1"),
+                "draft": false,
+                "prerelease": prerelease,
+                "assets": [
+                    {"name": INSTALLER, "state": "uploaded"},
+                    {"name": format!("launcher-update-0.3.{patch}.sig"), "state": "uploaded"}
+                ]
+            }))
+            .unwrap()
+        };
+        let current = Version::new(0, 3, 44);
+        assert_eq!(
+            update_candidate(vec![signed(45, true), signed(46, false)], &current),
+            Some((Version::new(0, 3, 46), "windows-build-46-1".into()))
+        );
+        assert_eq!(
+            update_candidate(vec![signed(45, true)], &current),
+            Some((Version::new(0, 3, 45), "windows-build-45-1".into()))
+        );
     }
 
     #[test]

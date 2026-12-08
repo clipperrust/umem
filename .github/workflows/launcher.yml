@@ -75,14 +75,15 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: ${{ needs.installer.outputs.tag }}
-      - name: Publish this build as a prerelease
+      - name: Publish the Windows release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.installer.outputs.tag }}
         run: |
           sha256sum --check umemVI-Windows-x64-setup.exe.sha256
           assets=(umemVI-Windows-x64-setup.exe umemVI-Windows-x64-setup.exe.sha256)
-          signature="launcher-update-0.3.$GITHUB_RUN_NUMBER.sig"
+          version="0.3.$GITHUB_RUN_NUMBER"
+          signature="launcher-update-$version.sig"
           update_note="Manual download only. This installer has no Tauri update signature."
           if [[ -f "$signature" ]]; then
             assets+=("$signature")
@@ -91,13 +92,20 @@ jobs:
             echo "::warning title=Automatic updates unavailable::This release is manual-download only. Configure VICTORY_UPDATER_PUBLIC_KEY and TAURI_SIGNING_PRIVATE_KEY on main to publish an update-enabled installer."
           fi
           cat > release-notes.md <<EOF
-          Windows x64 test installer with umemVI, the VIctory engine, AMD and NVIDIA runtimes, and experimental hardware ray-tracing shaders.
+          Windows x64 installer with umemVI, the VIctory engine, AMD and NVIDIA runtimes, and experimental hardware ray-tracing shaders.
           If you are moving from VIctory Launcher, install umemVI manually and keep your app data if you uninstall the previous launcher.
+          If your installed umemVI only checks pre-releases, run this installer once to switch to regular releases.
           $update_note
 
           Commit: $GITHUB_SHA
           Build: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
           EOF
+          latest=false
+          if [[ "$GITHUB_REF" == refs/heads/main ]] &&
+             head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq '.sha') &&
+             [[ "$head" == "$GITHUB_SHA" ]]; then
+            latest=true
+          fi
           gh release create "$RELEASE_TAG" "${assets[@]}" \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "umemVI $RELEASE_TAG" --notes-file release-notes.md
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest="$latest" \
+            --title "umemVI v$version — Windows x64" --notes-file release-notes.md
