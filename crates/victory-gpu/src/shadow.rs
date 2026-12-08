@@ -373,9 +373,9 @@ pub(crate) fn card_hash_bytes(size: u64) -> u64 {
 /// copy, if the copy is to be there: [`cards`] is on, the size is within
 /// [`card_limits`] and below 1 GiB (the compare counts in 32 bits), and the
 /// host has what it takes (`Host::card_ready`).
-fn card_for(size: u64) -> Option<ID3D12Resource> {
-    let there = card_room_for(size);
-    if there.is_some() || !card_all() || size >= 1 << 30 {
+fn card_for(size: u64, live_feed: bool) -> Option<ID3D12Resource> {
+    let there = card_room_for(size, live_feed);
+    if there.is_some() || live_feed || !card_all() || size >= 1 << 30 {
         return there;
     }
     // Two sides all the same, the card's in the PC's memory.
@@ -403,12 +403,12 @@ fn card_all() -> bool {
 }
 
 /// [`card_for`] in the card's own memory.
-fn card_room_for(size: u64) -> Option<ID3D12Resource> {
+fn card_room_for(size: u64, live_feed: bool) -> Option<ID3D12Resource> {
     if !cards() {
         return None;
     }
     let (least, most) = card_limits();
-    if size < least || size >= 1 << 30 {
+    if (!live_feed && size < least) || size >= 1 << 30 {
         return None;
     }
     let host = host()?;
@@ -4289,11 +4289,21 @@ impl Shadow {
     /// [`Shadow::update_free`] of `[from, to)` outside final ranges.
     fn update_plain(&self, from: usize, to: usize) -> usize {
         if self.watched.load(Ordering::Relaxed) != NOT_WATCHED {
-            if let Some((now, written)) = crate::watch::writes(from, to, true) {
+            let feed = self.feed_eligible();
+            let fresh = if feed {
+                // The live feed must see writes between a producer seal and
+                // this refresh, even when the submission collected watches ahead.
+                crate::watch::fresh_writes(from, to)
+            } else {
+                None
+            };
+            let live = fresh.is_some();
+            let writes = fresh.or_else(|| crate::watch::writes(from, to, true));
+            if let Some((now, written)) = writes {
                 // (A range whose blocks rest after a write has no guard now.)
                 let guarded = crate::watch::guarded(from, to) || self.watched.load(Ordering::Relaxed) == GUARDED;
                 self.watched.store(if guarded { GUARDED } else { 1 }, Ordering::Relaxed);
-                let copied = self.copy_stale(from, to, now, &written);
+                let copied = self.copy_stale(from, to, now, &written, live && !guarded);
                 self.refresh_check(from, to);
                 #[cfg(feature = "diagnostics")]
                 {
@@ -4313,6 +4323,19 @@ impl Shadow {
         #[cfg(feature = "diagnostics")]
         crate::copystat::whole(from, to - from, started.elapsed().as_micros() as u64);
         to - from
+    }
+
+    /// The feed targets one ordinary allocation whose GPU copy is in VRAM.
+    /// A shadow with GPU write intent still needs the byte-preserving
+    /// comparison, even on the CPU ranges around a pending GPU write.
+    fn feed_eligible(&self) -> bool {
+        crate::upload_feed::is_selected(self.start as usize, self.len)
+            && !self.written()
+            && !self.changes_only.load(Ordering::Relaxed)
+            && !crate::host::upcheck::on()
+            && self.card.as_ref().is_some_and(|card| {
+                card.local && card.before.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+            })
     }
 
     /// Diagnostic (`VICTORY_REFRESH_CHECK=1`; off by default): after a
@@ -4375,7 +4398,7 @@ impl Shadow {
     /// Copies the pages of `[from, to)` written after their last copy
     /// (`written`: last writes by page, in page order; `now`: this
     /// asking), whole pages within the buffer.
-    fn copy_stale(&self, from: usize, to: usize, now: u64, written: &[(usize, u64)]) -> usize {
+    fn copy_stale(&self, from: usize, to: usize, now: u64, written: &[(usize, u64)], feed: bool) -> usize {
         let base = self.start as usize / PAGE;
         let mut copied = self.copied.lock().unwrap_or_else(|e| e.into_inner());
         let mut writes = written.iter().peekable();
@@ -4426,8 +4449,19 @@ impl Shadow {
         if let Some((first, known)) = run {
             runs.push(((first * PAGE).max(from), ((last + 1) * PAGE).min(to), known));
         }
-        let runs = by_parts(runs, &again_at, &crate::watch::parts_written(&again_at));
-        let bytes = self.take_all(runs);
+        let mut runs = by_parts(runs, &again_at, &crate::watch::parts_written(&again_at));
+        let mut fed = 0;
+        if feed {
+            runs.retain(|&(from, to, _)| {
+                if self.take_sealed_upload(from, to, now, written) {
+                    fed += to - from;
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        let bytes = fed + self.take_all(runs);
         if crate::watch::light() {
             // All of the range is in the copy as of this asking.
             let mut ranged = self.ranged.lock().unwrap_or_else(|e| e.into_inner());
@@ -4437,6 +4471,21 @@ impl Shadow {
             }
         }
         bytes
+    }
+
+    fn take_sealed_upload(&self, from: usize, to: usize, epoch: u64, writes: &[(usize, u64)]) -> bool {
+        let offset = from - self.start as usize;
+        if !crate::upload_feed::stage_live(from, to - from, epoch, writes, |bytes| {
+            // SAFETY: the submission owns this part of the staging mapping
+            // exactly as in take(); the arena snapshot is a separate allocation.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.data.add(offset), bytes.len()) };
+        }) {
+            return false;
+        }
+        let end = offset + (to - from);
+        self.changed(offset, end);
+        self.card_changed(offset, end);
+        true
     }
 
     /// [`Shadow::take`] of `runs` (from, to, known), on several threads if
@@ -5541,7 +5590,10 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         // (`crate::inplace::place_for`): the buffer is the title's own
         // memory. Not the big ones `cards` puts in the card's memory: those
         // are read too often to stay in the PC's.
-        let big = cards() && (size >= card_limits().0 || card_all());
+        // The selected 4 MiB feed is smaller than the ordinary card-buffer
+        // minimum on 8 GiB adapters. It still competes for the same budget.
+        let live_feed = crate::upload_feed::is_selected(key.0 as usize, len);
+        let big = cards() && (live_feed || size >= card_limits().0 || card_all());
         // Renderer port 1 (`crate::port`, `VICTORY_PORT_CONSTANTS=1`): the
         // title's 32-bit graphics heap in place, big or not.
         if let Some(placed) = crate::port::place_for(key.0, len, false) {
@@ -5598,7 +5650,7 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         crate::host::name(&buffer, || format!("title buffer {:#x}+{len:#x}", key.0));
         // A big one, with `cards`: shaders get a buffer in the card's own
         // memory, and the one just made is the CPU's side.
-        let (buffer, card) = match card_for(size) {
+        let (buffer, card) = match card_for(size, live_feed) {
             Some(on_card) => {
                 crate::host::name(&on_card, || format!("title buffer {:#x}+{len:#x} on the card", key.0));
                 tracing::info!(
@@ -5633,6 +5685,9 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
                 len,
                 "buffer copied to the host"
             );
+        }
+        if live_feed {
+            tracing::info!(bytes = len, device_local = card.is_some(), "selected upload feed arena backed");
         }
         let mut shadow = Shadow::new(buffer, data, gpu, key.0, len);
         shadow.card = card;

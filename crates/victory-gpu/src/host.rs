@@ -1138,7 +1138,7 @@ fn create() -> windows::core::Result<Host> {
         if !cfg!(test)
             && !(cfg!(feature = "diagnostics") && crate::switch::on("VICTORY_D3D12_WARP"))
         {
-            check_title_raytracing(&device);
+            check_title_device(&device);
         }
         // Before anything is made with it (`VICTORY_RECORD`).
         #[cfg(feature = "diagnostics")]
@@ -1186,10 +1186,15 @@ fn create() -> windows::core::Result<Host> {
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
-        let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+        crate::streamline::register_device(&device);
+        let queue_desc = D3D12_COMMAND_QUEUE_DESC {
             Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
             ..Default::default()
-        })?;
+        };
+        let queue: ID3D12CommandQueue = match crate::streamline::fg::direct_queue(&device, &queue_desc) {
+            Some(queue) => queue,
+            None => device.CreateCommandQueue(&queue_desc)?,
+        };
         let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
         let event = CreateEventW(None, false, false, None)?;
         let rtvs: ID3D12DescriptorHeap =
@@ -1256,9 +1261,26 @@ fn create() -> windows::core::Result<Host> {
 
 /// Reject unsupported title adapters before the first 3D scene, keeping
 /// shader preparation (which uses its own device) and diagnostics WARP usable.
-fn check_title_raytracing(device: &ID3D12Device) {
+fn check_title_device(device: &ID3D12Device) {
     // The launcher displays an adapter-specific message for this status.
     const EXIT_UNSUPPORTED_GPU: i32 = 78;
+    let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS3::default();
+    // SAFETY: the output matches the feature being queried.
+    let barycentrics = unsafe {
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS3,
+            (&raw mut options).cast(),
+            size_of_val(&options) as u32,
+        )
+    }
+    .is_ok()
+    .then_some(options.BarycentricsSupported.as_bool());
+    let mesh = mesh_shader_support(device);
+    tracing::info!(?barycentrics, ?mesh, "host shader capabilities");
+    if barycentrics == Some(false) || mesh == Some(false) {
+        tracing::error!(?barycentrics, ?mesh, "Unsupported GPU: the translated renderer requires SV_Barycentrics and shader model 6.6 mesh shaders.");
+        std::process::exit(EXIT_UNSUPPORTED_GPU);
+    }
     let Some(tier) = crate::rt::raytracing_tier(device) else {
         tracing::warn!("host device: could not query DirectX Raytracing support");
         return;
@@ -1276,6 +1298,30 @@ fn check_title_raytracing(device: &ID3D12Device) {
             std::process::exit(EXIT_UNSUPPORTED_GPU);
         }
     }
+}
+
+fn mesh_shader_support(device: &ID3D12Device) -> Option<bool> {
+    let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS7::default();
+    let mut model = D3D12_FEATURE_DATA_SHADER_MODEL {
+        HighestShaderModel: D3D_SHADER_MODEL_6_6,
+    };
+    // SAFETY: each query writes into its matching output structure.
+    unsafe {
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS7,
+            (&raw mut options).cast(),
+            size_of_val(&options) as u32,
+        ).ok()?;
+        if options.MeshShaderTier == D3D12_MESH_SHADER_TIER_NOT_SUPPORTED {
+            return Some(false);
+        }
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_SHADER_MODEL,
+            (&raw mut model).cast(),
+            size_of_val(&model) as u32,
+        ).ok()?;
+    }
+    Some(model.HighestShaderModel.0 >= D3D_SHADER_MODEL_6_6.0)
 }
 
 impl Host {
@@ -1321,6 +1367,15 @@ pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn truncated_dred_addresses_match_the_full_gpu_address() {
+        let extend = super::sign_extend_fault_address;
+        assert_eq!(extend(0xb802_1004_0000), 0xffff_b802_1004_0000);
+        assert_eq!(extend(0xffff_b802_1004_0000), 0xffff_b802_1004_0000);
+        assert_eq!(extend(0x7fff_ffff_ffff), 0x7fff_ffff_ffff);
+        assert_eq!(extend(0x1_8000_0000_0000), 0x1_8000_0000_0000);
+    }
+
     /// A list of ours is found by its name, with the debug layer's note or not.
     #[cfg(feature = "diagnostics")]
     #[test]
@@ -2802,6 +2857,7 @@ enum Step {
 #[derive(Default)]
 struct Deferred {
     frame_generation: Option<crate::framegen::Inputs>,
+    hudless: Option<crate::streamline::fg::Hudless>,
     bvh_generation: Option<u64>,
     /// Recorded generations for the one arena in the upload feed check.
     upload_reads: Option<Box<crate::upload_feed::Reads>>,
@@ -2881,6 +2937,19 @@ impl Deferred {
 impl HostList {
     pub(crate) fn frame_generation_inputs(&self, inputs: crate::framegen::Inputs) {
         self.deferred().frame_generation = Some(inputs);
+    }
+
+    pub(crate) fn has_hudless(&self) -> bool {
+        self.deferred().hudless.is_some()
+    }
+
+    pub(crate) fn note_hudless(&self, image: crate::streamline::fg::Hudless) {
+        self.deferred().hudless = Some(image);
+    }
+
+    pub(crate) fn recorded_state(&self, copy: &std::sync::Arc<crate::resource::HostTexture>) -> Option<u32> {
+        self.states.lock().unwrap_or_else(|e| e.into_inner())
+            .get(&(std::sync::Arc::as_ptr(copy) as usize)).map(|entry| entry.1)
     }
 }
 
@@ -4641,31 +4710,7 @@ impl Host {
     pub(crate) fn mesh_shaders(&self) -> bool {
         static MESH: OnceLock<bool> = OnceLock::new();
         *MESH.get_or_init(|| {
-            let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS7::default();
-            let mut model = D3D12_FEATURE_DATA_SHADER_MODEL {
-                HighestShaderModel: D3D_SHADER_MODEL_6_6,
-            };
-            // SAFETY: each query writes its own structure of the given size.
-            let ok = unsafe {
-                self.device
-                    .CheckFeatureSupport(
-                        D3D12_FEATURE_D3D12_OPTIONS7,
-                        (&raw mut options).cast(),
-                        size_of_val(&options) as u32,
-                    )
-                    .is_ok()
-                    && self
-                        .device
-                        .CheckFeatureSupport(
-                            D3D12_FEATURE_SHADER_MODEL,
-                            (&raw mut model).cast(),
-                            size_of_val(&model) as u32,
-                        )
-                        .is_ok()
-            };
-            let mesh = ok
-                && options.MeshShaderTier != D3D12_MESH_SHADER_TIER_NOT_SUPPORTED
-                && model.HighestShaderModel.0 >= D3D_SHADER_MODEL_6_6.0;
+            let mesh = mesh_shader_support(&self.device).unwrap_or(false);
             tracing::info!(mesh, "host mesh shader support");
             mesh
         })
@@ -6432,6 +6477,15 @@ impl Host {
         // a timing run to time each on its own (`VICTORY_GPU_TIMING`).
         #[cfg(feature = "diagnostics")]
         let mut marks: Vec<(usize, crate::copystat::Timed)> = Vec::with_capacity(2 * runs.len() + 3);
+        let upload_feed = (crate::upload_feed::active() && crate::upload_feed::live()).then(|| {
+            let mut reads = crate::upload_feed::Reads::default();
+            for list in runs {
+                if let Some(list_reads) = list.deferred().upload_reads.as_deref() {
+                    reads.include(list_reads);
+                }
+            }
+            crate::upload_feed::begin_submission(reads)
+        });
         let mut batch = Batch { protection: crate::gpu_readonly::snapshot(), ..Batch::default() };
         #[cfg(feature = "diagnostics")]
         let split = Split::begin();
@@ -6505,6 +6559,9 @@ impl Host {
                 marks.push((lists.len(), crate::copystat::Timed::Prelude));
                 lists.push(Some(prelude));
             }
+            if list.list.skip_empty() {
+                continue;
+            }
             #[cfg(feature = "diagnostics")]
             marks.push((
                 lists.len(),
@@ -6518,6 +6575,7 @@ impl Host {
         batch.fill();
         stage.next("submit: the last refreshes");
         batch.flush();
+        drop(upload_feed);
         crate::watch::ask_once_end();
         #[cfg(feature = "diagnostics")]
         split.part(2);
@@ -6617,6 +6675,7 @@ impl Host {
             lists.push(Some(behind));
             firsts.iter_mut().for_each(|first| *first += 1);
         }
+        crate::sparse::send(&self.queue);
         #[cfg(feature = "diagnostics")]
         let sending = crate::timeline::ticks();
         if late {
@@ -6632,7 +6691,9 @@ impl Host {
             let signalled = unsafe {
                 let mut from = 0;
                 for to in cuts.into_iter().chain([lists.len()]) {
-                    self.queue.ExecuteCommandLists(&lists[from..to]);
+                    if from != to {
+                        self.queue.ExecuteCommandLists(&lists[from..to]);
+                    }
                     from = to;
                 }
                 self.queue.Signal(&self.fence, *submitted)
@@ -6648,6 +6709,7 @@ impl Host {
             if let Some(inputs) = frame_generation {
                 crate::framegen::submitted(inputs);
             }
+            submit_hud(runs);
             if let Some(generation) = bvh_generation {
                 crate::pipeline::builder_submitted(generation);
             }
@@ -6705,7 +6767,9 @@ impl Host {
             let started = std::time::Instant::now();
             // SAFETY: closed lists; the fence and event are ours.
             unsafe {
-                self.queue.ExecuteCommandLists(group);
+                if !group.is_empty() {
+                    self.queue.ExecuteCommandLists(group);
+                }
                 if let Some(readback) = readback {
                     // Separate execution lets title buffers decay to COMMON
                     // before the copy. Both lists are covered by one fence.
@@ -6769,6 +6833,7 @@ impl Host {
         if let Some(inputs) = frame_generation {
             crate::framegen::submitted(inputs);
         }
+        submit_hud(runs);
         if let Some(generation) = bvh_generation {
             crate::pipeline::builder_submitted(generation);
         }
@@ -6872,9 +6937,13 @@ impl Host {
             if let Ok(fault) = dred.GetPageFaultAllocationOutput1()
                 && fault.PageFaultVA != 0
             {
-                let va = fault.PageFaultVA;
+                let raw = fault.PageFaultVA;
+                let va = sign_extend_fault_address(raw);
                 fault_va = Some(va);
-                text.push_str(&format!("; page fault at {va:#x}"));
+                text.push_str(&format!("; page fault at {raw:#x}"));
+                if va != raw {
+                    text.push_str(&format!(" (matching allocations at {va:#x} after sign extension)"));
+                }
                 for (what, head) in [
                     ("inside", fault.pHeadExistingAllocationNode),
                     ("inside freed", fault.pHeadRecentFreedAllocationNode),
@@ -7274,7 +7343,7 @@ impl HostList {
         #[cfg(feature = "diagnostics")]
         self.resolve_gpu_passes();
         // SAFETY: our list.
-        if let Err(e) = unsafe { self.list.Close() } {
+        if let Err(e) = unsafe { self.list.close() } {
             fail(format_args!(
                 "a host command list did not close ({e}): a command recorded into it was invalid"
             ));
@@ -7362,6 +7431,7 @@ impl HostList {
         if let Err(e) = reset {
             fail(format_args!("a host command list did not reset ({e})"));
         }
+        self.list.recording_started();
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::ResetNs, started.elapsed().as_nanos() as u64);
     }
@@ -10009,8 +10079,15 @@ fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
 
 const BUFFERS: u32 = 2;
 
+struct PresentInputs {
+    latency_frame: u64,
+    inputs: Option<crate::framegen::Inputs>,
+    hudless: Option<crate::streamline::fg::Hudless>,
+}
+
 struct Presenter {
     frame_generation: Option<crate::framegen::fsr::Session>,
+    dlss_generation: Option<crate::streamline::fg::Session>,
     swap_chain: IDXGISwapChain3,
     flags: DXGI_SWAP_CHAIN_FLAG,
     width: u32,
@@ -10106,7 +10183,7 @@ impl Meter {
     }
 
     /// Record a frame once the swap chain has accepted it.
-    fn record_present(&mut self, hwnd: HWND, status: windows::core::HRESULT) -> bool {
+    fn record_present(&mut self, hwnd: HWND, status: windows::core::HRESULT, displayed: u32) -> bool {
         use windows::Win32::Foundation::S_OK;
         if status != S_OK && status != self.last_present {
             tracing::warn!(?status, "swap chain did not present the frame");
@@ -10115,13 +10192,13 @@ impl Meter {
         if status != S_OK {
             return false;
         }
-        self.frame(hwnd);
+        self.frame(hwnd, displayed);
         true
     }
 
     /// Counts a presented frame.
-    fn frame(&mut self, hwnd: HWND) {
-        crate::overlay::perf::presented();
+    fn frame(&mut self, hwnd: HWND, displayed: u32) {
+        crate::overlay::perf::presented(displayed);
         crate::overlay::perf::frame();
         if let Some((previous, samples)) = &mut self.frame_samples {
             let now = std::time::Instant::now();
@@ -10202,6 +10279,7 @@ impl Meter {
             late_line(frames);
             compute_plan::report(frames);
             crate::framegen::fsr::report();
+            crate::streamline::fg::report();
             crate::queue::behind_line(frames);
             crate::overlay::perf::second(card_clock_line(frames, ms), copy_mb);
             upq::line(frames);
@@ -10473,11 +10551,11 @@ mod present_status_tests {
     fn the_meter_counts_successful_presents_across_a_failure() {
         let mut meter = Meter::new();
         let hwnd = HWND::default();
-        assert!(meter.record_present(hwnd, S_OK));
-        assert!(!meter.record_present(hwnd, DXGI_STATUS_OCCLUDED));
-        assert!(!meter.record_present(hwnd, E_FAIL));
-        assert!(!meter.record_present(hwnd, E_FAIL));
-        assert!(meter.record_present(hwnd, S_OK));
+        assert!(meter.record_present(hwnd, S_OK, 1));
+        assert!(!meter.record_present(hwnd, DXGI_STATUS_OCCLUDED, 0));
+        assert!(!meter.record_present(hwnd, E_FAIL, 0));
+        assert!(!meter.record_present(hwnd, E_FAIL, 0));
+        assert!(meter.record_present(hwnd, S_OK, 1));
         assert_eq!(meter.frames, 2);
         assert_eq!(meter.last_present, S_OK);
     }
@@ -10489,7 +10567,7 @@ impl Host {
     /// shown; else, in diagnostics builds, whether the frame was black.
     #[allow(dead_code)]
     pub(crate) fn present(&self, texture: &ID3D12Resource, state: u32, frame: u64) -> Option<bool> {
-        self.present_planes(texture, state, None, frame)
+        self.present_planes(texture, state, None, frame, 0)
     }
 
     /// Shows `texture`, optionally alpha-compositing a second `overlay` plane
@@ -10500,11 +10578,16 @@ impl Host {
         state: u32,
         overlay: Option<(&ID3D12Resource, u32)>,
         frame: u64,
+        latency_frame: u64,
     ) -> Option<bool> {
         // Consume this frame's inputs even if DXGI refuses the present.
         // An old upscaler dispatch must not generate a later frame.
         let inputs = crate::framegen::enabled().then(crate::framegen::take).flatten();
-        self.present_with_inputs(texture, state, overlay, frame, inputs)
+        let hudless = crate::streamline::fg::enabled().then(|| {
+            crate::streamline::fg::seen_target(texture);
+            crate::streamline::fg::consume_hud(texture)
+        }).flatten();
+        self.present_with_inputs(texture, state, overlay, frame, PresentInputs { latency_frame, inputs, hudless })
     }
 
     fn present_with_inputs(
@@ -10513,7 +10596,7 @@ impl Host {
         state: u32,
         overlay: Option<(&ID3D12Resource, u32)>,
         frame: u64,
-        mut inputs: Option<crate::framegen::Inputs>,
+        mut generation: PresentInputs,
     ) -> Option<bool> {
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
@@ -10538,6 +10621,19 @@ impl Host {
         };
         let (width, height) = (desc.Width as u32, desc.Height);
         let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
+        if presenter.as_ref().and_then(|p| p.dlss_generation.as_ref()).is_some_and(|s| s.needs_native()) {
+            settle_now(WHY_SYNC);
+            if let Some(mut previous) = presenter.take() {
+                // The Streamline swap-chain destructor retires SDK work.
+                // Keep the last set of tagged inputs alive until it returns.
+                let session = previous.dlss_generation.take();
+                drop(previous);
+                drop(session);
+            }
+            generation.inputs = None;
+            generation.hudless = None;
+            tracing::info!("DLSS Frame Generation disabled for this session; rebuilding the ordinary swap chain");
+        }
         if presenter.is_none() {
             *presenter = match self.presenter(width, height, format) {
                 Ok(p) => Some(p),
@@ -10553,8 +10649,16 @@ impl Host {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             if let Some(session) = p.frame_generation.as_mut() {
-                inputs = None;
+                generation.inputs = None;
                 if !session.retire() {
+                    return None;
+                }
+            }
+            if let Some(session) = p.dlss_generation.as_mut() {
+                generation.inputs = None;
+                generation.hudless = None;
+                if !session.pause([p.width, p.height], p.format) {
+                    session.fail();
                     return None;
                 }
             }
@@ -10583,6 +10687,9 @@ impl Host {
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, width, height, "swap chain not resized");
+                    if let Some(session) = &mut p.dlss_generation {
+                        session.fail();
+                    }
                     return None;
                 }
             }
@@ -10599,7 +10706,7 @@ impl Host {
                     tracing::warn!(error = %e, "display composer unavailable");
                     if planes.is_some() {
                         drop(presenter);
-                        return self.present_with_inputs(texture, state_u32, None, frame, inputs);
+                        return self.present_with_inputs(texture, state_u32, None, frame, generation);
                     }
                     fit = None;
                 }
@@ -10609,8 +10716,15 @@ impl Host {
         // SAFETY: our swap chain, list and live source texture(s).
         unsafe {
             let index = p.swap_chain.GetCurrentBackBufferIndex();
-            let Ok(back) = p.swap_chain.GetBuffer::<ID3D12Resource>(index) else {
-                return None;
+            let back = match p.swap_chain.GetBuffer::<ID3D12Resource>(index) {
+                Ok(back) => back,
+                Err(error) => {
+                    if let Some(session) = &mut p.dlss_generation {
+                        tracing::warn!(%error, "Streamline swap-chain back buffer unavailable");
+                        session.fail();
+                    }
+                    return None;
+                }
             };
             // Sent ahead ([`late_free_present`]) unless the frame is to be
             // read back at once (a saved or listed frame): then a list of
@@ -10619,7 +10733,7 @@ impl Host {
             let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
             #[cfg(not(feature = "diagnostics"))]
             let read_now = false;
-            let slot = if late_free_present() && !read_now && p.frame_generation.is_none() {
+            let slot = if late_free_present() && !read_now && p.frame_generation.is_none() && p.dlss_generation.is_none() {
                 let finished = FINISHED.load(Ordering::Acquire);
                 p.ahead.iter().position(|(_, flown)| *flown <= finished).or_else(|| {
                     let list = self.new_list().ok()?;
@@ -10666,7 +10780,7 @@ impl Host {
                         drop(presenter);
                         tracing::warn!(%err, "could not record display composite");
                         return if planes.is_some() {
-                            self.present_with_inputs(texture, state_u32, None, frame, inputs)
+                            self.present_with_inputs(texture, state_u32, None, frame, generation)
                         } else {
                             None
                         };
@@ -10776,12 +10890,15 @@ impl Host {
                 list.ResourceBarrier(&post);
             }
             let presentable = match p.frame_generation.as_mut() {
-                Some(session) => session.prepare(&self.device, copy, inputs),
+                Some(session) => session.prepare(&self.device, copy, generation.inputs.take()),
                 None => true,
             };
             copy.close();
             if !presentable {
                 return None;
+            }
+            if let Some(session) = &p.dlss_generation {
+                session.render_start(generation.latency_frame);
             }
             let flown = match slot {
                 Some(i) => {
@@ -10816,12 +10933,25 @@ impl Host {
             } else {
                 DXGI_PRESENT(0)
             };
+            if let Some(session) = &mut p.dlss_generation {
+                // The scene snapshot describes the unscaled, single-plane source.
+                if composed {
+                    generation.hudless = None;
+                }
+                if !session.before_present(generation.latency_frame, p.hwnd, [width, height], format, generation.inputs, generation.hudless) {
+                    return None;
+                }
+            }
             let status = p.swap_chain.Present(0, flags);
+            let displayed = match &mut p.dlss_generation {
+                Some(session) => session.after_present(generation.latency_frame, status, [width, height], format),
+                None => u32::from(status == windows::Win32::Foundation::S_OK),
+            };
             showing.next("the frame meter");
             if status == windows::Win32::Foundation::S_OK {
                 p.panel.frame(p.meter.line_due());
             }
-            let presented = p.meter.record_present(p.hwnd, status);
+            let presented = p.meter.record_present(p.hwnd, status, displayed);
             showing.end();
             if !presented { return None; }
             #[cfg(feature = "diagnostics")]
@@ -10831,7 +10961,7 @@ impl Host {
         }
     }
 
-    fn presenter(
+ fn presenter(
         &self,
         width: u32,
         height: u32,
@@ -10858,9 +10988,14 @@ impl Host {
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
                 ..Default::default()
             };
-            let (swap_chain, frame_generation, flags) = match crate::framegen::fsr::swap_chain(&factory, &self.device, &self.queue, hwnd, &desc) {
-                Some((chain, session)) => (chain, Some(session), DXGI_SWAP_CHAIN_FLAG(0)),
-                None => {
+            let dlss = crate::streamline::fg::swap_chain(&factory, hwnd, &desc);
+            let (swap_chain, frame_generation, dlss_generation, flags) = if let Some((chain, session)) = dlss {
+                (chain, None, Some(session), DXGI_SWAP_CHAIN_FLAG(0))
+            } else if let Some((chain, session)) =
+                crate::framegen::fsr::swap_chain(&factory, &self.device, &self.queue, hwnd, &desc)
+            {
+                (chain, Some(session), None, DXGI_SWAP_CHAIN_FLAG(0))
+            } else {
                     let flags = ordinary_swap_flags(&factory);
                     let mut requested = desc;
                     requested.Flags = flags.0 as u32;
@@ -10868,11 +11003,10 @@ impl Host {
                         factory.CreateSwapChainForHwnd(&self.queue, hwnd, desc, None, None)
                     };
                     match create(&requested) {
-                        Ok(chain) => (chain.cast::<IDXGISwapChain3>()?, None, flags),
-                        Err(_) if flags.0 != 0 => (create(&desc)?.cast::<IDXGISwapChain3>()?, None, DXGI_SWAP_CHAIN_FLAG(0)),
+                        Ok(chain) => (chain.cast::<IDXGISwapChain3>()?, None, None, flags),
+                        Err(_) if flags.0 != 0 => (create(&desc)?.cast::<IDXGISwapChain3>()?, None, None, DXGI_SWAP_CHAIN_FLAG(0)),
                         Err(error) => return Err(error),
                     }
-                }
             };
             crate::window::shown(hwnd, &swap_chain);
             victory_core::checkpoint::reach(victory_core::checkpoint::Checkpoint::SwapChainMade);
@@ -10882,6 +11016,7 @@ impl Host {
             self.log_video_memory("right after the swap chain is made");
             Ok(Presenter {
                 frame_generation,
+                dlss_generation,
                 swap_chain,
                 flags,
                 width,
@@ -10894,6 +11029,27 @@ impl Host {
                 composer: None,
                 panel: panel::Panel::new(),
             })
+        }
+    }
+}
+
+pub(crate) fn pause_dlss_for_window_change() {
+    if let Some(host) = host()
+        && let Ok(mut presenter) = host.presenter.try_lock()
+        && let Some(p) = presenter.as_mut()
+        && let Some(session) = p.dlss_generation.as_mut()
+    {
+        session.pause([p.width, p.height], p.format);
+    }
+}
+
+fn submit_hud(runs: &[&HostList]) {
+    if crate::streamline::fg::enabled() {
+        for list in runs {
+            let hud = list.deferred().hudless.clone();
+            if let Some(hud) = hud {
+                crate::streamline::fg::submit_hud(hud);
+            }
         }
     }
 }
@@ -11288,6 +11444,11 @@ fn last_notes(runs: &[&HostList]) -> String {
         let _ = runs;
         String::new()
     }
+}
+
+/// Some DRED runtimes omit the upper 16 bits of a sign-extended address.
+fn sign_extend_fault_address(va: u64) -> u64 {
+    if va >> 47 == 1 { va | 0xffff_0000_0000_0000 } else { va }
 }
 
 /// Where the faulting address `va` lies against a range `(start, bytes)` a

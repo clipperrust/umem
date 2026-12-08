@@ -4,7 +4,7 @@
 //! `sl.dlss.dll` and `nvngx_dlss.dll` of a Streamline release; nothing of it
 //! is in this repository). Off without it.
 //!
-//! The title asks FidelityFX to upscale (`super::fidelityfx`): its colour,
+//! The title asks FidelityFX to upscale (the FidelityFX hook): its colour,
 //! depth, motion vectors and output, the jitter, the motion-vector scale,
 //! the sizes, reset and its flags (HDR, inverted depth, auto exposure). With
 //! DLSS chosen in the in-game menu (`victory_core::live`) those same inputs
@@ -15,9 +15,8 @@
 //! `sl_dlss.h`, SDK 2.14), laid out as the C++ compiler lays them out: each
 //! begins with `sl::BaseStructure` (next, a 16-byte type id, a version), and
 //! a C++ reference is a pointer in the Windows x64 ABI. Streamline is used
-//! with manual hooking: nothing of the title's or ours is intercepted; the
-//! device is given to it (`slSetD3DDevice`), and every input is tagged at
-//! evaluation with the state it is in.
+//! with manual hooking. Super Resolution records on native lists. Frame
+//! Generation uses a Streamline proxy for the engine's own swap chain.
 #![allow(non_snake_case)]
 
 use std::ffi::{CStr, c_char, c_void};
@@ -26,7 +25,9 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use windows::Win32::Graphics::Direct3D12::{ID3D12GraphicsCommandList, ID3D12Resource};
+use windows::Win32::Graphics::Direct3D12::{ID3D12Device, ID3D12GraphicsCommandList, ID3D12Resource};
+
+pub(crate) mod fg;
 use windows::core::Interface;
 
 #[repr(C)]
@@ -58,7 +59,6 @@ const VIEWPORT: Base = base(0x171b_6435, 0x9b3c, 0x4fc8, [0x99, 0x94, 0xfb, 0xe5
 const DLSS_OPTIONS: Base = base(0x6ac8_26e4, 0x4c61, 0x4101, [0xa9, 0x2d, 0x63, 0x8d, 0x42, 0x10, 0x57, 0xb8], 3);
 const DLSS_OPTIMAL: Base = base(0xef1d_0957, 0xfd58, 0x4df7, [0xb5, 0x04, 0x8b, 0x69, 0xd8, 0xaa, 0x6b, 0x76], 1);
 const ADAPTER_INFO: Base = base(0x0677_315f, 0xa746, 0x4492, [0x9f, 0x42, 0xcb, 0x61, 0x42, 0xc9, 0xc3, 0xd4], 1);
-const DLSSG_STATE: Base = base(0xcc8a_c8e1, 0xa179, 0x44f5, [0x97, 0xfa, 0xe7, 0x41, 0x12, 0xf9, 0xbc, 0x61], 4);
 
 /// `sl::kSDKVersion` of the headers these structures are from (2.14.16).
 const SDK_VERSION: u64 = (2 << 48) | (14 << 32) | (16 << 16) | 0xfedc;
@@ -73,6 +73,7 @@ const OK: i32 = 0;
 const DISABLE_CL_STATE_TRACKING: u64 = 1 << 0;
 const DISABLE_DEBUG_TEXT: u64 = 1 << 1;
 const USE_MANUAL_HOOKING: u64 = 1 << 2;
+const USE_FRAME_BASED_RESOURCE_TAGGING: u64 = 1 << 7;
 
 // Buffer types.
 const DEPTH: u32 = 0;
@@ -257,39 +258,45 @@ type SetConstants = unsafe extern "C" fn(*const Constants, *const c_void, *const
 type EvaluateFeature = unsafe extern "C" fn(u32, *const c_void, *const *const Base, u32, *mut c_void) -> i32;
 type DlssSetOptions = unsafe extern "C" fn(*const Viewport, *const DlssOptions) -> i32;
 type DlssGetOptimalSettings = unsafe extern "C" fn(*const DlssOptions, *mut DlssOptimalSettings) -> i32;
-type DlssgGetState = unsafe extern "C" fn(*const Viewport, *mut DlssgState, *const c_void) -> i32;
 
-#[repr(C)]
-struct DlssgState {
-    base: Base,
-    estimated_vram_usage_in_bytes: u64,
-    status: u32,
-    min_width_or_height: u32,
-    frames_actually_presented: u32,
-    max_frames_to_generate: u32,
-    reserved: u8,
-    vsync_available: u8,
-    inputs_completion_fence: *mut c_void,
-    inputs_completion_value: u64,
-    dynamic_mfg_supported: u8,
+
+struct Runtime {
+    module: usize,
+    supported: IsFeatureSupported,
+    set_device: SetD3DDevice,
+    feature_function: GetFeatureFunction,
+    new_frame: GetNewFrameToken,
+    set_constants: SetConstants,
+    evaluate: EvaluateFeature,
+    frame_generation: bool,
 }
 
-const _: () = assert!(size_of::<DlssgState>() == 88);
-const _: () = assert!(std::mem::offset_of!(DlssgState, inputs_completion_fence) == 64);
+impl Runtime {
+    fn export(&self, name: &CStr) -> Result<*const c_void, String> {
+        find(self.module as _, name)
+    }
+
+    fn function(&self, feature: u32, name: &CStr) -> Result<*mut c_void, String> {
+        let mut ptr = null_mut();
+        // SAFETY: initialized Streamline, a NUL-terminated function name and room for the result.
+        let code = unsafe { (self.feature_function)(feature, name.as_ptr(), &mut ptr) };
+        if code == OK && !ptr.is_null() {
+            Ok(ptr)
+        } else {
+            Err(format!("no {} (result {code})", name.to_string_lossy()))
+        }
+    }
+}
+
+static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 
 struct Streamline {
-    _module: windows_sys::Win32::Foundation::HMODULE,
     new_frame: GetNewFrameToken,
     set_constants: SetConstants,
     evaluate: EvaluateFeature,
     set_options: DlssSetOptions,
     optimal: DlssGetOptimalSettings,
 }
-
-// SAFETY: function pointers of a library loaded for the process's life.
-unsafe impl Send for Streamline {}
-// SAFETY: as above; Streamline's entry points are thread safe.
-unsafe impl Sync for Streamline {}
 
 static SL: OnceLock<Streamline> = OnceLock::new();
 
@@ -316,18 +323,35 @@ extern "C" fn log_message(kind: u32, message: *const c_char) {
 /// start, before the host device is made; what happens is said to the
 /// in-game menu (`victory_core::live::dlss_state`).
 pub fn use_streamline_dir(dir: &Path) {
-    let state = load(dir);
+    match load(dir) {
+        Ok(runtime) => {
+            if RUNTIME.set(runtime).is_ok() && crate::external::host_device().is_none() {
+                report_dlss(Err("there is no host GPU".into()));
+            }
+        }
+        Err(error) => report_dlss(Err(error)),
+    }
+}
+
+fn report_dlss(state: Result<(), String>) {
     match &state {
-        Ok(()) => tracing::info!(folder = %dir.display(), "DLSS: ready (Streamline); the in-game menu (F4) switches between DLSS and FSR"),
-        Err(why) => tracing::warn!(folder = %dir.display(), why, "DLSS: not available; FSR serves the upscaling"),
+        Ok(()) => tracing::info!("DLSS Super Resolution ready (Streamline)"),
+        Err(why) => tracing::warn!(why, "DLSS Super Resolution unavailable; using FSR"),
     }
     victory_core::live::dlss_state(state);
 }
 
-fn load(dir: &Path) -> Result<(), String> {
+fn find(module: windows_sys::Win32::Foundation::HMODULE, name: &CStr) -> Result<*const c_void, String> {
+    // SAFETY: the library is resident and the name is NUL-terminated.
+    unsafe { windows_sys::Win32::System::LibraryLoader::GetProcAddress(module, name.as_ptr().cast()) }
+        .map(|f| f as *const c_void)
+        .ok_or_else(|| format!("{DLL} has no {}", name.to_string_lossy()))
+}
+
+fn load(dir: &Path) -> Result<Runtime, String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::LibraryLoader::{
-        GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
     };
     let dir = std::path::absolute(dir).map_err(|e| e.to_string())?;
     let path = dir.join(DLL);
@@ -342,12 +366,7 @@ fn load(dir: &Path) -> Result<(), String> {
     if module.is_null() {
         return Err(format!("{DLL} did not load ({})", std::io::Error::last_os_error()));
     }
-    let find = |name: &CStr| {
-        // SAFETY: a loaded module and a NUL-terminated name.
-        unsafe { GetProcAddress(module, name.as_ptr().cast()) }
-            .map(|f| f as *const c_void)
-            .ok_or_else(|| format!("{DLL} has no {}", name.to_string_lossy()))
-    };
+    let find = |name: &CStr| find(module, name);
     // SAFETY: Streamline's exports, with the headers' signatures.
     let (init, supported, set_device, feature_function, new_frame, set_constants, evaluate) = unsafe {
         (
@@ -362,17 +381,17 @@ fn load(dir: &Path) -> Result<(), String> {
     };
     let plugins: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
     let paths = [plugins.as_ptr()];
-    let probe_requested = std::env::var("VICTORY_FRAMEGEN").as_deref() == Ok("dlss");
+    let fg_requested = std::env::var("VICTORY_FRAMEGEN").as_deref() == Ok("dlss");
     let missing: Vec<_> = FRAME_GENERATION_DLLS
         .into_iter()
-        .filter(|file| probe_requested && !dir.join(file).is_file())
+        .filter(|file| fg_requested && !dir.join(file).is_file())
         .collect();
-    let probe = probe_requested && missing.is_empty();
+    let frame_generation = fg_requested && missing.is_empty();
     if !missing.is_empty() {
-        tracing::warn!(?missing, "DLSS Frame Generation readiness check requires the full NVIDIA runtime");
+        tracing::warn!(?missing, "DLSS Frame Generation requires the full NVIDIA runtime");
     }
     let mut features = vec![FEATURE_DLSS];
-    if probe {
+    if frame_generation {
         features.extend(FRAME_GENERATION_FEATURES.map(|(id, _)| id));
     }
     let preferences = Preferences {
@@ -386,7 +405,8 @@ fn load(dir: &Path) -> Result<(), String> {
         release_callback: null(),
         log_message_callback: Some(log_message),
         // No downloads of newer plugins (eAllowOTA off), nothing hooked.
-        flags: DISABLE_CL_STATE_TRACKING | DISABLE_DEBUG_TEXT | USE_MANUAL_HOOKING,
+        flags: DISABLE_CL_STATE_TRACKING | DISABLE_DEBUG_TEXT | USE_MANUAL_HOOKING
+            | if frame_generation { USE_FRAME_BASED_RESOURCE_TAGGING } else { 0 },
         features_to_load: features.as_ptr(),
         num_features_to_load: features.len() as u32,
         application_id: 0,
@@ -400,94 +420,50 @@ fn load(dir: &Path) -> Result<(), String> {
     if code != OK {
         return Err(format!("slInit refused (result {code}): a Streamline 2.x release is wanted"));
     }
-    let device = victory_gpu::external::host_device().ok_or("there is no host GPU")?;
-    // SAFETY: our live device.
-    let code = unsafe { set_device(device.as_raw()) };
-    if code != OK {
-        return Err(format!("slSetD3DDevice refused (result {code})"));
-    }
-    // SAFETY: a plain query of the device.
-    let luid = unsafe { device.GetAdapterLuid() };
-    let luid_bytes: [u8; 8] = unsafe { std::mem::transmute(luid) };
-    let adapter = AdapterInfo { base: ADAPTER_INFO, device_luid: luid_bytes.as_ptr(), device_luid_size: 8, vk_physical_device: null_mut() };
-    // SAFETY: an adapter description that lives for the call.
-    let code = unsafe { supported(FEATURE_DLSS, &adapter) };
-    if probe {
-        probe_frame_generation(&adapter, supported, feature_function);
-    }
-    if code != OK {
-        return Err(format!("DLSS is not supported on this GPU or driver (result {code}; an NVIDIA RTX card is needed)"));
-    }
-    let function = |name: &CStr| {
-        let mut f = null_mut();
-        // SAFETY: a feature function's name and room for it.
-        let code = unsafe { feature_function(FEATURE_DLSS, name.as_ptr(), &mut f) };
-        if code != OK || f.is_null() { Err(format!("no {} (result {code})", name.to_string_lossy())) } else { Ok(f) }
-    };
-    // SAFETY: DLSS's functions, with the headers' signatures.
-    let (set_options, optimal) = unsafe {
-        (
-            std::mem::transmute::<*mut c_void, DlssSetOptions>(function(c"slDLSSSetOptions")?),
-            std::mem::transmute::<*mut c_void, DlssGetOptimalSettings>(function(c"slDLSSGetOptimalSettings")?),
-        )
-    };
-    let _ = SL.set(Streamline { _module: module, new_frame, set_constants, evaluate, set_options, optimal });
-    Ok(())
+    Ok(Runtime {
+        module: module as usize, supported, set_device, feature_function, new_frame, set_constants, evaluate, frame_generation,
+    })
 }
 
-/// Queries plugin and adapter support before presentation is set up.
-fn probe_frame_generation(
-    adapter: &AdapterInfo,
-    supported: IsFeatureSupported,
-    feature_function: GetFeatureFunction,
-) {
-    let mut ready = true;
-    for (id, feature) in FRAME_GENERATION_FEATURES {
-        // SAFETY: Streamline is initialized and the adapter LUID lives for the call.
-        let result = unsafe { supported(id, adapter) };
-        if result != OK {
-            let reason = match result {
-                2 => "NVIDIA driver update required",
-                3 => "Windows update required",
-                4 => "Windows hardware-accelerated GPU scheduling is disabled",
-                6 | 7 | 32 => "feature unsupported on the selected adapter",
-                31 | 34 | 36 => "plugin or dependency unavailable",
-                _ => "see the Streamline log",
-            };
-            tracing::warn!(feature, result, reason, "Streamline adapter capability check failed");
-            ready = false;
-        }
-    }
-    if !ready {
+/// Called once, before the host creates its direct queue.
+pub(crate) fn register_device(device: &ID3D12Device) {
+    let Some(runtime) = RUNTIME.get() else { return };
+    // SAFETY: the native device outlives the SDK's work.
+    let code = unsafe { (runtime.set_device)(device.as_raw()) };
+    if code != OK {
+        report_dlss(Err(format!("slSetD3DDevice refused (result {code})")));
         return;
     }
-    let mut get_state = null_mut();
-    // SAFETY: SDK feature ID and NUL-terminated function name, with room for the export.
-    let result = unsafe {
-        feature_function(FRAME_GENERATION_FEATURES[0].0, c"slDLSSGGetState".as_ptr(), &mut get_state)
+    // SAFETY: a plain device query. A Windows LUID is two consecutive 32-bit words.
+    let luid = unsafe { device.GetAdapterLuid() };
+    let luid_bytes: [u8; 8] = unsafe { std::mem::transmute(luid) };
+    let adapter = AdapterInfo {
+        base: ADAPTER_INFO, device_luid: luid_bytes.as_ptr(), device_luid_size: 8, vk_physical_device: null_mut(),
     };
-    if result == OK && !get_state.is_null() {
-        // SAFETY: exact SDK signature and version-4 state. Zero is valid for all state fields.
-        let get_state = unsafe { std::mem::transmute::<*mut c_void, DlssgGetState>(get_state) };
-        let mut state: DlssgState = unsafe { std::mem::zeroed() };
-        state.base = DLSSG_STATE;
-        let viewport = Viewport { base: VIEWPORT, value: 0 };
-        // SAFETY: fresh state, single call from the initialization thread, no options.
-        let result = unsafe { get_state(&viewport, &mut state, null()) };
-        if result == OK {
-            tracing::info!(
-                max_generated_per_rendered_frame = state.max_frames_to_generate,
-                minimum_output_dimension = state.min_width_or_height,
-                dynamic_multi_frame_generation = state.dynamic_mfg_supported == TRUE,
-                "DLSS Frame Generation adapter capabilities"
-            );
-        } else {
-            tracing::info!(result, "DLSS Frame Generation capabilities unavailable before swap-chain setup");
-        }
+    if runtime.frame_generation && let Err(why) = fg::register(runtime, &adapter) {
+        tracing::warn!(%why, "DLSS Frame Generation unavailable; ordinary presentation is active");
     }
-    tracing::info!(
-        "DLSS Frame Generation and Reflex are supported on the selected adapter; interpolation requires renderer inputs and a Streamline swap chain"
-    );
+    report_dlss(register_sr(runtime, &adapter));
+}
+
+fn register_sr(runtime: &Runtime, adapter: &AdapterInfo) -> Result<(), String> {
+    // SAFETY: the adapter LUID lives for the call.
+    let code = unsafe { (runtime.supported)(FEATURE_DLSS, adapter) };
+    if code != OK {
+        return Err(format!("GPU or driver does not support DLSS (result {code})"));
+    }
+    // SAFETY: the SDK functions have these signatures.
+    let (set_options, optimal) = unsafe {
+        (
+            std::mem::transmute::<*mut c_void, DlssSetOptions>(runtime.function(FEATURE_DLSS, c"slDLSSSetOptions")?),
+            std::mem::transmute::<*mut c_void, DlssGetOptimalSettings>(runtime.function(FEATURE_DLSS, c"slDLSSGetOptimalSettings")?),
+        )
+    };
+    let _ = SL.set(Streamline {
+        new_frame: runtime.new_frame, set_constants: runtime.set_constants, evaluate: runtime.evaluate,
+        set_options, optimal,
+    });
+    Ok(())
 }
 
 /// A texture DLSS reads or writes, and the state it is in on the list.
@@ -646,7 +622,7 @@ pub fn evaluate(list: &ID3D12GraphicsCommandList, u: &Upscale<'_>) -> Result<(),
         }
     }
     let mut token = null_mut();
-    let index = FRAME.fetch_add(1, Ordering::Relaxed);
+    let index = FRAME.fetch_add(1, Ordering::Relaxed).wrapping_mul(2);
     // SAFETY: room for the token; our frame number.
     let code = unsafe { (sl.new_frame)(&mut token, &index) };
     if code != OK || token.is_null() {

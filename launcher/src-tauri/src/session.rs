@@ -615,6 +615,7 @@ impl Launcher {
             "VICTORY_CARD_INLINE_READBACK",
             "VICTORY_ADAPTIVE_SWEEP",
             "VICTORY_LIMIT_PIPELINE_STALLS",
+            "VICTORY_PIPELINE_PRESSURE",
             "VICTORY_PIPELINE_WAIT_MS",
             "VICTORY_BATCH_LIST_RECYCLE",
             "VICTORY_CACHE_HEAP_BINDINGS",
@@ -628,10 +629,13 @@ impl Launcher {
             "VICTORY_UMEM_PREFETCH",
             "VICTORY_UMEM_OWNERSHIP",
             "VICTORY_UPLOAD_FEED_CHECK",
+            "VICTORY_UPLOAD_FEED",
             "VICTORY_INDIRECT_GPU_ONLY_BUDGET",
             "VICTORY_FRAMEGEN",
+            "VICTORY_DLSS_FG_MULTIPLIER",
             "VICTORY_BVH_BUILDER",
             "VICTORY_HOST_RT",
+            "VICTORY_RT_SPARSE",
             "VICTORY_SHADER_REPLACE",
             "VICTORY_HAPTICS",
             "VICTORY_PRECISE_BARRIERS",
@@ -745,7 +749,7 @@ impl Launcher {
                     .context("Could not check the engine process")?
                 {
                     if status.code() == Some(78) {
-                        bail!("The selected GPU does not meet the DirectX Raytracing requirements. Open the session log for the detected capability and available options.");
+                        bail!("The selected GPU does not meet the renderer's DirectX 12 requirements. Open the session log to see which capability is missing.");
                     }
                     if !status.success() {
                         bail!(
@@ -972,16 +976,21 @@ mod tests {
     }
 
     #[test]
-    fn upload_feed_check_is_opt_in_for_play_and_off_in_safe_retry() {
+    fn upload_feed_modes_are_opt_in_for_play_and_off_in_safe_retry() {
         let base = Path::new(".");
-        let options: Options = serde_json::from_str(r#"{"uploadFeedCheck":true}"#).unwrap();
-        let key = "VICTORY_UPLOAD_FEED_CHECK";
-        for action in [Action::Play, Action::MemoryTest, Action::Test] {
-            assert_eq!(options.environment(action, false, base).unwrap()[key], "1");
-            assert!(!options.environment(action, true, base).unwrap().contains_key(key));
-            assert!(!Options::default().environment(action, false, base).unwrap().contains_key(key));
+        for (json, key) in [
+            (r#"{"uploadFeedCheck":true}"#, "VICTORY_UPLOAD_FEED_CHECK"),
+            (r#"{"uploadFeedLive":true}"#, "VICTORY_UPLOAD_FEED"),
+            (r#"{"pipelinePressure":true}"#, "VICTORY_PIPELINE_PRESSURE"),
+        ] {
+            let options: Options = serde_json::from_str(json).unwrap();
+            for action in [Action::Play, Action::MemoryTest, Action::Test] {
+                assert_eq!(options.environment(action, false, base).unwrap()[key], "1");
+                assert!(!options.environment(action, true, base).unwrap().contains_key(key));
+                assert!(!Options::default().environment(action, false, base).unwrap().contains_key(key));
+            }
+            assert!(!options.environment(Action::Prepare, false, base).unwrap().contains_key(key));
         }
-        assert!(!options.environment(Action::Prepare, false, base).unwrap().contains_key(key));
     }
 
     #[test]
@@ -1200,14 +1209,18 @@ mod tests {
         let base = Path::new(".");
         let environment = |o: &Options, safe| o.environment(Action::Play, safe, base).unwrap();
         let mut options = Options::default();
+        options.sparse_ray_tracing = true;
         assert!(!environment(&options, false).contains_key("VICTORY_HOST_RT"));
+        assert!(!environment(&options, false).contains_key("VICTORY_RT_SPARSE"));
         options.ray_tracing = true;
         assert_eq!(environment(&options, false)["VICTORY_BVH_BUILDER"], "1");
         options.hardware_ray_tracing = true;
         let hardware = environment(&options, false);
         assert_eq!(hardware["VICTORY_HOST_RT"], "1");
+        assert_eq!(hardware["VICTORY_RT_SPARSE"], "1");
         assert_ne!(hardware.get("VICTORY_BVH_BUILDER").map(String::as_str), Some("1"));
         assert!(!environment(&options, true).contains_key("VICTORY_HOST_RT"));
+        assert!(!environment(&options, true).contains_key("VICTORY_RT_SPARSE"));
     }
 
     #[test]
@@ -1427,7 +1440,7 @@ mod tests {
     }
 
     #[test]
-    fn fsr_frame_generation_requires_upscaling_and_safe_mode_disables_it() {
+    fn frame_generation_requires_pc_upscaling_and_stays_off_in_safe_mode() {
         let mut options = Options {
             console: "series-x".into(),
             fsr_frame_generation: true,
@@ -1443,9 +1456,18 @@ mod tests {
         let mut options: Options = serde_json::from_str(r#"{"frameGeneration":"dlss","console":"series-x"}"#).unwrap();
         assert!(options.validate().is_err());
         options.fsr = "quality".into();
-        assert_eq!(options.environment(Action::MemoryTest, false, base).unwrap()["VICTORY_FRAMEGEN"], "dlss");
+        let dlss = options.environment(Action::MemoryTest, false, base).unwrap();
+        assert_eq!(dlss["VICTORY_FRAMEGEN"], "dlss");
+        assert_eq!(dlss["VICTORY_DLSS_FG_MULTIPLIER"], "2");
+        options.dlss_fg_multiplier = "4".into();
+        assert_eq!(options.environment(Action::MemoryTest, false, base).unwrap()["VICTORY_DLSS_FG_MULTIPLIER"], "4");
+        let safe = options.environment(Action::MemoryTest, true, base).unwrap();
+        assert!(!safe.contains_key("VICTORY_FRAMEGEN"));
+        assert!(!safe.contains_key("VICTORY_DLSS_FG_MULTIPLIER"));
         options.frame_generation = "fsr".into();
-        assert_eq!(options.environment(Action::MemoryTest, false, base).unwrap()["VICTORY_FRAMEGEN"], "fsr");
+        let fsr = options.environment(Action::MemoryTest, false, base).unwrap();
+        assert_eq!(fsr["VICTORY_FRAMEGEN"], "fsr");
+        assert!(!fsr.contains_key("VICTORY_DLSS_FG_MULTIPLIER"));
     }
 
     #[test]

@@ -27,6 +27,7 @@ pub(crate) struct Inputs {
     pub depth: Arc<crate::resource::HostTexture>,
     pub motion: Arc<crate::resource::HostTexture>,
     pub camera: Camera,
+    pub dlss_generation: Option<[Arc<crate::streamline::fg::Copy>; 2]>,
 }
 
 static SUBMITTED: Mutex<Option<Inputs>> = Mutex::new(None);
@@ -40,7 +41,7 @@ pub fn initialize(amd_dir: &Path) {
 }
 
 pub(crate) fn enabled() -> bool {
-    fsr::loaded()
+    fsr::loaded() || crate::streamline::fg::enabled()
 }
 
 pub(crate) fn submitted(inputs: Inputs) {
@@ -52,7 +53,7 @@ pub(crate) fn take() -> Option<Inputs> {
 }
 
 impl Camera {
-    fn valid(self, size: [u32; 2]) -> bool {
+    pub(crate) fn valid(self, size: [u32; 2]) -> bool {
         self.output == size
             && self
                 .render

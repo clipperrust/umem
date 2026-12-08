@@ -146,11 +146,39 @@ impl Heap {
 /// The pool's heaps by place; a place is empty after its heap went back to
 /// the card (a texture names its heaps by place).
 static POOL: Mutex<Vec<Option<Heap>>> = Mutex::new(Vec::new());
+static BUFFER_POOL: Mutex<Vec<Option<Heap>>> = Mutex::new(Vec::new());
+static BUFFER_HEAP_BYTES: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy)]
+enum PoolKind {
+    Texture,
+    Buffer,
+}
+
+impl PoolKind {
+    fn heaps(self) -> &'static Mutex<Vec<Option<Heap>>> {
+        match self {
+            Self::Texture => &POOL,
+            Self::Buffer => &BUFFER_POOL,
+        }
+    }
+
+    fn bytes(self) -> &'static AtomicU64 {
+        match self {
+            Self::Texture => &STATS[3],
+            Self::Buffer => &BUFFER_HEAP_BYTES,
+        }
+    }
+}
 
 /// Shed spare heaps under pressure. Tiles still assigned to a texture are
 /// absent from its heap's free runs until the texture retires.
 pub(crate) fn release_empty_heaps() -> u64 {
-    let Ok(mut pool) = POOL.try_lock() else { return 0 };
+    release_empty(PoolKind::Texture) + release_empty(PoolKind::Buffer)
+}
+
+fn release_empty(kind: PoolKind) -> u64 {
+    let Ok(mut pool) = kind.heaps().try_lock() else { return 0 };
     let mut released = 0;
     for slot in pool.iter_mut() {
         if slot.as_ref().is_some_and(|heap| heap.free_tiles() == HEAP_TILES) {
@@ -159,8 +187,10 @@ pub(crate) fn release_empty_heaps() -> u64 {
         }
     }
     let bytes = released * u64::from(HEAP_TILES) * TILE;
-    STATS[3].fetch_sub(bytes, Ordering::Relaxed);
-    STATS[8].fetch_add(released, Ordering::Relaxed);
+    kind.bytes().fetch_sub(bytes, Ordering::Relaxed);
+    if matches!(kind, PoolKind::Texture) {
+        STATS[8].fetch_add(released, Ordering::Relaxed);
+    }
     bytes
 }
 
@@ -168,11 +198,11 @@ pub(crate) fn release_empty_heaps() -> u64 {
 /// tiles first (single free tiles are used up before a long run is cut):
 /// the heap, its place in the pool and the runs (first tile, tiles). A new
 /// heap is made when no heap has that many free.
-fn take(device: &ID3D12Device, count: u32) -> Option<(ID3D12Heap, usize, Vec<(u32, u32)>)> {
+fn take(device: &ID3D12Device, count: u32, kind: PoolKind) -> Option<(ID3D12Heap, usize, Vec<(u32, u32)>)> {
     if count == 0 || count > HEAP_TILES {
         return None;
     }
-    let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut pool = kind.heaps().lock().unwrap_or_else(|e| e.into_inner());
     let found = pool.iter().position(|h| h.as_ref().is_some_and(|h| h.free_tiles() >= count));
     let index = match found {
         Some(index) => index,
@@ -184,19 +214,22 @@ fn take(device: &ID3D12Device, count: u32) -> Option<(ID3D12Heap, usize, Vec<(u3
                     ..Default::default()
                 },
                 Alignment: 0,
-                Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES,
+                Flags: match kind {
+                    PoolKind::Texture => D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES,
+                    PoolKind::Buffer => D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+                },
             };
             let mut made: Option<ID3D12Heap> = None;
             // SAFETY: plain creation; the out pointer is ours.
             if let Err(e) = unsafe { device.CreateHeap::<ID3D12Heap>(&raw const desc, &raw mut made) } {
-                tracing::warn!(error = %e, "no heap for texture levels given on demand: those levels stay empty");
+                tracing::warn!(error = %e, "could not allocate a heap for a tiled resource");
                 return None;
             }
             let fresh = Heap {
                 heap: made?,
                 free: vec![(0, HEAP_TILES)],
             };
-            STATS[3].fetch_add(u64::from(HEAP_TILES) * TILE, Ordering::Relaxed);
+            kind.bytes().fetch_add(u64::from(HEAP_TILES) * TILE, Ordering::Relaxed);
             match pool.iter().position(Option::is_none) {
                 Some(index) => {
                     pool[index] = Some(fresh);
@@ -231,8 +264,8 @@ fn take(device: &ID3D12Device, count: u32) -> Option<(ID3D12Heap, usize, Vec<(u3
 /// unless it is the pool's only one. (Called when the texture that held
 /// the tiles is dropped: nothing on the card reads through its mappings
 /// any more, as for any host texture that is dropped.)
-fn give_back(index: usize, runs: &[(u32, u32)]) {
-    let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+fn give_back(index: usize, runs: &[(u32, u32)], kind: PoolKind) {
+    let mut pool = kind.heaps().lock().unwrap_or_else(|e| e.into_inner());
     let Some(Some(h)) = pool.get_mut(index) else {
         return;
     };
@@ -249,8 +282,31 @@ fn give_back(index: usize, runs: &[(u32, u32)]) {
     let all_free = h.free_tiles() == HEAP_TILES;
     if all_free && pool.iter().flatten().count() > 1 {
         pool[index] = None;
-        STATS[3].fetch_sub(u64::from(HEAP_TILES) * TILE, Ordering::Relaxed);
-        STATS[8].fetch_add(1, Ordering::Relaxed);
+        kind.bytes().fetch_sub(u64::from(HEAP_TILES) * TILE, Ordering::Relaxed);
+        if matches!(kind, PoolKind::Texture) {
+            STATS[8].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// A buffer's tiles. An owner returns them only once any null mapping has
+/// completed, so a tile cannot alias two acceleration structures.
+pub(crate) struct BufferTiles {
+    pub(crate) heap: ID3D12Heap,
+    index: usize,
+    pub(crate) runs: Vec<(u32, u32)>,
+}
+
+impl BufferTiles {
+    pub(crate) fn take(device: &ID3D12Device, count: u32) -> Option<Self> {
+        let (heap, index, runs) = take(device, count, PoolKind::Buffer)?;
+        Some(Self { heap, index, runs })
+    }
+}
+
+impl Drop for BufferTiles {
+    fn drop(&mut self) {
+        give_back(self.index, &self.runs, PoolKind::Buffer);
     }
 }
 
@@ -547,7 +603,7 @@ impl Tiled {
             wanted.push((first_packed, self.packed, None));
         }
         for (subresource, tiles, level) in wanted {
-            let Some((heap, index, runs)) = take(device, tiles) else {
+            let Some((heap, index, runs)) = take(device, tiles, PoolKind::Texture) else {
                 continue;
             };
             let at = D3D12_TILED_RESOURCE_COORDINATE {
@@ -655,7 +711,7 @@ impl Drop for Tiled {
             bytes += u64::from(tiles) * TILE;
         }
         for (index, runs) in by_heap {
-            give_back(index, &runs);
+            give_back(index, &runs, PoolKind::Texture);
         }
         STATS[0].fetch_sub(1, Ordering::Relaxed);
         STATS[1].fetch_sub(self.full, Ordering::Relaxed);
@@ -1264,9 +1320,9 @@ void look() {
         rig.step = "step 4, a level on several ranges of the heap";
         // Three single tiles; the first and the last go back, the middle
         // one stays taken.
-        let singles: Vec<_> = (0..3).map(|_| take(&rig.device, 1).expect("a tile")).collect();
-        give_back(singles[0].1, &singles[0].2);
-        give_back(singles[2].1, &singles[2].2);
+        let singles: Vec<_> = (0..3).map(|_| take(&rig.device, 1, PoolKind::Texture).expect("a tile")).collect();
+        give_back(singles[0].1, &singles[0].2, PoolKind::Texture);
+        give_back(singles[2].1, &singles[2].2, PoolKind::Texture);
         let desc = Rig::desc(DXGI_FORMAT_BC7_UNORM, SIDE, LEVELS, true);
         let layout = rig.footprints(&desc);
         let (texture, tiled) = rig.reserved(&desc);
@@ -1279,7 +1335,7 @@ void look() {
         let upload = rig.filled(&layout, |_| 0x77);
         let read = rig.round_trip(&texture, &layout, Some(&upload));
         assert!(all(&read[1], 0x77), "level 1 reads {:?}", read[1]);
-        give_back(singles[1].1, &singles[1].2);
+        give_back(singles[1].1, &singles[1].2, PoolKind::Texture);
     }
 
     /// (v) A view made by [`show_from`] of a texture whose level 0 has no

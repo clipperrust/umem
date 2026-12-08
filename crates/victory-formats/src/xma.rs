@@ -161,10 +161,9 @@ fn next_frame(data: &[u8], start: usize, end: usize) -> Option<usize> {
     while at < start {
         let mut cursor = Cursor { data, pos: at };
         let bits = cursor.bits(LENGTH_BITS)? as usize;
-        // The same rule as `read_frame`: a length that does not cover its own
-        // field is not a frame. A zero length would never move `at`, so a
-        // damaged packet would loop here for good.
-        if bits <= LENGTH_BITS as usize {
+        // The same rule as `read_frame`: the length must cover its own
+        // field, and 0x7fff marks the end of the packet.
+        if bits <= LENGTH_BITS as usize || bits == 0x7fff {
             return None;
         }
         at += bits;
@@ -1202,6 +1201,17 @@ mod tests {
         let frame = read_frame(&data, start).expect("the frame at `start` is well formed");
         assert_eq!(frame.bits, 200);
         assert_eq!(frame.next, None);
+    }
+
+    #[test]
+    fn an_end_marker_before_the_start_ends_the_search() {
+        let mut data = vec![0u8; 2 * PACKET_BYTES];
+        put_bits(&mut data, 0, 32, 3 << 26);
+        put_bits(&mut data, PACKET_BITS, 32, 1 << 26);
+        put_bits(&mut data, HEADER_BITS, LENGTH_BITS, 0x7fff);
+        let start = HEADER_BITS + 64;
+        put_bits(&mut data, start, LENGTH_BITS, 40);
+        assert_eq!(read_frame(&data, start).unwrap().next, None);
     }
 
     /// A frame that crosses a packet where no frame begins (a full

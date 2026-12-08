@@ -142,7 +142,7 @@ mod tests {
             assert_ne!(env.get("VICTORY_NO_MODS").map(String::as_str), Some("0"));
             assert_eq!(
                 options.hardware_ray_tracing,
-                matches!(run.id.as_str(), "rt-hardware" | "stability-6-hardware-rt")
+                matches!(run.id.as_str(), "rt-hardware" | "rt-sparse" | "stability-6-hardware-rt")
             );
             assert_eq!(options.keyboard_mouse, run.id != "controller-check");
         }
@@ -200,13 +200,16 @@ mod tests {
             ("03c-gpu-waits", "VICTORY_PRECISE_BARRIERS", "1"),
             ("03f-readonly-optimize", "VICTORY_GPU_RO_SKIP", "1"),
             ("04e-fsr-frame-generation", "VICTORY_FRAMEGEN", "fsr"),
-            ("04f-dlss-check", "VICTORY_FRAMEGEN", "dlss"),
+            ("04f-dlss-frame-generation", "VICTORY_FRAMEGEN", "dlss"),
             ("05a-wait-reference", "VICTORY_LATE_WAIT", "0"),
             ("05b-umem-learn", "VICTORY_UMEM", "shadow"),
             ("05c-umem-apply", "VICTORY_UMEM", "place"),
             ("05f-share-async", "VICTORY_UMEM_ASYNC", "1"),
+            ("21-upload-feed-live", "VICTORY_UPLOAD_FEED", "1"),
+            ("22-pipeline-pressure", "VICTORY_PIPELINE_PRESSURE", "1"),
             ("10-graphics-effects", "VICTORY_LIMIT_PIPELINE_STALLS", "1"),
             ("rt-hardware", "VICTORY_HOST_RT", "1"),
+            ("rt-sparse", "VICTORY_RT_SPARSE", "1"),
         ] {
             let test = find(id).unwrap();
             let env = test

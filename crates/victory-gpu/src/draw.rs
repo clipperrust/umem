@@ -1179,21 +1179,12 @@ impl State {
     /// The title's topology; console-only ones become host lists (see
     /// [`crate::primitive`]).
     pub(crate) fn set_topology(&mut self, list: &HostList, topology: u32) {
+        if self.topology_set && self.topology == topology {
+            return;
+        }
         self.topology = topology;
         self.topology_set = true;
-        let host = match topology {
-            RECTANGLES => 4,
-            TRIANGLE_FAN | LINE_LOOP | QUADS | QUAD_STRIP => {
-                once!(topology, "console topology drawn as a triangle list");
-                4
-            }
-            t => t,
-        };
-        // SAFETY: an open list.
-        unsafe {
-            list.list
-                .IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY(host as i32))
-        };
+        topology_on(list, topology);
     }
 
     pub(crate) fn set_pipeline(&mut self, pipeline: This) {
@@ -1373,42 +1364,47 @@ impl State {
         if let Some(v) = viewports.first() {
             crate::host::spans::viewport(v.Width as u32, v.Height as u32);
         }
+        if !viewports.is_empty() && viewports_equal(&self.viewports, viewports) {
+            return;
+        }
         self.viewports.clear();
         self.viewports.extend_from_slice(viewports);
         crate::draw::viewports(list, viewports);
     }
 
     pub(crate) fn set_scissors(&mut self, list: &HostList, rects: &[RECT]) {
-        self.scissors.clear();
-        self.scissors.extend_from_slice(rects);
-        if scissor_test() {
-            // The experiment: every rectangle the title sets is widened to
-            // the largest target there is, so nothing is cut by one. What
-            // the listing shows (`op_text`) stays the title's own.
-            let full = RECT {
-                left: 0,
-                top: 0,
-                right: 16384,
-                bottom: 16384,
-            };
-            crate::draw::scissors(list, &vec![full; rects.len()]);
+        if !rects.is_empty() && self.scissors == rects {
             return;
         }
-        crate::draw::scissors(list, rects);
+        self.scissors.clear();
+        self.scissors.extend_from_slice(rects);
+        scissors_on(list, rects);
     }
 
     pub(crate) fn set_blend_factor(&mut self, list: &HostList, factor: Option<&[f32; 4]>) {
+        if let (Some(last), Some(next)) = (&self.blend, factor)
+            && floats_equal(last, next)
+        {
+            return;
+        }
         self.blend = factor.copied();
         crate::draw::blend_factor(list, factor);
     }
 
     pub(crate) fn set_stencil_ref(&mut self, list: &HostList, reference: u32) {
+        if self.stencil == Some(reference) {
+            return;
+        }
         self.stencil = Some(reference);
         crate::draw::stencil_ref(list, reference);
     }
 
     pub(crate) fn set_depth_bounds(&mut self, list: &HostList, min: f32, max: f32) {
-        self.depth_bounds = Some([min, max]);
+        let bounds = [min, max];
+        if self.depth_bounds.as_ref().is_some_and(|last| floats_equal(last, &bounds)) {
+            return;
+        }
+        self.depth_bounds = Some(bounds);
         crate::draw::depth_bounds(list, min, max);
     }
 
@@ -1430,7 +1426,7 @@ impl State {
         self.host_heaps = [0; 2];
         self.host_heaps_set = false;
         if self.topology_set {
-            self.set_topology(list, self.topology);
+            topology_on(list, self.topology);
         }
         self.host_targets = None;
         if self.targets_set {
@@ -1441,8 +1437,7 @@ impl State {
             crate::draw::viewports(list, &self.viewports);
         }
         if !self.scissors.is_empty() {
-            let rects = std::mem::take(&mut self.scissors);
-            self.set_scissors(list, &rects);
+            scissors_on(list, &self.scissors);
         }
         if let Some(factor) = self.blend {
             crate::draw::blend_factor(list, Some(&factor));
@@ -4903,6 +4898,21 @@ impl State {
             list.note_op(|| self.op_text(format!("draw {count}x{instances}"), false));
             #[cfg(feature = "diagnostics")]
             let pass = list.gpu_pass("draw", || self.gpu_pass_shaders());
+            if crate::streamline::fg::capturing() && count == 3 && instances == 1 && self.depth == 0
+                && let [target] = self.targets.as_slice()
+                && let Some(pipeline) = crate::pipeline::host_pipeline(self.pipeline as This)
+                && let Some(pixel) = crate::streamline::fg::hud_stage(pipeline)
+            {
+                let ui = pixel.translated().used.iter().find_map(|entry| {
+                    if entry.kind != ResourceType::Srv || entry.root != RootType::Table {
+                        return None;
+                    }
+                    let Root::Table(table) = self.roots_ref(false).get(usize::from(entry.slot))? else { return None };
+                    let View::Shader(resource, _) = crate::descriptor::view(table.checked_add(u64::from(entry.table_offset_dwords) * 4)?)? else { return None };
+                    crate::resource::host_copy(resource as This)
+                });
+                crate::streamline::fg::capture_hud(list, *target as This, ui);
+            }
             // SAFETY: an open list with everything set.
             unsafe {
                 list.list
@@ -5880,6 +5890,42 @@ const QUADS: u32 = 19;
 const QUAD_STRIP: u32 = 20;
 
 /// Fixed-function state, straight onto the host list.
+fn topology_on(list: &HostList, topology: u32) {
+    let host = match topology {
+        RECTANGLES => 4,
+        TRIANGLE_FAN | LINE_LOOP | QUADS | QUAD_STRIP => {
+            once!(topology, "console topology drawn as a triangle list");
+            4
+        }
+        t => t,
+    };
+    // SAFETY: an open list.
+    unsafe { list.list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY(host as i32)) };
+}
+
+fn floats_equal<const N: usize>(a: &[f32; N], b: &[f32; N]) -> bool {
+    a.iter().zip(b).all(|(&a, &b)| a.to_bits() == b.to_bits())
+}
+
+fn viewports_equal(a: &[D3D12_VIEWPORT], b: &[D3D12_VIEWPORT]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| {
+        floats_equal(
+            &[a.TopLeftX, a.TopLeftY, a.Width, a.Height, a.MinDepth, a.MaxDepth],
+            &[b.TopLeftX, b.TopLeftY, b.Width, b.Height, b.MinDepth, b.MaxDepth],
+        )
+    })
+}
+
+fn scissors_on(list: &HostList, rects: &[RECT]) {
+    if scissor_test() {
+        // The experiment widens every title rectangle to the largest target.
+        let full = RECT { left: 0, top: 0, right: 16384, bottom: 16384 };
+        scissors(list, &vec![full; rects.len()]);
+    } else {
+        scissors(list, rects);
+    }
+}
+
 pub(crate) fn viewports(list: &HostList, viewports: &[D3D12_VIEWPORT]) {
     // SAFETY: an open list.
     unsafe { list.list.RSSetViewports(viewports) };
@@ -5908,7 +5954,7 @@ pub(crate) fn depth_bounds(list: &HostList, min: f32, max: f32) {
         format!("DEPTH BOUNDS {min}..{max}")
     });
     if crate::host::host().is_some_and(|h| h.depth_bounds())
-        && let Ok(l1) = list.list.cast::<ID3D12GraphicsCommandList1>()
+        && let Some(l1) = list.list.depth_bounds_list()
     {
         // SAFETY: an open list on a device that supports depth bounds.
         unsafe { l1.OMSetDepthBounds(min, max) };
@@ -5963,7 +6009,19 @@ fn staging_budget_per_frame(vram_budget: Option<u64>) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::staging_budget_per_frame;
+    use super::{D3D12_VIEWPORT, floats_equal, staging_budget_per_frame, viewports_equal};
+
+    #[test]
+    fn fixed_function_float_comparisons_preserve_bits() {
+        let nan = f32::from_bits(0x7fc0_0001);
+        assert!(floats_equal(&[nan, 1.0], &[nan, 1.0]));
+        assert!(!floats_equal(&[0.0], &[-0.0]));
+        let vp = D3D12_VIEWPORT { Width: 1920.0, Height: 1080.0, MaxDepth: 1.0, ..Default::default() };
+        let other = D3D12_VIEWPORT { MaxDepth: 0.5, ..vp };
+        assert!(viewports_equal(&[vp], &[vp]));
+        assert!(!viewports_equal(&[vp], &[vp, vp]));
+        assert!(!viewports_equal(&[vp], &[other]));
+    }
 
     #[test]
     fn staging_budget_scales_with_vram_budget() {

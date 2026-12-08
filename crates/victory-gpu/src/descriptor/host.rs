@@ -3104,8 +3104,12 @@ impl HostHeap {
     /// Makes slot `index` (a dynamic one) from `view`; a null view if the
     /// host cannot.
     pub(crate) fn make_at(&self, index: u32, view: &View) {
-        let kept = make_twinned(view, self.at(index), self.twin(index));
+        let kept = make_twinned(view, self.at(index), self.twin(index), self.sampler);
         if kept.is_none() {
+            if self.sampler {
+                self.make_null(index);
+                return;
+            }
             null_for(view, self.at(index));
         }
         self.put(index);
@@ -3142,7 +3146,7 @@ impl HostHeap {
                     return None;
                 }
                 let twin = twinned(&view);
-                let kept = make_twinned(&view, views.slot(at), Some(views.slot(at + 1)))?;
+                let kept = make_twinned(&view, views.slot(at), Some(views.slot(at + 1)), false)?;
                 let stride_word = view_stride_word(&view);
                 let listed = Listed {
                     kind: crate::draw::view_kind(&view),
@@ -3674,6 +3678,18 @@ impl HostHeap {
             }
             return None;
         };
+        if !view_matches_heap(&view, self.sampler) {
+            if shown != key {
+                log_heap_type_mismatch(self.sampler);
+                self.quick_is(index, 0);
+                self.make_null(index);
+                self.made.set(index, key);
+                let stale = self.note_buffer(index, None, false);
+                drop(held);
+                self.unmake_stale(index, stale);
+            }
+            return None;
+        }
         let structure = crate::bvh::structure_view(&view);
         if shown != key || (remake && structure.is_some()) {
             // Views of other textures in the memory this one describes
@@ -3774,7 +3790,7 @@ impl HostHeap {
             } else if let Some(title) = structure {
                 crate::rt::show(handle, title, self.at(index)).map(Some)
             } else {
-                make_twinned(&view, self.at(index), self.twin(index))
+                make_twinned(&view, self.at(index), self.twin(index), self.sampler)
             };
             let mut same_null = false;
             if kept.is_none() && !self.sampler {
@@ -3795,6 +3811,8 @@ impl HostHeap {
                 if structure.is_some() {
                     self.write_stride(index, crate::shader_replace::STRUCTURE_STRIDE);
                 }
+            } else if self.sampler {
+                self.null_sampler(index);
             }
             if same_null {
                 NULL_SKIPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -4325,6 +4343,11 @@ fn buffer_srv(
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
     twin: Option<D3D12_CPU_DESCRIPTOR_HANDLE>,
 ) -> Option<Kept> {
+    // SAFETY: this is a buffer view. Empty title views use the caller's null
+    // descriptor without looking up or creating a buffer for them.
+    if unsafe { desc.Anonymous.Buffer.NumElements } == 0 {
+        return None;
+    }
     let mut shadow = crate::shadow::find(address, len)?;
     let mut offset = shadow.offset(address);
     let unit = element_size(&desc);
@@ -4432,6 +4455,10 @@ fn buffer_uav(
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
     twin: Option<D3D12_CPU_DESCRIPTOR_HANDLE>,
 ) -> Option<Kept> {
+    // SAFETY: this is a buffer view. The caller supplies a null UAV.
+    if unsafe { desc.Anonymous.Buffer.NumElements } == 0 {
+        return None;
+    }
     let mut shadow = crate::shadow::find(address, len)?;
     let unit = {
         // SAFETY: a buffer view's union member.
@@ -4742,7 +4769,16 @@ fn constant_twinned(
 /// Makes the host descriptor for `view` at `at`: the host resource it
 /// views, or `None` if it cannot.
 fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<Kept> {
-    make_twinned(view, at, None)
+    make_twinned(view, at, None, false)
+}
+
+fn view_matches_heap(view: &View, sampler_heap: bool) -> bool {
+    sampler_heap == matches!(view, View::Sampler(_) | View::ConsoleSampler(_))
+}
+
+fn log_heap_type_mismatch(sampler_heap: bool) {
+    static REPORTED: std::sync::Once = std::sync::Once::new();
+    REPORTED.call_once(|| tracing::warn!(sampler_heap, "descriptor record belongs to a different heap type; left null"));
 }
 
 /// [`make`]; `twin`: where the raw twin of a buffer view goes
@@ -4752,7 +4788,14 @@ fn make_twinned(
     view: &View,
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
     twin: Option<D3D12_CPU_DESCRIPTOR_HANDLE>,
+    sampler_heap: bool,
 ) -> Option<Kept> {
+    // A title heap can contain a descriptor from an earlier use of the same
+    // memory. D3D12 descriptor creation must match the destination heap.
+    if !view_matches_heap(view, sampler_heap) {
+        log_heap_type_mismatch(sampler_heap);
+        return None;
+    }
     let host = host()?;
     let device = &host.device;
     match view {
@@ -5547,6 +5590,16 @@ fn null_view(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn descriptor_records_match_only_their_own_heap_type() {
+        for sampler in [View::Sampler([0; 13]), View::ConsoleSampler([0; 27])] {
+            assert!(view_matches_heap(&sampler, true));
+            assert!(!view_matches_heap(&sampler, false));
+        }
+        assert!(view_matches_heap(&View::Constant(0, 256), false));
+        assert!(!view_matches_heap(&View::Constant(0, 256), true));
+    }
 
     /// Every host sampler heap backs all 2,048 hardware descriptors and
     /// reserves slot 2,047 as a null sentinel so `umin(index, 2047)` in

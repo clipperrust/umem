@@ -569,14 +569,14 @@ fn paint_menu() -> Canvas {
     let mut y = 56;
     for row in victory_core::live::rows() {
         if row.selected {
-            c.rect(8, y - 6, BASE_W - 16, 52, BAR_BG);
-            c.rect(8, y - 6, 4, 52, LABEL);
+            c.rect(8, y - 6, BASE_W - 16, 46, BAR_BG);
+            c.rect(8, y - 6, 4, 46, LABEL);
         }
         let color = if row.enabled { WHITE } else { MUTED };
         c.text(20, y, 2, if row.selected { LABEL } else { MUTED }, &chars(row.label, 41));
         let value = if row.enabled && row.selected { format!("< {} >", row.value) } else { row.value.clone() };
         c.text(20, y + 20, 2, color, &chars(&value, 41));
-        y += 62;
+        y += 52;
     }
     c.text(14, BASE_H - 22, 2, SEP, "UP DOWN CHOOSE   LEFT RIGHT CHANGE");
     c

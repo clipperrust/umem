@@ -55,6 +55,8 @@ struct Run {
     largest_shared_trial: Option<f64>,
     ownership: Option<OwnershipSample>,
     ownership_stopped: bool,
+    upload_feed: [Option<f64>; 4],
+    deferred_pipeline_builds: Option<f64>,
 }
 
 struct OwnershipSample {
@@ -220,6 +222,21 @@ fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
                 run.preparing_ms.extend(number_before(line, " preparing:"));
                 run.gpu_ms.extend(number_before(line, " on the GPU;"));
             }
+        }
+        if let Some((_, sample)) = line.split_once("upload feed check ") {
+            for (value, key) in run.upload_feed.iter_mut().zip([
+                "baseline_staged_bytes",
+                "live_staged_bytes",
+                "live_staged_ranges",
+                "live_fallback_ranges",
+            ]) {
+                record(value, field(sample, key), f64::max);
+            }
+        }
+        if let Some((_, sample)) = line.split_once("speculative pipeline builds deferred under memory pressure ")
+            && let Some(deferred) = field(sample, "deferred")
+        {
+            *run.deferred_pipeline_builds.get_or_insert(0.0) += deferred;
         }
         if line.contains("GPU cleanup sweep timing enabled") {
             run.forced_sweep_recording = true;
@@ -425,7 +442,9 @@ fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
             || !run.placement_refusals.is_empty()
             || run.largest_shared_trial.is_some()
             || run.ownership.is_some()
-            || run.ownership_stopped,
+            || run.ownership_stopped
+            || run.upload_feed.iter().any(Option::is_some)
+            || run.deferred_pipeline_builds.is_some(),
         "no frame, memory or placement measurements found"
     );
     run.intervals_ms.sort_unstable_by(f64::total_cmp);
@@ -461,7 +480,7 @@ fn percentile(sorted: &[f64], percent: usize) -> Option<f64> {
 }
 
 impl Run {
-    fn metrics(&self) -> [(&'static str, Option<f64>); 33] {
+    fn metrics(&self) -> [(&'static str, Option<f64>); 38] {
         let sweep_recorded = self.forced_sweep_recording || self.forced_sweeps != 0;
         [
             (
@@ -521,6 +540,11 @@ impl Run {
             ),
             ("UMEM peak in-place bytes (MiB)", self.umem_in_place_peak),
             ("UMEM peak GPU upload bytes (MiB)", self.umem_upload_peak),
+            ("Selected arena ordinary staged (MiB)", self.upload_feed[0].map(|n| n / 1_048_576.0)),
+            ("Selected arena live staged (MiB)", self.upload_feed[1].map(|n| n / 1_048_576.0)),
+            ("Selected arena live ranges", self.upload_feed[2]),
+            ("Selected arena fallback ranges", self.upload_feed[3]),
+            ("Deferred speculative pipeline builds", self.deferred_pipeline_builds),
             ("UMEM large shared trial (MiB)", self.largest_shared_trial),
             ("Peak tracked host copies (MiB)", self.copy_bytes_peak),
             (
@@ -667,6 +691,19 @@ pub fn report(baseline: &Path, candidate: Option<&Path>, skip_windows: usize) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upload_feed_totals_and_pipeline_deferrals_are_compared() {
+        let log = concat!(
+            "INFO upload feed check baseline_staged_bytes=1048576 live_staged_bytes=1048576 live_staged_ranges=2 live_fallback_ranges=1\n",
+            "INFO upload feed check baseline_staged_bytes=1048576 live_staged_bytes=2097152 live_staged_ranges=3 live_fallback_ranges=1\n",
+            "INFO speculative pipeline builds deferred under memory pressure deferred=5\n",
+            "INFO speculative pipeline builds deferred under memory pressure deferred=2\n",
+        );
+        let run = summarize(log.as_bytes(), 0).unwrap();
+        assert_eq!(run.upload_feed, [Some(1_048_576.0), Some(2_097_152.0), Some(3.0), Some(1.0)]);
+        assert_eq!(run.deferred_pipeline_builds, Some(7.0));
+    }
 
     #[test]
     fn reads_the_frame_meter_memory_and_placement_lines() {

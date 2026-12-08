@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, WA_INACTIVE, WM_ACTIVATE, WS_EX_TOPMOST,
     GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, GetWindowPlacement, HWND_TOP, PostMessageW, SWP_FRAMECHANGED, SWP_NOMOVE,
     SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, WINDOWPLACEMENT,
+    SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_SYSCOMMAND,
     WM_SYSCHAR, WM_SYSKEYDOWN, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_STATICEDGE, WS_EX_WINDOWEDGE,
     WS_OVERLAPPEDWINDOW,
 };
@@ -67,6 +68,16 @@ pub fn set_borderless(on: bool) -> bool {
 /// anything else sees `message`: true if it is Alt+Enter in the shown window
 /// or one of the posts of [`set_borderless`], which then go no further.
 pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> bool {
+    if hwnd as usize == SHOWN_IN.load(Ordering::Acquire) {
+        match message {
+            WM_ENTERSIZEMOVE => crate::streamline::fg::begin_window_change(),
+            WM_EXITSIZEMOVE => crate::streamline::fg::end_window_change(),
+            WM_SYSCOMMAND if matches!((wparam & 0xfff0) as u32, SC_MAXIMIZE | SC_MINIMIZE | SC_RESTORE) => {
+                crate::streamline::fg::pause_for_window_change();
+            }
+            _ => {}
+        }
+    }
     let borderless = || WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).is_some();
     if message == WM_ACTIVATE {
         let composed = WINDOWED.lock().unwrap_or_else(|e| e.into_inner())
@@ -130,6 +141,12 @@ static WINDOWED: Mutex<Option<Windowed>> = Mutex::new(None);
 /// Makes `hwnd` a borderless window over the monitor it is on, or, if it is
 /// one, puts back its frame, place and size. On the window's thread.
 fn switch(hwnd: HWND) {
+    crate::streamline::fg::begin_window_change();
+    switch_style(hwnd);
+    crate::streamline::fg::end_window_change();
+}
+
+fn switch_style(hwnd: HWND) {
     // Not held while the window is moved: that sends it messages.
     let was = WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).take();
     // SAFETY: the window, on its own thread; plain calls on it.

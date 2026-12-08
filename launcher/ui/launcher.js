@@ -453,7 +453,8 @@ function resetSettingsFilter() {
 }
 
 function updateUpscalingOutputs() {
-  const { fsr, output } = settingsForm.elements;
+  const { fsr, output, frameGeneration, dlssFgMultiplier } = settingsForm.elements;
+  dlssFgMultiplier.disabled = frameGeneration.value !== "dlss";
   const unsupported = ["1280x720", "1664x936"];
   for (const option of output.options) {
     option.disabled = Boolean(fsr.value) && unsupported.includes(option.value);
@@ -532,6 +533,7 @@ settingsForm.elements.fsr.addEventListener("change", () => {
   }
   updateUpscalingOutputs();
 });
+settingsForm.elements.frameGeneration.addEventListener("change", updateUpscalingOutputs);
 settingsForm.elements.output.addEventListener("change", () => {
   if (settingsForm.elements.output.value) {
     settingsForm.elements.console.value = "series-x";

@@ -129,7 +129,7 @@ pub fn run(
         ) {
             victory_hle::modules::dlss::use_streamline_dir(&sl);
         } else if std::env::var("VICTORY_FRAMEGEN").as_deref() == Ok("dlss") {
-            tracing::warn!("DLSS Frame Generation readiness check needs the installed NVIDIA runtime or VICTORY_DLSS_DIR");
+            tracing::warn!("DLSS Frame Generation needs the installed NVIDIA runtime or VICTORY_DLSS_DIR");
         }
         // Select the provider before the first lookup builds the import registry.
         victory_hle::modules::fidelityfx::use_host_dir(&ffx_dir)
@@ -143,7 +143,7 @@ pub fn run(
         victory_loader::load(&prepared, &cache)?
     } else {
         if std::env::var("VICTORY_FRAMEGEN").as_deref() == Ok("dlss") {
-            tracing::warn!("DLSS Frame Generation readiness check requires Series X PC upscaling");
+            tracing::warn!("DLSS Frame Generation requires Series X PC upscaling");
         }
         if std::env::var_os("VICTORY_DLSS_DIR").is_some_and(|v| !v.is_empty()) {
             println!("DLSS: not used: select a PC upscaling quality mode (VICTORY_FSR_4K) to enable it");

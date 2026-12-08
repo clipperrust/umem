@@ -261,9 +261,9 @@
         }
       },
       {
-        "id": "04f-dlss-check",
-        "title": "DLSS frame generation capability check",
-        "instructions": "Use a supported NVIDIA GPU. A short session is enough to record driver support.",
+        "id": "04f-dlss-frame-generation",
+        "title": "Test NVIDIA DLSS frame generation",
+        "instructions": "On a supported RTX card, replay the same route. Open and close the map, minimize and restore the window, then save the report. Watch for HUD ghosting, flicker, or a crash.",
         "settings": {
           "console": "series-x",
           "output": "1920x1080",
@@ -354,6 +354,15 @@
         "instructions": "Use a DXR 1.1 GPU. Match the reference save, camera and time of day. Take another screenshot and report missing or flickering effects.",
         "settings": {
           "hardwareRayTracing": true
+        }
+      },
+      {
+        "id": "rt-sparse",
+        "title": "Test hardware ray tracing with lower VRAM use",
+        "instructions": "Run Test hardware ray tracing first. Repeat the same route, save the report, and look for missing shadows, reflections, or lighting.",
+        "settings": {
+          "hardwareRayTracing": true,
+          "sparseRayTracing": true
         }
       },
       {
@@ -490,6 +499,24 @@
         "settings": {
           "uploadFeedCheck": true,
           "waitForGpu": false
+        }
+      },
+      {
+        "id": "21-upload-feed-live",
+        "title": "Try the live upload feed",
+        "instructions": "Run Check one upload arena first. Repeat the same route for two minutes. Save the report and note any flicker, missing objects, or freezes.",
+        "action": "play",
+        "settings": {
+          "uploadFeedLive": true,
+          "waitForGpu": false
+        }
+      },
+      {
+        "id": "22-pipeline-pressure",
+        "title": "Limit graphics warmup when memory is low",
+        "instructions": "Use the warmed graphics cache on the same driving route. Compare peak memory and slow frames with the baseline.",
+        "settings": {
+          "pipelinePressure": true
         }
       },
       {

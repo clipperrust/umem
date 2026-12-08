@@ -51,9 +51,9 @@ pub fn toggle() {
 /// frame generation's own with them).
 static PRESENTS: AtomicU64 = AtomicU64::new(0);
 
-/// A swap chain present was made.
-pub(crate) fn presented() {
-    PRESENTS.fetch_add(1, Ordering::Relaxed);
+/// Counts successful swap-chain presents, including those Streamline reports.
+pub(crate) fn presented(count: u32) {
+    PRESENTS.fetch_add(u64::from(count), Ordering::Relaxed);
 }
 
 /// The frame line's figures of its last second, as f32 bits (NaN before

@@ -1251,6 +1251,15 @@ pub(crate) fn asked(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>)
 /// kernel just reported. `None` if the memory is not write-watched (nor,
 /// with `guarded`, view memory, which is then guarded).
 pub(crate) fn writes(start: usize, end: usize, guarded: bool) -> Option<(u64, Vec<(usize, u64)>)> {
+    writes_inner(start, end, guarded, true)
+}
+
+/// A producer seal cannot reuse an earlier submission's cached observation.
+pub(crate) fn fresh_writes(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>)> {
+    writes_inner(start, end, false, false)
+}
+
+fn writes_inner(start: usize, end: usize, guarded: bool, allow_ahead: bool) -> Option<(u64, Vec<(usize, u64)>)> {
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
     // Asked ahead with the submission's other ranges: the journal has it.
     // (The standing number changes only with the journal held alone, so its
@@ -1264,7 +1273,7 @@ pub(crate) fn writes(start: usize, end: usize, guarded: bool) -> Option<(u64, Ve
         let held = j.notes.hold(shards_of(first, last), false);
         (next_asking(), held.range(first, last))
     };
-    if let Some(known) = ahead(&journal()) {
+    if allow_ahead && let Some(known) = ahead(&journal()) {
         return Some(known);
     }
     // Read-only since an asking noted it: the bits first, then the journal.
@@ -1285,7 +1294,7 @@ pub(crate) fn writes(start: usize, end: usize, guarded: bool) -> Option<(u64, Ve
     // Asked, and the answer noted, with the range held: nothing else asks
     // about any of it in between.
     let _range = Asking::hold(first, last);
-    if let Some(known) = ahead(&journal()) {
+    if allow_ahead && let Some(known) = ahead(&journal()) {
         return Some(known);
     }
     let mut guards_asked = false;
@@ -3224,6 +3233,7 @@ fn unguard(g: &Guards, blocks: &[usize]) {
 /// The runtime calls it (as `kernel_will_write`) before the title's kernel
 /// reads into its own memory.
 pub fn writing(at: usize, len: usize) {
+    crate::upload_feed::invalidate(at, len);
     crate::finals::written(at, len);
     // The length is the title's (`fread`'s size times count, saturated).
     let last = at.saturating_add(len).div_ceil(BLOCK);
@@ -3252,6 +3262,7 @@ pub struct KernelWrite(usize, usize);
 /// write fail (the kernel does not fault into our handler): a read cut
 /// short, which the title takes for what the file holds.
 pub fn kernel_writing(at: usize, len: usize) -> KernelWrite {
+    crate::upload_feed::invalidate(at, len);
     crate::finals::written(at, len);
     let (first, last) = (at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));
     {
@@ -3332,6 +3343,7 @@ pub(crate) static WRITTEN: [std::sync::atomic::AtomicU64; 4] = [const { std::syn
 /// takes the guards' lock, then, alone, the lock of the ranges kept for
 /// the texture pass.
 pub fn title_memory_written(at: usize, len: usize, pages: bool) {
+    crate::upload_feed::invalidate(at, len);
     crate::finals::written(at, len);
     use std::sync::atomic::Ordering::Relaxed;
     if len == 0 {
@@ -4016,6 +4028,28 @@ mod tests {
         MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
     };
     const MEM_WRITE_WATCH: u32 = 0x20_0000;
+
+    #[test]
+    fn producer_and_consumer_fresh_watches_detect_a_late_upload_write() {
+        // SAFETY: a fresh write-watched allocation, freed after the final query.
+        let ptr = unsafe {
+            VirtualAlloc(
+                std::ptr::null(), PAGE, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE,
+            )
+        };
+        assert!(!ptr.is_null());
+        let start = ptr as usize;
+        // SAFETY: both stores address the owned allocation.
+        unsafe { ptr.cast::<u8>().write_volatile(1) };
+        let (sealed, _) = fresh_writes(start, start + PAGE).unwrap();
+        let (unchanged, before) = fresh_writes(start, start + PAGE).unwrap();
+        assert!(unchanged > sealed);
+        assert!(before.iter().all(|&(_, version)| version <= sealed));
+        unsafe { ptr.cast::<u8>().write_volatile(2) };
+        let (_, after) = fresh_writes(start, start + PAGE).unwrap();
+        assert!(after.iter().any(|&(page, version)| page == start / PAGE && version > sealed));
+        assert_ne!(unsafe { VirtualFree(ptr, 0, MEM_RELEASE) }, 0);
+    }
 
     #[test]
     fn written_pages_are_reported_to_every_asker() {

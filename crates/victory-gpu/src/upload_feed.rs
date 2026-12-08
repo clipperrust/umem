@@ -1,4 +1,4 @@
-//! Validates CPU write snapshots against one ordinary command-list upload arena.
+//! Tracks one ordinary command-list upload arena and its close-time snapshots.
 
 use std::ops::Range;
 
@@ -24,10 +24,37 @@ impl Default for Reads {
     }
 }
 
+impl Reads {
+    #[cfg(windows)]
+    pub(crate) fn include(&mut self, other: &Self) {
+        self.changed |= other.changed;
+        let mut seen = other.seen;
+        while seen != 0 {
+            let i = seen.trailing_zeros() as usize;
+            let bit = 1 << i;
+            seen &= !bit;
+            if self.seen & bit == 0 {
+                self.seen |= bit;
+                self.generations[i] = other.generations[i];
+            } else if self.generations[i] != other.generations[i] {
+                self.changed |= bit;
+            }
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    fn names(&self, i: usize, generation: u64) -> bool {
+        let bit = 1 << i;
+        self.seen & bit != 0 && self.changed & bit == 0 && self.generations[i] == generation
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Block {
     generation: u64,
     last_use: u64,
+    sealed_at: u64,
+    reusable: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -56,6 +83,12 @@ struct Stats {
     dropped_notice_history: u64,
     refreshes: u64,
     refresh_us: u64,
+    #[cfg(windows)]
+    live_bytes: u64,
+    #[cfg(windows)]
+    live_ranges: u64,
+    #[cfg(windows)]
+    live_fallback_ranges: u64,
 }
 
 #[derive(Default)]
@@ -118,6 +151,8 @@ struct Arena {
     notices: Notices,
     snapshot: Box<[u8]>,
     known: Notices,
+    #[cfg(windows)]
+    submission: Option<Reads>,
 }
 
 impl Arena {
@@ -130,6 +165,8 @@ impl Arena {
             notices: Notices::default(),
             snapshot: vec![0; ARENA_BYTES].into_boxed_slice(),
             known: Notices::default(),
+            #[cfg(windows)]
+            submission: None,
         }
     }
 
@@ -147,8 +184,10 @@ impl Arena {
         self.stats.allocations += 1;
         self.generation += 1;
         for block in &mut self.blocks[Self::blocks(&span)] {
-            self.stats.reused_before_completion += u64::from(block.last_use > completed);
+            block.reusable = block.last_use <= completed;
+            self.stats.reused_before_completion += u64::from(!block.reusable);
             block.generation = self.generation;
+            block.sealed_at = 0;
         }
         self.forget_notices(span);
     }
@@ -158,6 +197,7 @@ impl Arena {
         for block in &mut self.blocks[Self::blocks(&span)] {
             self.stats.released_before_completion += u64::from(block.last_use > completed);
             block.generation = 0;
+            block.sealed_at = 0;
         }
         self.forget_notices(span);
     }
@@ -204,6 +244,7 @@ impl Arena {
         self.stats.write_bytes += span.len() as u64;
         for block in &mut self.blocks[Self::blocks(&span)] {
             block.last_use = block.last_use.max(submission);
+            block.sealed_at = 0;
         }
         let (_, dropped) = self.known.take(span);
         self.stats.dropped_snapshot_history += u64::from(dropped);
@@ -215,6 +256,7 @@ impl Arena {
     }
 
     fn announced(&mut self, span: Range<usize>) {
+        self.invalidate_seal(&span);
         self.stats.notified_bytes += span.len() as u64;
         self.stats.dropped_notice_history += u64::from(self.notices.insert(span));
     }
@@ -230,6 +272,56 @@ impl Arena {
             self.stats.dropped_snapshot_history += u64::from(dropped);
             false
         }
+    }
+
+    fn invalidate_seal(&mut self, span: &Range<usize>) {
+        for block in &mut self.blocks[Self::blocks(span)] {
+            block.sealed_at = 0;
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    fn seal(&mut self, span: &Range<usize>, epoch: u64) {
+        for block in &mut self.blocks[Self::blocks(span)] {
+            block.sealed_at = epoch;
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    fn sealed_bytes(
+        &self,
+        span: Range<usize>,
+        epoch: u64,
+        writes: &[(usize, u64)],
+        reads: &Reads,
+    ) -> Option<&[u8]> {
+        let base_page = self.at / BLOCK_BYTES;
+        if !self
+            .known
+            .overlaps(&span)
+            .iter()
+            .any(|part| part.start <= span.start && part.end >= span.end)
+        {
+            return None;
+        }
+        for i in Self::blocks(&span) {
+            let block = &self.blocks[i];
+            let page = base_page + i;
+            let newest = writes
+                .get(writes.partition_point(|&(p, _)| p < page))
+                .filter(|&&(p, _)| p == page)
+                .map_or(0, |&(_, version)| version);
+            if !block.reusable
+                || block.generation == 0
+                || !reads.names(i, block.generation)
+                || block.sealed_at == 0
+                || block.sealed_at > epoch
+                || newest > block.sealed_at
+            {
+                return None;
+            }
+        }
+        self.snapshot.get(span)
     }
 
     fn staged(&mut self, span: Range<usize>, actual: &[u8]) {
@@ -291,6 +383,65 @@ mod tests {
         assert_eq!(arena.stats.changed_read_blocks, 1);
         assert_eq!(arena.stats.released_before_completion, 1);
         assert_eq!(arena.stats.reused_before_completion, 1);
+    }
+
+    #[test]
+    fn live_feed_requires_full_coverage_and_a_current_seal() {
+        let mut arena = Arena::new(ARENA_BYTES);
+        let block = 0..BLOCK_BYTES;
+        arena.allocate(block, 0);
+        let mut reads = Reads::default();
+        arena.record(&mut reads, 8..24);
+        assert!(arena.snapshot(8..24, |data| {
+            data.fill(0x42);
+            true
+        }));
+        let page = ARENA_BYTES / BLOCK_BYTES;
+        assert!(arena.sealed_bytes(8..24, 11, &[], &reads).is_none());
+        arena.seal(&(8..24), 10);
+        assert_eq!(
+            arena.sealed_bytes(9..20, 11, &[(page, 9)], &reads),
+            Some(&[0x42; 11][..])
+        );
+        assert!(arena.sealed_bytes(0..24, 11, &[], &reads).is_none());
+        assert!(arena.sealed_bytes(8..24, 9, &[], &reads).is_none());
+        assert!(
+            arena
+                .sealed_bytes(8..24, 12, &[(page, 11)], &reads)
+                .is_none()
+        );
+        arena.announced(9..10);
+        assert!(arena.sealed_bytes(8..24, 12, &[], &reads).is_none());
+    }
+
+    #[test]
+    fn live_feed_falls_back_on_gpu_writes_and_reuse_before_retirement() {
+        let mut arena = Arena::new(ARENA_BYTES);
+        let block = 0..BLOCK_BYTES;
+        let data = 0..16;
+        let mut reads = Reads::default();
+        arena.allocate(block.clone(), 0);
+        arena.record(&mut reads, data.clone());
+        arena.snapshot(data.clone(), |_| true);
+        arena.seal(&data, 1);
+        assert!(arena.sealed_bytes(data.clone(), 2, &[], &reads).is_some());
+        arena.declared_write(0..4, 8);
+        assert!(arena.sealed_bytes(data.clone(), 2, &[], &reads).is_none());
+        arena.release(block.clone(), 7);
+        arena.allocate(block.clone(), 7);
+        arena.snapshot(data.clone(), |_| true);
+        arena.seal(&data, 3);
+        assert!(arena.sealed_bytes(data.clone(), 4, &[], &reads).is_none());
+        reads = Reads::default();
+        arena.record(&mut reads, data.clone());
+        assert!(arena.sealed_bytes(data.clone(), 4, &[], &reads).is_none());
+        arena.release(block.clone(), 8);
+        arena.allocate(block, 8);
+        reads = Reads::default();
+        arena.record(&mut reads, data.clone());
+        arena.snapshot(data.clone(), |_| true);
+        arena.seal(&data, 5);
+        assert!(arena.sealed_bytes(data, 6, &[], &reads).is_some());
     }
 
     #[test]

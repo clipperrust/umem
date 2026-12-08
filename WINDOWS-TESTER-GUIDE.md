@@ -152,6 +152,11 @@ Rules for every comparison:
 4. Send both session logs, both screenshots, your GPU model and driver version. The RT log should include `shader replacements loaded` and `shader replaced` as effects appear. Include any `shader replacement unavailable`, `shader replacement refused`, `host pipeline refused`, or dropped-dispatch lines. If the game closes early, send that session log too.
 5. Turn **Hardware ray tracing (tester build)** off after the comparison.
 
+After the hardware RT run succeeds, use **Test hardware ray tracing with
+lower VRAM use** on the same route. Send both reports and note any differences
+in lighting or geometry. Measure peak local VRAM and look for `RT tiled buffer
+backing` with `enabled=true` and any refused spans.
+
 ### Baseline settings
 
 Set these before Test 1 and come back to them after each test. Click **Save options** after any change in Settings.
@@ -228,7 +233,16 @@ These runs use **Series X** at a lower output resolution, so they aren't compare
 | 4c | **PC upscaling → Quality**, **Starting upscaler → FSR** | `04c-fsr-quality.txt` |
 | 4d | As 4c, but **Output resolution → 2560 × 1440** | `04d-fsr-1440p.txt` |
 | 4e | As 4c, plus **Frame generation → AMD FSR (experimental)**. Open and close the map and the pause menu, and switch between FSR and DLSS with **F4** | `04e-fsr-frame-generation.txt` |
-| 4f | **Frame generation → NVIDIA DLSS capability check**. A short run is enough; it records driver support | `04f-dlss-check.txt` |
+| 4f | As 4b, plus **Frame generation → NVIDIA DLSS** at **2×**. Verify Windows hardware-accelerated GPU scheduling is on, then drive, open the map, and minimize/restore | `04f-dlss-frame-generation.txt` |
+
+For 4f, send the session report with the `DLSS Frame Generation Streamline swap chain created`,
+`DLSS Frame Generation reported its first generated frames`, and
+`DLSS Frame Generation interval` lines, or any fallback reason. The F3 performance panel counts rendered frames.
+The F9 overlay shows the Streamline-presented rate in parentheses. The DLSS interval log
+records both the number of eligible game frames and the number Streamline presented.
+On the RTX 4060 the expected selected multiplier is 2×. On an RTX 50 card, repeat at 4× and
+check the selected multiplier. Play with FSR Super Resolution once in the same test to check
+the shared depth and motion inputs.
 
 Note any smearing, ghosting, flicker, missing frames or blurry HUD. Afterwards, set everything back to the baseline settings and run **Prepare graphics** again.
 
@@ -320,6 +334,16 @@ Send the `upload feed check` lines. They report `close_snapshot_bytes`,
 `snapshot_matching_bytes`, `snapshot_mismatched_bytes`, `snapshot_unknown_bytes`,
 and reuse before GPU completion. Use separate runs for this check and GPU pass timing.
 Turn the option back off after saving the report.
+
+#### Try the live upload feed and memory-aware warmup
+
+After the upload check, run **Try the live upload feed** on the same warmed
+route. Send both reports. The live run's `upload feed check` lines show
+`live_staged_bytes` and `live_fallback_ranges`. Note any flicker, missing
+geometry, freeze, or change in stutter. Return to the baseline before
+running **Limit graphics warmup when memory is low**. For that run, compare
+peak commit and p99 frame time and include any `speculative pipeline builds
+deferred under memory pressure` lines.
 
 #### Engine switches the developer may ask for
 

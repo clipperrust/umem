@@ -8,7 +8,12 @@ static TRACKER: Mutex<Option<Arena>> = Mutex::new(None);
 
 fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::switch::on("VICTORY_UPLOAD_FEED_CHECK"))
+    *ON.get_or_init(|| live() || crate::switch::on("VICTORY_UPLOAD_FEED_CHECK"))
+}
+
+pub(crate) fn live() -> bool {
+    static LIVE: OnceLock<bool> = OnceLock::new();
+    *LIVE.get_or_init(|| crate::switch::on("VICTORY_UPLOAD_FEED"))
 }
 
 /// Called only after the existing ordinary shadow registration succeeds.
@@ -22,13 +27,18 @@ pub(crate) fn select(at: usize, bytes: usize) {
         BASE.store(at, Ordering::Release);
         tracing::info!(
             bytes,
-            "upload feed check selected one ordinary upload arena"
+            live = live(),
+            "selected one ordinary upload arena for the upload feed"
         );
     }
 }
 
 pub(crate) fn active() -> bool {
     BASE.load(Ordering::Acquire) != 0
+}
+
+pub(crate) fn is_selected(at: usize, len: u64) -> bool {
+    at != 0 && len == ARENA_BYTES as u64 && BASE.load(Ordering::Acquire) == at && live()
 }
 
 pub(crate) fn tracks(at: usize, len: usize) -> bool {
@@ -88,12 +98,80 @@ pub(crate) fn announced(at: usize, len: usize) {
 
 /// The title closed a command list that owns this CPU-written upload.
 pub(crate) fn closed(at: usize, len: usize) {
+    if !tracks(at, len) {
+        return;
+    }
+    // Start the seal's observation before reading the snapshot. A write
+    // concurrent with this read must receive a newer journal version.
+    // Never hold the feed lock while asking the shared watch.
+    let epoch = if live() {
+        crate::watch::fresh_writes(at, at + len).map_or(0, |(epoch, _)| epoch)
+    } else {
+        0
+    };
     range(at, len, |arena, span| {
         let len = span.len();
-        if read_snapshot(arena, span) {
+        arena.invalidate_seal(&span);
+        if read_snapshot(arena, span.clone()) {
             arena.stats.close_snapshot_bytes += len as u64;
+            arena.seal(&span, epoch);
         }
     });
+}
+
+/// A write through a runtime entry point can bypass the kernel watch.
+pub(crate) fn invalidate(at: usize, len: usize) {
+    if live() && active() {
+        range(at, len, |arena, span| arena.invalidate_seal(&span));
+    }
+}
+
+/// The host submission lock serializes this scope, including work it
+/// distributes to refresh workers.
+pub(crate) struct Submission;
+
+pub(crate) fn begin_submission(reads: Reads) -> Submission {
+    let mut tracker = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(arena) = tracker.as_mut() {
+        debug_assert!(arena.submission.is_none());
+        arena.submission = Some(reads);
+    }
+    Submission
+}
+
+impl Drop for Submission {
+    fn drop(&mut self) {
+        let mut tracker = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(arena) = tracker.as_mut() {
+            arena.submission = None;
+        }
+    }
+}
+
+/// Fill the ordinary staging buffer with a sealed producer snapshot, using
+/// the same dirty ranges and GPU fence path as a normal refresh.
+pub(crate) fn stage_live(
+    at: usize,
+    len: usize,
+    epoch: u64,
+    writes: &[(usize, u64)],
+    copy: impl FnOnce(&[u8]),
+) -> bool {
+    let mut ok = false;
+    range(at, len, |arena, span| {
+        if span.len() == len
+            && let Some(reads) = arena.submission.as_ref()
+            && let Some(bytes) = arena.sealed_bytes(span, epoch, writes, reads)
+        {
+            copy(bytes);
+            arena.stats.live_bytes += len as u64;
+            arena.stats.live_ranges += 1;
+            ok = true;
+        } else {
+            arena.stats.live_fallback_ranges += 1;
+        }
+    });
+    ok
 }
 
 fn read_snapshot(arena: &mut Arena, span: Range<usize>) -> bool {
@@ -156,6 +234,9 @@ pub(crate) fn report() {
         snapshot_unknown_bytes = stats.unknown_bytes,
         dropped_snapshot_history = stats.dropped_snapshot_history,
         dropped_notice_history = stats.dropped_notice_history,
+        live_staged_bytes = stats.live_bytes,
+        live_staged_ranges = stats.live_ranges,
+        live_fallback_ranges = stats.live_fallback_ranges,
         refreshes = stats.refreshes,
         refresh_us = stats.refresh_us,
         completed_submission = crate::host::submissions().1,

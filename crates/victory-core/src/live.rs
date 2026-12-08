@@ -29,6 +29,7 @@ static DLSS_READY: AtomicBool = AtomicBool::new(false);
 static DLSS_WHY: Mutex<String> = Mutex::new(String::new());
 static PRESET: AtomicUsize = AtomicUsize::new(0);
 static JITTER_FLIPPED: AtomicBool = AtomicBool::new(false);
+static DLSS_FG: AtomicU8 = AtomicU8::new(0);
 static PANEL: AtomicBool = AtomicBool::new(false);
 static OPEN: AtomicBool = AtomicBool::new(false);
 static SELECTED: AtomicUsize = AtomicUsize::new(0);
@@ -67,6 +68,15 @@ fn set_upscaler(u: Upscaler) {
     if UPSCALER.swap(code, Relaxed) != code {
         GENERATION.fetch_add(1, Relaxed);
     }
+}
+
+/// Publishes whether the Streamline presentation path is available.
+pub fn dlss_frame_generation_available(available: bool) {
+    DLSS_FG.store(if available { 2 } else { 0 }, Relaxed);
+}
+
+pub fn dlss_frame_generation() -> bool {
+    DLSS_FG.load(Relaxed) == 2
 }
 
 /// The chosen DLSS preset's Streamline number.
@@ -123,7 +133,7 @@ pub struct Row {
     pub selected: bool,
 }
 
-const ROWS: usize = 4;
+const ROWS: usize = 5;
 
 /// The menu's lines as they are now.
 pub fn rows() -> Vec<Row> {
@@ -143,6 +153,11 @@ pub fn rows() -> Vec<Row> {
         ("DLSS preset", preset, dlss),
         ("DLSS jitter", if jitter_flipped() { "flipped".to_owned() } else { "as the game gives it".to_owned() }, dlss),
         ("Performance panel (F3)", if panel() { "on".to_owned() } else { "off".to_owned() }, true),
+        ("DLSS Frame Generation", match DLSS_FG.load(Relaxed) {
+            2 => "on".to_owned(),
+            1 => "off".to_owned(),
+            _ => "select NVIDIA DLSS frame generation in the launcher".to_owned(),
+        }, DLSS_FG.load(Relaxed) != 0),
     ];
     rows.into_iter()
         .enumerate()
@@ -174,6 +189,15 @@ pub fn key(key: Key) -> bool {
                 }
                 3 => {
                     PANEL.fetch_xor(true, Relaxed);
+                }
+                4 => {
+                    if DLSS_FG.fetch_update(Relaxed, Relaxed, |state| match state {
+                        1 => Some(2),
+                        2 => Some(1),
+                        _ => None,
+                    }).is_err() {
+                        return false;
+                    }
                 }
                 _ => return false,
             }
@@ -228,10 +252,20 @@ mod tests {
         key(Key::Right);
         assert!(panel());
         key(Key::Down);
+        assert!(rows()[4].selected);
+        assert!(!key(Key::Right));
+        key(Key::Down);
         assert!(rows()[0].selected);
         toggle_menu();
         assert!(menu_open());
         toggle_menu();
         assert!(!menu_open());
+        key(Key::Up);
+        dlss_frame_generation_available(true);
+        assert!(dlss_frame_generation());
+        assert!(key(Key::Left));
+        assert!(!dlss_frame_generation());
+        dlss_frame_generation_available(false);
+        assert!(!key(Key::Right));
     }
 }

@@ -22,6 +22,7 @@ pub struct Options {
     pub inline_gpu_readback: bool,
     pub adaptive_sweep: bool,
     pub limit_pipeline_stalls: bool,
+    pub pipeline_pressure: bool,
     pub batch_list_recycle: bool,
     pub cache_heap_bindings: bool,
     pub ready_pipelines: String,
@@ -32,11 +33,13 @@ pub struct Options {
     pub umem_prefetch: bool,
     pub umem_ownership: bool,
     pub upload_feed_check: bool,
+    pub upload_feed_live: bool,
     pub gpu_read_only: String,
     pub fsr: String,
     pub upscaler: String,
     pub fsr_frame_generation: bool,
     pub frame_generation: String,
+    pub dlss_fg_multiplier: String,
     pub gpu_only_indirect_budget: bool,
     pub fsr_dir: String,
     pub dlss_dir: String,
@@ -44,6 +47,7 @@ pub struct Options {
     pub output: String,
     pub ray_tracing: bool,
     pub hardware_ray_tracing: bool,
+    pub sparse_ray_tracing: bool,
     pub renderer: bool,
     pub precise_barriers: bool,
     pub textures: bool,
@@ -111,6 +115,7 @@ impl Default for Options {
             inline_gpu_readback: false,
             adaptive_sweep: false,
             limit_pipeline_stalls: false,
+            pipeline_pressure: false,
             batch_list_recycle: true,
             cache_heap_bindings: true,
             ready_pipelines: String::new(),
@@ -121,11 +126,13 @@ impl Default for Options {
             umem_prefetch: false,
             umem_ownership: false,
             upload_feed_check: false,
+            upload_feed_live: false,
             gpu_read_only: "off".into(),
             fsr: String::new(),
             upscaler: String::new(),
             fsr_frame_generation: false,
             frame_generation: String::new(),
+            dlss_fg_multiplier: "2".into(),
             gpu_only_indirect_budget: false,
             fsr_dir: String::new(),
             dlss_dir: String::new(),
@@ -133,6 +140,7 @@ impl Default for Options {
             output: String::new(),
             ray_tracing: false,
             hardware_ray_tracing: false,
+            sparse_ray_tracing: false,
             renderer: false,
             precise_barriers: false,
             textures: false,
@@ -214,6 +222,7 @@ impl Options {
             ),
             ("Starting upscaler", &self.upscaler, &["", "fsr", "dlss"]),
             ("Frame generation", &self.frame_generation, &["", "fsr", "dlss"]),
+            ("DLSS frame multiplier", &self.dlss_fg_multiplier, &["2", "3", "4", "5", "6"]),
             ("Game streaming workers", &self.storage_workers, &["", "2", "4", "8"]),
             ("Identical pipeline reuse", &self.ready_pipelines, &["", "measure", "reuse"]),
             ("Graphics preparation workers", &self.preparation_workers, &["", "1", "2", "4"]),
@@ -341,12 +350,21 @@ impl Options {
         if self.gpu_pass_timing && matches!(action, Action::Play | Action::MemoryTest | Action::Test) {
             environment.insert("VICTORY_GPU_PASS_TIMING".into(), "1".into());
         }
-        if self.upload_feed_check && matches!(action, Action::Play | Action::MemoryTest | Action::Test) {
-            environment.insert("VICTORY_UPLOAD_FEED_CHECK".into(), "1".into());
+        if matches!(action, Action::Play | Action::MemoryTest | Action::Test) {
+            if self.upload_feed_check {
+                environment.insert("VICTORY_UPLOAD_FEED_CHECK".into(), "1".into());
+            }
+            if self.upload_feed_live {
+                environment.insert("VICTORY_UPLOAD_FEED".into(), "1".into());
+            }
+            if self.pipeline_pressure {
+                environment.insert("VICTORY_PIPELINE_PRESSURE".into(), "1".into());
+            }
         }
         for (enabled, switch, value) in [
             (self.ray_tracing && !self.hardware_ray_tracing, "VICTORY_BVH_BUILDER", "1"),
             (self.hardware_ray_tracing, "VICTORY_HOST_RT", "1"),
+            (self.hardware_ray_tracing && self.sparse_ray_tracing, "VICTORY_RT_SPARSE", "1"),
             (self.precise_barriers, "VICTORY_PRECISE_BARRIERS", "1"),
             (self.textures, "VICTORY_BCPACK_CACHE", "1"),
             (!self.residency_priority || safe_mode, "VICTORY_RESIDENCY_PRIORITY", "0"),
@@ -418,6 +436,9 @@ impl Options {
         let frame_generation = self.frame_generation_mode();
         if !frame_generation.is_empty() {
             environment.entry("VICTORY_FRAMEGEN".into()).or_insert_with(|| frame_generation.into());
+        }
+        if environment.get("VICTORY_FRAMEGEN").is_some_and(|mode| mode == "dlss") {
+            environment.entry("VICTORY_DLSS_FG_MULTIPLIER".into()).or_insert_with(|| self.dlss_fg_multiplier.clone());
         }
         for (mode, key) in [
             ("verify", "VICTORY_GPU_RO_CHECK"),

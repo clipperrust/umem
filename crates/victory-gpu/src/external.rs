@@ -24,7 +24,8 @@ impl Recording<'_> {
             return;
         }
         if let (Some(depth), Some(motion)) = (crate::resource::host_copy(depth), crate::resource::host_copy(motion)) {
-            self.0.frame_generation_inputs(crate::framegen::Inputs { depth, motion, camera });
+            let dlss_generation = crate::streamline::fg::capture_temporal(self.0, &depth, &motion, camera);
+            self.0.frame_generation_inputs(crate::framegen::Inputs { depth, motion, camera, dlss_generation });
         }
     }
 

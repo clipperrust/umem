@@ -57,6 +57,27 @@ staging. Shader-discovered raw reads and actual PCIe transfers need separate
 coverage. Refresh time sums the sampled calls across threads. The existing
 shadow path supplies live GPU data during this check.
 
+### Live upload feed trial
+
+`VICTORY_UPLOAD_FEED=1` keeps the diagnostics and uses a close-time snapshot
+for eligible refresh ranges of the selected arena. The producer takes a
+fresh write-watch observation before capturing bytes. Submission asks the
+watch again before using a range and checks the allocation generation,
+coverage, and completion watermark. Explicit CPU and GPU write notices,
+release, and reuse invalidate the seal. Partial ranges without coverage
+and shadows that can preserve GPU stores use the ordinary refresh path.
+The selected arena can request device-local backing below the usual size
+floor on 8 GiB cards. The existing VRAM budget and card-buffer controls
+still apply.
+
+The feed stages immutable bytes into the existing shader-facing shadow's
+upload buffer. Existing dirty-range coalescing and D3D12 submission fences
+order the copies and retire their backing. It uses the existing queue path
+and caps the snapshot at 4 MiB. The session log includes `live_staged_bytes`,
+`live_staged_ranges`, and `live_fallback_ranges`. On hardware, compare CPU
+submission time and uploaded bytes as well as the picture. The extra watch
+at close and dense uploads within dirty spans can offset the saved diff work.
+
 ## Large graphics buffer trial
 
 `VICTORY_UMEM_LARGE_BUFFERS=1` enables an independent trial in

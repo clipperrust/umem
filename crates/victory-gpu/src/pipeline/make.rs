@@ -556,6 +556,7 @@ fn screens_first() -> bool {
 
 /// Pipelines queued and not made yet.
 static WAITING: AtomicU64 = AtomicU64::new(0);
+static WARMUP_DEFERRED: AtomicU64 = AtomicU64::new(0);
 
 /// Pipelines queued and not made yet (for the frame line).
 pub(crate) fn waiting() -> u64 {
@@ -600,6 +601,10 @@ pub(crate) fn early(p: &Arc<Pending>) {
         return;
     }
     if !p.shaders.is_empty() && (p.scene_input || super::library::wanted_early(&p.key)) {
+        if !p.scene_input && crate::residency::defer_speculative_pipelines() {
+            WARMUP_DEFERRED.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         super::library::EARLY.fetch_add(1, Ordering::Relaxed);
         start(p, if p.scene_input { REQUESTED } else { EARLY });
     }
@@ -755,6 +760,19 @@ impl Queue {
         Some(prev == NOT_QUEUED)
     }
 
+    /// Forget queued starts nobody has needed yet. A later request can
+    /// enqueue the pipeline normally. Promoted jobs keep their urgent entry.
+    fn cancel_speculation(&mut self) -> u64 {
+        let mut cancelled = 0;
+        for p in self.early.drain(..).chain(self.slow.drain(..)) {
+            if p.queue_state.load(Ordering::Relaxed) == EARLY {
+                p.queue_state.store(NOT_QUEUED, Ordering::Relaxed);
+                cancelled += 1;
+            }
+        }
+        cancelled
+    }
+
     fn pop(&mut self, screens_only: bool, slow_limit: usize) -> Option<Arc<Pending>> {
         // An early entry can have been promoted and claimed already.
         let unclaimed = |list: &mut VecDeque<Arc<Pending>>| {
@@ -809,6 +827,17 @@ const SCREEN_WORKERS: usize = 2;
 fn next(screens_only: bool) -> Arc<Pending> {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     loop {
+        if !screens_only && crate::residency::defer_speculative_pipelines() {
+            let cancelled = queue.cancel_speculation();
+            if cancelled != 0 {
+                WARMUP_DEFERRED.fetch_add(cancelled, Ordering::Relaxed);
+                if WAITING.fetch_sub(cancelled, Ordering::Relaxed) == cancelled {
+                    drop(queue);
+                    drained();
+                    queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+                }
+            }
+        }
         if let Some(p) = queue.pop(screens_only, slow_limit()) {
             return p;
         }
@@ -921,6 +950,10 @@ fn drained() {
 }
 
 pub(super) fn report_ready_reuse() {
+    let deferred = WARMUP_DEFERRED.swap(0, Ordering::Relaxed);
+    if deferred != 0 {
+        tracing::info!(deferred, "speculative pipeline builds deferred under memory pressure");
+    }
     if reuse_mode() != ReuseMode::Off {
         tracing::info!(
             checked = CHECKED_REUSE.load(Ordering::Relaxed),
@@ -946,6 +979,23 @@ mod tests {
         assert_eq!(worker_count_for(None, 16, true), 8);
         assert_eq!(worker_count_for(None, 24, true), 8);
         assert_eq!(worker_count_for(Some(12), 8, true), 12);
+    }
+
+    #[test]
+    fn pressure_cancels_only_speculation_and_it_can_be_requested_later() {
+        let mut queue = Queue::new();
+        let early = Arc::new(Pending::new(Vec::new(), None));
+        let slow = Arc::new(Pending::new(Vec::new(), None));
+        let requested = Arc::new(Pending::new(Vec::new(), None));
+        assert_eq!(queue.push_as(&early, EARLY, false), Some(true));
+        assert_eq!(queue.push_as(&slow, EARLY, true), Some(true));
+        assert_eq!(queue.push_as(&requested, EARLY, false), Some(true));
+        assert_eq!(queue.push_as(&requested, REQUESTED, false), Some(false));
+        assert_eq!(queue.cancel_speculation(), 2);
+        assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &requested));
+        assert!(queue.pop(false, 1).is_none());
+        assert_eq!(queue.push_as(&slow, REQUESTED, false), Some(true));
+        assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &slow));
     }
 
     /// A first use queues the pipeline and, within the budget, gets the

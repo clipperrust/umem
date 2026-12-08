@@ -57,8 +57,12 @@ pub mod dxgi;
 pub mod external;
 #[cfg(windows)]
 pub mod framegen;
+#[cfg(windows)]
+pub mod streamline;
 #[cfg(any(windows, test))]
 mod framegen_depth;
+#[cfg(any(windows, test))]
+mod fg_projection;
 pub mod fence;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod finals;

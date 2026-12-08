@@ -180,6 +180,16 @@ taken at command-list close and on explicit CPU writes Victory sees. It also
 reports observed GPU use relative to allocation reuse.
 The option defaults to **Off**. [Tester steps](WINDOWS-TESTER-GUIDE.md#check-one-upload-arena)
 
+**Live upload feed (experimental)** (`VICTORY_UPLOAD_FEED=1`) uses verified
+command-list snapshots for one ordinary upload arena. The ordinary upload and
+submission fence paths handle GPU transfer and retirement. Compare with the
+check-only tester run before using the live option.
+
+**Reduce graphics warmup under memory pressure** (`VICTORY_PIPELINE_PRESSURE=1`)
+defers speculative pipeline builds when Windows commit headroom drops to
+4 GiB or less, or the residency controller reports pressure. Draw-requested
+pipelines and opening-scene producers still build on demand.
+
 For a CrossOver install check, run `node build.mjs --cross --crossover` from `launcher/` with the Windows cross-build tools. The resulting `umemVI-CrossOver-Windows-x64-setup.exe` skips the Microsoft WebView2 installer step. The launcher still needs WebView2 installed in the same bottle. To test the engine independently, use the bottle's Run Command to run the installed `victory.exe` with `--version`. [CrossOver guide](https://support.codeweavers.com/en_US/crossover-mac-user-guide)
 When texture caching is enabled, **Prepare graphics** also builds the BCPack
 cache. Import a pipeline list before preparing shaders, or export your own
@@ -476,6 +486,7 @@ right change, F4 closes.
 | DLSS preset | default, J, K (transformer), L, M |
 | DLSS jitter | as the game gives it, or flipped (if DLSS shimmers or smears) |
 | Performance panel (F3) | the numbers in the corner, on or off |
+| DLSS Frame Generation | Toggle it during play when NVIDIA DLSS frame generation was selected at launch |
 
 Under **Frame generation**, the launcher offers experimental **AMD FSR** with Series X PC
 upscaling in SDR. It uses the analytical frame-generation provider from AMD's
@@ -485,12 +496,16 @@ and motion inputs and ordered submission are required. Changing the upscaler
 or its history settings resets interpolation. The log reports preparation
 and generated dispatches.
 
-For a DLSS Frame Generation readiness check on Windows, run Series X with
-PC upscaling and select **NVIDIA DLSS capability check** (`VICTORY_FRAMEGEN=dlss`).
-The session log records which Streamline features
-the adapter and driver support, including a reason when a required feature
-is unavailable. NVIDIA interpolation still needs a Streamline swap chain
-and title-provided camera reprojection and HUD-free scene color.
+**NVIDIA DLSS** (`VICTORY_FRAMEGEN=dlss`) uses Streamline Frame Generation and Reflex
+with Series X PC upscaling in SDR. Use a supported RTX card and enable Windows
+hardware-accelerated GPU scheduling. Either starting upscaler supplies depth and motion.
+The engine captures scene color before the title's HUD composite and skips interpolation
+when the current frame's inputs are unavailable. The session log records the selected
+multiplier, input coverage, and the SDK's presented-frame counts.
+
+| Switch | Effect |
+| --- | --- |
+| `VICTORY_DLSS_FG_MULTIPLIER` | Default 2×. Requests 2–6× and caps the selection to what the NVIDIA GPU and driver report. |
 
 ### Hybrid graphics
 
@@ -672,6 +687,8 @@ processor numbers are not applied (`VICTORY_AFFINITY`).
 | `VICTORY_INPUT_SCRIPT=<path>` | Plays a script of timed pad presses on pad slot 0 (runs nobody plays) |
 | `Alt+Enter`, `VICTORY_DISPLAY_MODE=borderless` | Switch borderless mode live with Alt+Enter or F10. At startup, `VICTORY_DISPLAY_MODE=borderless` is an alias for `VICTORY_BORDERLESS=1`. |
 | `VICTORY_NO_TEARING=1`, `VICTORY_STRETCH=1` | Disable tearing flags on the native swap chain or fill the client window without preserving the picture's aspect ratio. Both switches default off. |
+| `VICTORY_RT_SPARSE=1` | Experimental hardware RT backing. Maps video memory to positions and acceleration-structure buffers as ranges are used. Defaults off. A device without tiled buffer support uses whole buffers. |
+| `VICTORY_SKIP_EMPTY_LISTS=1` | Skip untouched host command lists while preserving deferred work and queue signals. Defaults off. Detailed GPU timing and frame capture submit every list. |
 | `VICTORY_HEAP_FIRST_LANE=0` | On AMD (on by default there): heap indices are read as one value per wave before their handle is made, against the RX 6000 "device removed" seconds into the world (from larp-amd). `1` turns it on elsewhere |
 | `VICTORY_HOST_RT=1` | Opt in to DXR 1.1 on RTX or RDNA2+. Seven shaders have translator ray-query rules. Another 57 use compiled Larp AMD replacements for shadows, GI and reflections. The session log identifies missing or refused replacements and dropped console BVH walks. Hardware results are untested. |
 | `VICTORY_SHADER_REPLACE` | Uses the compiled `shader-replace` directory beside the executable or in the build tree. The water-tile and tiled-cascade replacements also load with host RT off. Set a directory to test another build or `0` to disable replacements. |
