@@ -25,7 +25,7 @@ impl Default for Reads {
 }
 
 impl Reads {
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     pub(crate) fn include(&mut self, other: &Self) {
         self.changed |= other.changed;
         let mut seen = other.seen;
@@ -442,6 +442,36 @@ mod tests {
         arena.snapshot(data.clone(), |_| true);
         arena.seal(&data, 5);
         assert!(arena.sealed_bytes(data, 6, &[], &reads).is_some());
+    }
+
+    #[test]
+    fn joined_submissions_reject_an_arena_block_with_two_recorded_generations() {
+        let mut arena = Arena::new(ARENA_BYTES);
+        let first = 0..BLOCK_BYTES;
+        let second = BLOCK_BYTES..2 * BLOCK_BYTES;
+        arena.allocate(first.clone(), 0);
+        arena.allocate(second.clone(), 0);
+        let mut early = Reads::default();
+        arena.record(&mut early, 0..16);
+        arena.record(&mut early, BLOCK_BYTES..BLOCK_BYTES + 16);
+        arena.release(first.clone(), 0);
+        arena.allocate(first, 0);
+        let mut late = Reads::default();
+        arena.record(&mut late, 0..16);
+        arena.record(&mut late, BLOCK_BYTES..BLOCK_BYTES + 16);
+
+        arena.snapshot(0..16, |_| true);
+        arena.seal(&(0..16), 1);
+        arena.snapshot(BLOCK_BYTES..BLOCK_BYTES + 16, |_| true);
+        arena.seal(&(BLOCK_BYTES..BLOCK_BYTES + 16), 1);
+        assert!(arena.sealed_bytes(0..16, 2, &[], &late).is_some());
+        early.include(&late);
+        assert!(arena.sealed_bytes(0..16, 2, &[], &early).is_none());
+        assert!(
+            arena
+                .sealed_bytes(BLOCK_BYTES..BLOCK_BYTES + 16, 2, &[], &early)
+                .is_some()
+        );
     }
 
     #[test]

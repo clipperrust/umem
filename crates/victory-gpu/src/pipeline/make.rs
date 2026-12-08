@@ -23,11 +23,12 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
+use super::warm_residency::WarmResidency;
 
 /// What a host pipeline is made from, and the host pipeline once made.
 pub(crate) struct Pending {
@@ -37,6 +38,8 @@ pub(crate) struct Pending {
     /// Taken by a worker from [`Queue::slow`].
     was_slow: AtomicBool,
     made: OnceLock<Option<Made>>,
+    /// A recording or synchronous caller needs this result.
+    needed: AtomicBool,
     /// What identifies it across runs (shader containers and state), and
     /// whether a draw or dispatch has requested it yet.
     key: String,
@@ -56,6 +59,33 @@ enum Made {
     Own(HostPipeline),
     // Only an owner is cached, so aliases never form a chain.
     Reused(Arc<Pending>),
+}
+
+struct WarmPipeline {
+    owner: Weak<Pending>,
+    host: HostPipeline,
+}
+
+static WARM: Mutex<WarmResidency<WarmPipeline>> = Mutex::new(WarmResidency::new());
+static WARM_CLAIMED: AtomicU64 = AtomicU64::new(0);
+static WARM_RELEASED: AtomicU64 = AtomicU64::new(0);
+
+/// The warm result has never been published to a command list. Return its
+/// owner to the idle state so a later use can reload or rebuild it.
+fn return_to_idle(warm: &WarmPipeline) {
+    if let Some(p) = warm.owner.upgrade() {
+        p.queue_state.store(NOT_QUEUED, Ordering::Relaxed);
+    }
+}
+
+pub(super) fn trim_unused_warm_pipelines() {
+    let released = {
+        let mut warm = WARM.lock().unwrap_or_else(|e| e.into_inner());
+        warm.drain().inspect(return_to_idle).collect::<Vec<_>>()
+    };
+    WARM_RELEASED.fetch_add(released.len() as u64, Ordering::Relaxed);
+    // Driver objects are released outside the cache lock.
+    drop(released);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -163,6 +193,7 @@ impl Pending {
             queue_state: AtomicU8::new(NOT_QUEUED),
             was_slow: AtomicBool::new(false),
             made: OnceLock::new(),
+            needed: AtomicBool::new(false),
             key: key.finalize().to_hex()[..32].to_owned(),
             used: AtomicBool::new(false),
         }
@@ -209,7 +240,50 @@ impl Pending {
         }
     }
 
-    fn make(self: &Arc<Self>) {
+    fn claim_warm(&self) {
+        if self.made.get().is_some() || !crate::residency::pipeline_pressure_enabled() {
+            return;
+        }
+        self.needed.store(true, Ordering::Relaxed);
+        let claimed = {
+            let mut warm = WARM.lock().unwrap_or_else(|e| e.into_inner());
+            warm.take(std::ptr::from_ref(self) as usize).is_some_and(|entry| {
+                self.made.set(Some(Made::Own(entry.host))).is_ok()
+            })
+        };
+        if claimed {
+            WARM_CLAIMED.fetch_add(1, Ordering::Relaxed);
+            notify_ready();
+        }
+    }
+
+    fn park_warm(self: &Arc<Self>, host: HostPipeline) -> Option<HostPipeline> {
+        let discard = {
+            let mut warm = WARM.lock().unwrap_or_else(|e| e.into_inner());
+            // The first requester takes this same lock before starting or
+            // waiting for work. Never park its result after that handoff.
+            if self.needed.load(Ordering::Relaxed) || self.made.get().is_some() {
+                return Some(host);
+            }
+            let entry = WarmPipeline { owner: Arc::downgrade(self), host };
+            let discard = if crate::residency::defer_speculative_pipelines() {
+                Some(entry)
+            } else {
+                warm.keep(Arc::as_ptr(self) as usize, entry)
+            };
+            if let Some(discard) = &discard {
+                return_to_idle(discard);
+            }
+            discard
+        };
+        if discard.is_some() {
+            WARM_RELEASED.fetch_add(1, Ordering::Relaxed);
+        }
+        drop(discard);
+        None
+    }
+
+    fn make(self: &Arc<Self>, can_park: bool) {
         // Not through `OnceLock::get_or_init`: a worker the driver's compiler
         // crashed under stays inside the call for good (see [`guard_start`]),
         // and anyone else asking would wait for it forever.
@@ -256,12 +330,17 @@ impl Pending {
                     }
                 }
             } else {
+                let made = match made {
+                    Some(Made::Own(host)) if can_park => match self.park_warm(host) {
+                        Some(host) => Some(Made::Own(host)),
+                        None => return,
+                    },
+                    made => made,
+                };
                 let _ = self.made.set(made);
             }
         }
-        let (lock, done) = &DONE;
-        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-        done.notify_all();
+        notify_ready();
     }
 }
 
@@ -523,6 +602,12 @@ pub(crate) fn hashes(p: &Pending) -> String {
 /// Signalled whenever a worker has made a pipeline.
 static DONE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 
+fn notify_ready() {
+    let (lock, done) = &DONE;
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    done.notify_all();
+}
+
 /// Waiting allowed per title frame, over all threads.
 fn wait_budget() -> Duration {
     static BUDGET: OnceLock<Duration> = OnceLock::new();
@@ -577,8 +662,11 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         super::library::note_used(&p.key);
     }
     if p.made.get().is_none() {
-        start(p, REQUESTED);
-        wait(p, crate::frame::current());
+        p.claim_warm();
+        if p.made.get().is_none() {
+            start(p, REQUESTED);
+            wait(p, crate::frame::current());
+        }
     }
     p.host_pipeline()
 }
@@ -589,7 +677,8 @@ pub(crate) fn now(p: &Arc<Pending>) -> bool {
     if p.left_out.is_some() {
         return false;
     }
-    p.make();
+    p.claim_warm();
+    p.make(false);
     p.made.get().is_some_and(|made| made.is_some())
 }
 
@@ -778,18 +867,20 @@ impl Queue {
         let unclaimed = |list: &mut VecDeque<Arc<Pending>>| {
             std::iter::from_fn(|| list.pop_front()).find(|p| p.queue_state.load(Ordering::Relaxed) == EARLY)
         };
+        let mut was_slow = false;
         let mut p = self.screen.pop_front();
         if p.is_none() && !screens_only {
             p = self.requested.pop_front().or_else(|| unclaimed(&mut self.early));
             if p.is_none() && self.slow_now < slow_limit {
                 p = unclaimed(&mut self.slow);
-                if let Some(p) = &p {
-                    p.was_slow.store(true, Ordering::Relaxed);
+                if p.is_some() {
+                    was_slow = true;
                     self.slow_now += 1;
                 }
             }
         }
         let p = p?;
+        p.was_slow.store(was_slow, Ordering::Relaxed);
         p.queue_state.store(MAKING, Ordering::Relaxed);
         Some(p)
     }
@@ -806,7 +897,7 @@ fn start(p: &Arc<Pending>, priority: u8) {
     }
     if !workers() {
         if p.queue_state.swap(MAKING, Ordering::Relaxed) == NOT_QUEUED {
-            p.make();
+            p.make(false);
         }
         return;
     }
@@ -904,13 +995,16 @@ fn spawn_worker(screens_only: bool) -> bool {
             }
             loop {
                 let p = next(screens_only);
+                let was_slow = p.was_slow.load(Ordering::Relaxed);
+                let can_park = crate::residency::pipeline_pressure_enabled()
+                    && p.graphics.is_some() && !p.screen && !p.ray_consumer && !p.is_builder;
                 {
                     // (If the compiler crashes in here this thread never
                     // returns: `lost` does what follows for it.)
                     let _compile = Compile::begin(slot, &p, screens_only);
-                    p.make();
+                    p.make(can_park);
                 }
-                if p.was_slow.load(Ordering::Relaxed) {
+                if was_slow {
                     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
                     queue.slow_now -= 1;
                     AVAILABLE.notify_all();
@@ -953,6 +1047,11 @@ pub(super) fn report_ready_reuse() {
     let deferred = WARMUP_DEFERRED.swap(0, Ordering::Relaxed);
     if deferred != 0 {
         tracing::info!(deferred, "speculative pipeline builds deferred under memory pressure");
+    }
+    let warm_claimed = WARM_CLAIMED.swap(0, Ordering::Relaxed);
+    let warm_released = WARM_RELEASED.swap(0, Ordering::Relaxed);
+    if warm_claimed != 0 || warm_released != 0 {
+        tracing::info!(warm_claimed, warm_released, "speculative pipeline residency");
     }
     if reuse_mode() != ReuseMode::Off {
         tracing::info!(
@@ -1020,7 +1119,7 @@ mod tests {
         bad_keys(|keys| keys.insert(p.key.clone()));
         let before = SKIPPED_BAD.load(Ordering::Relaxed);
         let p = Arc::new(p);
-        p.make();
+        p.make(false);
         assert!(matches!(p.made.get(), Some(None)));
         assert!(SKIPPED_BAD.load(Ordering::Relaxed) > before);
     }

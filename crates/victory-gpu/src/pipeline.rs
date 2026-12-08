@@ -920,6 +920,8 @@ mod library;
 #[cfg(windows)]
 pub(crate) mod make;
 #[cfg(any(windows, test))]
+mod warm_residency;
+#[cfg(any(windows, test))]
 mod reuse;
 
 /// Lets the pipeline library's mapped file go from memory when no pipeline
@@ -949,6 +951,11 @@ pub fn save_pipeline_cache() {
     make::report_ready_reuse();
     library::save(true);
     known::flush();
+}
+
+#[cfg(windows)]
+pub(crate) fn trim_unused_warm_pipelines() {
+    make::trim_unused_warm_pipelines();
 }
 
 /// Host pipelines made, loaded from the cache, and queued to be made (the

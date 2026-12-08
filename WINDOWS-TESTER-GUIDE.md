@@ -342,8 +342,9 @@ route. Send both reports. The live run's `upload feed check` lines show
 `live_staged_bytes` and `live_fallback_ranges`. Note any flicker, missing
 geometry, freeze, or change in stutter. Return to the baseline before
 running **Limit graphics warmup when memory is low**. For that run, compare
-peak commit and p99 frame time and include any `speculative pipeline builds
-deferred under memory pressure` lines.
+peak commit and p99 frame time. Include the `speculative pipeline builds
+deferred under memory pressure` and `speculative pipeline residency` lines.
+Keep **Identical pipeline reuse** off to test release of unused warm results.
 
 #### Engine switches the developer may ask for
 

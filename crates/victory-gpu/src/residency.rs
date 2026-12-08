@@ -148,10 +148,14 @@ pub(crate) fn allow_staging_growth(bake: bool) -> bool {
     has_growth_reserve(sample_commit(now), bake)
 }
 
+pub(crate) fn pipeline_pressure_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_PIPELINE_PRESSURE"))
+}
+
 /// Speculative pipelines share the process budget with texture staging.
 pub(crate) fn defer_speculative_pipelines() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    if !*ON.get_or_init(|| crate::switch::on("VICTORY_PIPELINE_PRESSURE")) {
+    if !pipeline_pressure_enabled() {
         return false;
     }
     let now = crate::host::coarse_ms();
@@ -181,6 +185,9 @@ fn next_pressure(was: bool, physical: u64, commit: u64) -> bool {
 /// Called by the once-per-second submission sweep. A failed sample keeps the last good state.
 pub(crate) fn refresh() {
     keep_reserve();
+    if defer_speculative_pipelines() {
+        crate::pipeline::trim_unused_warm_pipelines();
+    }
     if !on() {
         return;
     }

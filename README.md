@@ -187,8 +187,11 @@ check-only tester run before using the live option.
 
 **Reduce graphics warmup under memory pressure** (`VICTORY_PIPELINE_PRESSURE=1`)
 defers speculative pipeline builds when Windows commit headroom drops to
-4 GiB or less, or the residency controller reports pressure. Draw-requested
-pipelines and opening-scene producers still build on demand.
+4 GiB or less, or the residency controller reports pressure. With exact
+pipeline reuse off, it keeps up to 64 warmed graphics pipelines that have
+yet to be requested and releases them under pressure. Claimed pipelines and
+opening-scene producers keep their normal lifetimes. The session log reports
+warm results claimed and released.
 
 For a CrossOver install check, run `node build.mjs --cross --crossover` from `launcher/` with the Windows cross-build tools. The resulting `umemVI-CrossOver-Windows-x64-setup.exe` skips the Microsoft WebView2 installer step. The launcher still needs WebView2 installed in the same bottle. To test the engine independently, use the bottle's Run Command to run the installed `victory.exe` with `--version`. [CrossOver guide](https://support.codeweavers.com/en_US/crossover-mac-user-guide)
 When texture caching is enabled, **Prepare graphics** also builds the BCPack

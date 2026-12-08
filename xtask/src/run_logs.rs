@@ -57,6 +57,7 @@ struct Run {
     ownership_stopped: bool,
     upload_feed: [Option<f64>; 4],
     deferred_pipeline_builds: Option<f64>,
+    speculative_pipeline_residency: [Option<f64>; 2],
 }
 
 struct OwnershipSample {
@@ -237,6 +238,15 @@ fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
             && let Some(deferred) = field(sample, "deferred")
         {
             *run.deferred_pipeline_builds.get_or_insert(0.0) += deferred;
+        }
+        if let Some((_, sample)) = line.split_once("speculative pipeline residency ") {
+            for (total, field_name) in run.speculative_pipeline_residency.iter_mut()
+                .zip(["warm_claimed", "warm_released"])
+            {
+                if let Some(count) = field(sample, field_name) {
+                    *total.get_or_insert(0.0) += count;
+                }
+            }
         }
         if line.contains("GPU cleanup sweep timing enabled") {
             run.forced_sweep_recording = true;
@@ -444,7 +454,8 @@ fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
             || run.ownership.is_some()
             || run.ownership_stopped
             || run.upload_feed.iter().any(Option::is_some)
-            || run.deferred_pipeline_builds.is_some(),
+            || run.deferred_pipeline_builds.is_some()
+            || run.speculative_pipeline_residency.iter().any(Option::is_some),
         "no frame, memory or placement measurements found"
     );
     run.intervals_ms.sort_unstable_by(f64::total_cmp);
@@ -480,7 +491,7 @@ fn percentile(sorted: &[f64], percent: usize) -> Option<f64> {
 }
 
 impl Run {
-    fn metrics(&self) -> [(&'static str, Option<f64>); 38] {
+    fn metrics(&self) -> [(&'static str, Option<f64>); 40] {
         let sweep_recorded = self.forced_sweep_recording || self.forced_sweeps != 0;
         [
             (
@@ -545,6 +556,8 @@ impl Run {
             ("Selected arena live ranges", self.upload_feed[2]),
             ("Selected arena fallback ranges", self.upload_feed[3]),
             ("Deferred speculative pipeline builds", self.deferred_pipeline_builds),
+            ("Claimed speculative pipelines", self.speculative_pipeline_residency[0]),
+            ("Released speculative pipelines", self.speculative_pipeline_residency[1]),
             ("UMEM large shared trial (MiB)", self.largest_shared_trial),
             ("Peak tracked host copies (MiB)", self.copy_bytes_peak),
             (
@@ -699,10 +712,13 @@ mod tests {
             "INFO upload feed check baseline_staged_bytes=1048576 live_staged_bytes=2097152 live_staged_ranges=3 live_fallback_ranges=1\n",
             "INFO speculative pipeline builds deferred under memory pressure deferred=5\n",
             "INFO speculative pipeline builds deferred under memory pressure deferred=2\n",
+            "INFO speculative pipeline residency warm_claimed=2 warm_released=4\n",
+            "INFO speculative pipeline residency warm_claimed=0 warm_released=1\n",
         );
         let run = summarize(log.as_bytes(), 0).unwrap();
         assert_eq!(run.upload_feed, [Some(1_048_576.0), Some(2_097_152.0), Some(3.0), Some(1.0)]);
         assert_eq!(run.deferred_pipeline_builds, Some(7.0));
+        assert_eq!(run.speculative_pipeline_residency, [Some(2.0), Some(5.0)]);
     }
 
     #[test]
