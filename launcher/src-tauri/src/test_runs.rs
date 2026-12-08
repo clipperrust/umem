@@ -248,5 +248,16 @@ mod tests {
         assert_eq!(streaming.remove("VICTORY_PIPELINE_RESERVE_WORKER").as_deref(), Some("1"));
         assert_eq!(streaming.remove("VICTORY_PIPELINE_SAVE_ON_EXIT").as_deref(), Some("1"));
         assert_eq!(baseline, streaming);
+        for (id, switch, value) in [
+            ("stream-reserve-worker", "VICTORY_PIPELINE_RESERVE_WORKER", "1"),
+            ("stream-save-on-exit", "VICTORY_PIPELINE_SAVE_ON_EXIT", "1"),
+            ("stream-workers-two", "VICTORY_DSTORAGE_WORKERS", "2"),
+            ("16-streaming-workers", "VICTORY_DSTORAGE_WORKERS", "4"),
+            ("stream-fresh-scratch", "VICTORY_DSTORAGE_REUSE_SCRATCH", "0"),
+        ] {
+            let mut candidate = environment(id);
+            assert_eq!(candidate.remove(switch).as_deref(), Some(value), "{id}");
+            assert_eq!(baseline, candidate, "{id} changed other settings");
+        }
     }
 }

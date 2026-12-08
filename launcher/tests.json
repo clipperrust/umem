@@ -51,6 +51,51 @@
     ]
   },
   {
+    "title": "Tune stutter and streaming",
+    "cases": [
+      {
+        "id": "stream-reserve-worker",
+        "title": "Test 4 · Reserve a compiler for gameplay",
+        "instructions": "Repeat Test 2 on the same warmed route. This applies only the compiler reservation from Test 3. Compare the longest pipeline wait and p99 frame time.",
+        "settings": {
+          "more": "VICTORY_PIPELINE_RESERVE_WORKER=1"
+        }
+      },
+      {
+        "id": "stream-save-on-exit",
+        "title": "Test 5 · Save the graphics cache on exit",
+        "instructions": "Repeat Test 2. This applies only the cache write change from Test 3. Note stutters while driving and how long it takes the game to close normally.",
+        "settings": {
+          "more": "VICTORY_PIPELINE_SAVE_ON_EXIT=1"
+        }
+      },
+      {
+        "id": "stream-workers-two",
+        "title": "Test 6 · Up to two streaming workers",
+        "instructions": "Use the same SSD and route as Test 2. Compare with Test 7. Watch for late textures and check storage queue delays and p99 frame time.",
+        "settings": {
+          "storageWorkers": "2"
+        }
+      },
+      {
+        "id": "16-streaming-workers",
+        "title": "Test 7 · Up to four streaming workers",
+        "instructions": "Repeat Test 6 on the same SSD. Compare both with Test 2 to see whether either limit reduces stutter without delaying textures.",
+        "settings": {
+          "storageWorkers": "4"
+        }
+      },
+      {
+        "id": "stream-fresh-scratch",
+        "title": "Test 8 · Allocate fresh streaming buffers",
+        "instructions": "Repeat Test 2 with streaming buffer reuse turned off. Compare storage delays and peak memory. Test 2 uses the normal bounded buffer pool.",
+        "settings": {
+          "more": "VICTORY_DSTORAGE_REUSE_SCRATCH=0"
+        }
+      }
+    ]
+  },
+  {
     "title": "Stability (automatic)",
     "sequence": true,
     "cases": [
@@ -464,14 +509,6 @@
         "instructions": "Check for geometry or texture changes.",
         "settings": {
           "cacheHeapBindings": true
-        }
-      },
-      {
-        "id": "16-streaming-workers",
-        "title": "Use four streaming workers",
-        "instructions": "Use the same external SSD and route. Watch for loading delays and late textures.",
-        "settings": {
-          "storageWorkers": "4"
         }
       },
       {

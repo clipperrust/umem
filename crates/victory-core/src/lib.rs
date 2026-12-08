@@ -17,6 +17,7 @@ pub mod logging;
 pub mod pad;
 pub mod policy;
 pub mod reserve;
+pub mod run_logs;
 pub mod workers;
 
 pub use config::Config;

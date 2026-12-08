@@ -164,6 +164,10 @@ Use **Extra engine switches** for other documented `VICTORY_*` settings.
 
 **Record a play test** keeps the selected play settings and records installed RAM, per-second process and system memory, Windows paging rates when available, frame intervals, and periodic memory maps. It also records active page-file capacity and usage at startup and normal shutdown. The paging counters cover the whole PC. Enable **Allocator tracing** for a separate run that includes allocation lifetimes. Use `cargo xtask compare-runs <report-file-or-session-folder>` to summarize the results.
 
+Use **Tools → Tester runs → Compare reports** to compare two saved text
+reports in the launcher. The comparison shows frame intervals, memory use,
+paging, and storage and pipeline waits when available.
+
 The Larp-inspired controls are optional. **Batch completed command lists**
 returns reset, fence-complete lists to the idle pool together.
 **Reuse graphics binding lookups** reuses the stride-table address until the

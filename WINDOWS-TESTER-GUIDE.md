@@ -218,9 +218,19 @@ until the launcher returns before saving the report. Send it with the baseline.
 
 Compare p95 and p99 frame times, the longest sampled pipeline wait, and
 storage request and queue delays. The report also shows scratch allocations
-and reuses. If comparing scratch reuse alone, repeat the baseline with
-`VICTORY_DSTORAGE_REUSE_SCRATCH=0` in **Extra engine switches** and start
-**Record a play test** from Help.
+and reuses. Use **Tools → Tester runs → Compare reports** and choose the
+two saved text reports. It works on the Mac launcher preview with reports
+copied from Windows.
+
+Choose from **Tune stutter and streaming** if you want to isolate a change.
+
+| Run | Compare against | What to look for |
+| --- | --- | --- |
+| Test 4 · Reserve a compiler for gameplay | Test 2 | Shorter pipeline waits and p99 frame intervals |
+| Test 5 · Save the graphics cache on exit | Test 2 | Fewer pauses while driving and how long quitting takes |
+| Test 6 · Up to two streaming workers | Test 2 and Test 7 | Shorter storage queues and textures arriving on time |
+| Test 7 · Up to four streaming workers | Test 2 and Test 6 | Shorter storage queues and textures arriving on time |
+| Test 8 · Allocate fresh streaming buffers | Test 2 | Storage latency and peak memory with reuse disabled |
 
 ### Test 3. Faster frames
 

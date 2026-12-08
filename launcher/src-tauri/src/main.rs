@@ -145,6 +145,37 @@ async fn save_problem_report(
 }
 
 #[tauri::command]
+async fn compare_play_reports(
+    window: WebviewWindow,
+) -> Result<Option<victory_core::run_logs::PlayComparison>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let pick = |title| {
+            window
+                .app_handle()
+                .dialog()
+                .file()
+                .set_title(title)
+                .set_parent(&window)
+                .add_filter("umemVI text report", &["txt"])
+                .blocking_pick_file()
+                .map(|file| file.into_path().map_err(|error| error.to_string()))
+                .transpose()
+        };
+        let Some(baseline) = pick("Choose the baseline report")? else {
+            return Ok(None);
+        };
+        let Some(candidate) = pick("Choose the report to compare")? else {
+            return Ok(None);
+        };
+        victory_core::run_logs::compare_play_reports(&baseline, &candidate)
+            .map(Some)
+            .map_err(message)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn choose_upscaler_folder(
     window: WebviewWindow,
     dlss: bool,
@@ -299,6 +330,7 @@ fn main() {
             save_play_profile,
             play_profile_info,
             save_problem_report,
+            compare_play_reports,
             choose_upscaler_folder,
             transfer_pipeline_list,
             compare_gpu_waits,
