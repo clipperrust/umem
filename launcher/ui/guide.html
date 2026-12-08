@@ -56,7 +56,7 @@
           <p>Open <strong>Tester runs</strong> under <strong>Tools</strong>. Choose a common preset or use <strong>Find a test</strong>. Read the instructions and click <strong>Start test</strong>. Use the same save, route, camera, and in-game settings for each comparison.</p>
         </header>
         <div class="guide-scenarios">
-          <article><h3>Startup and baseline</h3><p>Use <strong>Check the game opens</strong> to reach the open world. Then use <strong>Record the Series S baseline</strong> for a ten-minute reference run. Repeat that drive with <strong>Check streaming and stutter</strong> and save both reports.</p></article>
+          <article><h3>Tests 1–3</h3><p><strong>Test 1</strong> checks whether the save opens. <strong>Test 2</strong> records a ten-minute Series S drive. Repeat that drive in <strong>Test 3</strong> to compare streaming and stutter. Each test applies its own settings for that run.</p></article>
           <article><h3>Stability (automatic)</h3><p>Set <strong>Minutes per step</strong> (30 by default) and click <strong>Run all stability steps</strong>. Load the same save each time. The launcher advances after a timeout or crash and writes a summary. The first three steps leave off the F10 menu and mouse hooks. The hardware RT step requires DXR 1.1.</p></article>
           <article><h3>Frame-time comparisons</h3><p>Compare one change per run with the Series S reference. Check stutter and visual changes as well as average FPS. Run <strong>Verify read-only GPU memory</strong> before its Optimize preset.</p></article>
           <article><h3>Series X upscaling and frame generation</h3><p>Prepare Series X graphics at 1080p, then record its own baseline before trying DLSS or FSR. Keep output resolution fixed when comparing upscalers. Use the frame generation runs separately and watch the HUD, map, and pause menu.</p></article>
@@ -86,7 +86,8 @@
           <h3 id="basics-title">Home screen and Help &amp; tests</h3>
           <dl class="guide-options">
             <div><dt>Choose game folder / Change</dt><dd>Set or replace the saved game folder. Use Change if your files moved or Windows assigned the external drive a different letter.</dd></div>
-            <div><dt>Play / Stop session</dt><dd>Play starts the game with your saved settings. Stop session ends the active game or test after confirmation. On an automatic stability run, it stops the sequence.</dd></div>
+            <div><dt>Play / Stop session</dt><dd>Play starts the game with the selected play preset. Stop session ends the active game or test after confirmation. On an automatic stability run, it stops the sequence.</dd></div>
+            <div><dt>Play preset</dt><dd><strong>Automatic</strong> checks your RAM, graphics memory and CPU before launch. <strong>Low memory</strong> uses Series S with a smaller memory budget. <strong>Balanced</strong> uses Series S with the standard budget. <strong>Higher detail</strong> uses Series X at 1080p. Pick <strong>Custom settings</strong> to use saved graphics and performance options.</dd></div>
             <div><dt>Show advanced tools / Hide advanced tools</dt><dd>Shows or hides detailed tests and session folders on the home screen until you close the launcher.</dd></div>
             <div><dt>Use less memory</dt><dd>Same setting as Low-memory mode. Keeps less graphics data in memory and does less texture preloading. Try it on a PC with 16 GB of RAM. Watch for late textures.</dd></div>
             <div><dt>Keyboard and mouse</dt><dd>Uses the mouse and keyboard exclusively. Leave it off for controllers, and click inside the game window to capture the mouse when needed.</dd></div>

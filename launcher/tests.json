@@ -10,7 +10,7 @@
       },
       {
         "id": "01-startup",
-        "title": "Check the game opens",
+        "title": "Test 1 · Check the game opens",
         "instructions": "Load your test save. Move about in the open world for a few minutes, then quit from the game menu. Save the report if the game closes early.",
         "action": "play"
       },
@@ -23,12 +23,12 @@
       },
       {
         "id": "02-baseline",
-        "title": "Record the Series S baseline",
+        "title": "Test 2 · Record the Series S baseline",
         "instructions": "Restart Windows before the test. Load your save and play the same open-world route for 10 minutes. Note the start and end points."
       },
       {
         "id": "streaming-route",
-        "title": "Check streaming and stutter",
+        "title": "Test 3 · Check streaming and stutter",
         "instructions": "After recording the baseline, drive the same open-world route for 10 minutes. Keep the same save, graphics settings and storage drive. Note any brief freezes or late textures. Quit from the game menu and save the report.",
         "settings": {
           "more": "VICTORY_PIPELINE_RESERVE_WORKER=1\nVICTORY_PIPELINE_SAVE_ON_EXIT=1"

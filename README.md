@@ -204,6 +204,12 @@ least two general workers. It also enables `VICTORY_PIPELINE_SAVE_ON_EXIT=1`,
 which defers binary cache writes during play until normal exit. Both pipeline
 switches default off. [Tester steps](WINDOWS-TESTER-GUIDE.md#check-streaming-and-stutter)
 
+The home screen's **Play preset** offers **Custom settings**, **Automatic**,
+**Low memory**, **Balanced**, and **Higher detail**. Automatic picks from
+the built-in presets at launch using RAM, dedicated graphics memory, and
+CPU count. It uses Low memory when it cannot identify the GPU on a multi-GPU
+PC. The numbered tester runs apply their fixed settings for each session.
+
 For a CrossOver install check, run `node build.mjs --cross --crossover` from `launcher/` with the Windows cross-build tools. The resulting `umemVI-CrossOver-Windows-x64-setup.exe` skips the Microsoft WebView2 installer step. The launcher still needs WebView2 installed in the same bottle. To test the engine independently, use the bottle's Run Command to run the installed `victory.exe` with `--version`. [CrossOver guide](https://support.codeweavers.com/en_US/crossover-mac-user-guide)
 When texture caching is enabled, **Prepare graphics** also builds the BCPack
 cache. Import a pipeline list before preparing shaders, or export your own

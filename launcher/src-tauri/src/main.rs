@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod options;
+mod play_profiles;
 mod process;
 mod sequence;
 mod session;
@@ -11,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use options::Options;
+use play_profiles::{PlayProfile, ProfileSummary};
 use session::{Action, Launcher, Snapshot};
 use tauri::{AppHandle, Manager, State, WebviewWindow, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
@@ -57,14 +59,15 @@ async fn choose_game(window: WebviewWindow, launcher: LauncherState<'_>) -> Resu
 }
 
 #[tauri::command]
-fn start_action(
+async fn start_action(
     launcher: LauncherState<'_>,
     action: Action,
     safe_mode: bool,
 ) -> Result<(), String> {
-    launcher
-        .inner()
-        .start(action, safe_mode, None)
+    let launcher = Arc::clone(launcher.inner());
+    tauri::async_runtime::spawn_blocking(move || launcher.start(action, safe_mode, None))
+        .await
+        .map_err(|error| error.to_string())?
         .map_err(message)
 }
 
@@ -98,6 +101,19 @@ fn save_options(launcher: LauncherState<'_>, options: Options) -> Result<(), Str
 #[tauri::command]
 fn save_quick_options(launcher: LauncherState<'_>, low_memory: bool, keyboard_mouse: bool) -> Result<(), String> {
     launcher.save_quick_options(low_memory, keyboard_mouse).map_err(message)
+}
+
+#[tauri::command]
+async fn play_profile_info(launcher: LauncherState<'_>) -> Result<ProfileSummary, String> {
+    let options = launcher.options();
+    tauri::async_runtime::spawn_blocking(move || play_profiles::summary(&options))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn save_play_profile(launcher: LauncherState<'_>, profile: PlayProfile) -> Result<(), String> {
+    launcher.save_play_profile(profile).map_err(message)
 }
 
 #[tauri::command]
@@ -280,6 +296,8 @@ fn main() {
             load_options,
             save_options,
             save_quick_options,
+            save_play_profile,
+            play_profile_info,
             save_problem_report,
             choose_upscaler_folder,
             transfer_pipeline_list,

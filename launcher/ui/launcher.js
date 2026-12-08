@@ -17,6 +17,7 @@ const testerCases = new Map();
 let testerGroups = [];
 const quickMemory = byId("quick-memory");
 const quickInput = byId("quick-input");
+const playProfile = byId("play-profile");
 const settingsForm = byId("settings-form");
 const settingsFields = [...settingsForm.querySelectorAll("[name]")];
 const settingsSearch = byId("settings-search");
@@ -43,6 +44,8 @@ let viewOverride;
 let pending = false;
 let choosingFolder = false;
 let quickDraft;
+let profileInfo;
+let profileRequest = 0;
 let readVersion = 0;
 let settingsDirty = false;
 let update;
@@ -187,9 +190,27 @@ function render() {
   byId("advanced").disabled = !snapshot || active || pending || Boolean(update?.installing);
   byId("help").disabled = !snapshot || pending;
   byId("open-updates").disabled = !update;
-  quickMemory.checked = Boolean(quickDraft?.lowMemory ?? snapshot?.lowMemory);
+  const selectedProfile = snapshot?.playProfile ?? "custom";
+  const managed = selectedProfile !== "custom";
+  if (playProfile.value !== selectedProfile) playProfile.value = selectedProfile;
+  playProfile.disabled = !canChoose;
+  const profile = profileInfo?.selected === selectedProfile ? profileInfo : undefined;
+  setText(byId("play-profile-note"), profile
+    ? `${selectedProfile === "automatic" && available && profile.label ? `${profile.label}. ` : ""}${profile.description}`
+    : selectedProfile === "automatic" && available ? "Checking this PC…" : "");
+  const hardwareLabel = byId("play-profile-hardware");
+  hardwareLabel.hidden = !profile?.hardware;
+  setText(hardwareLabel, profile?.hardware ?? "");
+  byId("preset-settings-note").hidden = !managed;
+  quickMemory.checked = managed
+    ? Boolean(profile?.lowMemory ?? (selectedProfile === "lowMemory"))
+    : Boolean(quickDraft?.lowMemory ?? snapshot?.lowMemory);
   quickInput.checked = Boolean(quickDraft?.keyboardMouse ?? snapshot?.keyboardMouse);
-  quickMemory.disabled = quickInput.disabled = !canChoose;
+  quickMemory.disabled = !canChoose || managed;
+  quickInput.disabled = !canChoose;
+  setText(byId("quick-memory-note"), managed
+    ? "Managed by the play preset."
+    : "For PCs with 16 GB of RAM. Some textures may load later.");
   byId("help-report").disabled = !snapshot?.reportReady || pending;
   for (const id of ["memory-learn", "memory-apply", "pipeline-import", "pipeline-export"]) {
     byId(id).disabled = !canRun || settingsDirty;
@@ -244,14 +265,29 @@ async function refresh() {
   try {
     const [next, nextUpdate] = await Promise.all([invoke("status"), invoke("update_status")]);
     if (version !== readVersion) return;
+    const changedProfile = snapshot?.playProfile !== next.playProfile;
     snapshot = next;
     update = nextUpdate;
     render();
     renderUpdate();
+    if (changedProfile) void refreshProfileInfo();
     await refreshLog();
   } catch (failure) {
     error(String(failure));
   }
+}
+
+async function refreshProfileInfo() {
+  const request = ++profileRequest;
+  try {
+    const info = await invoke("play_profile_info");
+    if (request === profileRequest) profileInfo = info;
+  } catch {
+    if (request === profileRequest) {
+      profileInfo = { selected: snapshot?.playProfile, label: "", description: "Could not preview this preset." };
+    }
+  }
+  if (request === profileRequest) render();
 }
 
 function renderUpdate() {
@@ -552,6 +588,7 @@ settingsForm.addEventListener("submit", async (event) => {
     await invoke("save_options", { options });
     settingsDirty = false;
     settings.close();
+    void refreshProfileInfo();
   } catch (failure) {
     settingsError(String(failure));
   } finally {
@@ -670,6 +707,7 @@ for (const toggle of [quickMemory, quickInput]) {
     render();
   });
 }
+playProfile.addEventListener("change", () => perform("save_play_profile", { profile: playProfile.value }));
 async function saveReport() {
   if (help.open) help.close();
   feedback("");

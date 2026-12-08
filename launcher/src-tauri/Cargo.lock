@@ -4748,6 +4748,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "victory-core",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

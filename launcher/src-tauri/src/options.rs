@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::play_profiles::PlayProfile;
 use crate::session::Action;
 
 pub type Environment = BTreeMap<String, String>;
@@ -12,6 +13,7 @@ const PRESETS: &str = include_str!("../../../scripts/play-presets.json");
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Options {
+    pub play_profile: PlayProfile,
     pub console: String,
     pub gpu: String,
     pub affinity: String,
@@ -105,6 +107,7 @@ fn larp_controls_preserve_old_defaults_and_emit_selected_switches() {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            play_profile: PlayProfile::Custom,
             console: "series-s".into(),
             gpu: "auto".into(),
             affinity: String::new(),

@@ -42,9 +42,21 @@
 
         <aside class="tools" aria-labelledby="tools-title">
           <h2 id="tools-title">Quick settings</h2>
+          <label class="setting play-preset">
+            <span>Play preset</span>
+            <select id="play-profile" aria-describedby="play-profile-note play-profile-hardware" disabled>
+              <option value="custom">Custom settings</option>
+              <option value="automatic">Automatic (recommended)</option>
+              <option value="lowMemory">Low memory · Series S</option>
+              <option value="balanced">Balanced · Series S</option>
+              <option value="seriesX">Higher detail · Series X at 1080p</option>
+            </select>
+            <small id="play-profile-note" role="status"></small>
+            <small id="play-profile-hardware" hidden></small>
+          </label>
           <label class="quick-option">
             <span class="setting-icon memory-icon" aria-hidden="true"></span>
-            <span><strong>Use less memory</strong><small>For PCs with 16 GB of RAM. Some textures may load later.</small></span>
+            <span><strong>Use less memory</strong><small id="quick-memory-note">For PCs with 16 GB of RAM. Some textures may load later.</small></span>
             <input id="quick-memory" type="checkbox" role="switch" disabled>
           </label>
           <label class="quick-option">
@@ -119,9 +131,9 @@
       <header class="settings-heading"><h2 id="tester-title">Tester runs</h2><p>Presets apply for one run. Use the same save and route to compare results.</p></header>
       <div class="settings-body">
         <div class="preset-picks" role="group" aria-label="Common tests">
-          <button class="quiet" type="button" data-preset="01-startup" aria-pressed="false"><strong>Check startup</strong><small>Reach the open world</small></button>
-          <button class="quiet" type="button" data-preset="02-baseline" aria-pressed="false"><strong>Series S baseline</strong><small>Record a reference run</small></button>
-          <button class="quiet" type="button" data-preset="long-session-memory" aria-pressed="false"><strong>Long session</strong><small>Track memory and stutter</small></button>
+          <button class="quiet" type="button" data-preset="01-startup" aria-pressed="false"><strong>Test 1 · Startup</strong><small>Reach the open world</small></button>
+          <button class="quiet" type="button" data-preset="02-baseline" aria-pressed="false"><strong>Test 2 · Baseline</strong><small>Record a Series S drive</small></button>
+          <button class="quiet" type="button" data-preset="streaming-route" aria-pressed="false"><strong>Test 3 · Streaming</strong><small>Compare stutter on the same drive</small></button>
         </div>
         <label class="setting search-field"><span>Find a test</span><input type="search" id="tester-search" placeholder="Search by name, feature, or preset ID" autocomplete="off"></label>
         <label class="setting"><span>Choose a test</span><select id="tester-case"></select></label>
@@ -176,7 +188,7 @@
 
     <dialog id="settings" aria-labelledby="settings-title">
       <form id="settings-form">
-        <header class="settings-heading"><h2 id="settings-title">Settings</h2></header>
+        <header class="settings-heading"><h2 id="settings-title">Settings</h2><p id="preset-settings-note" hidden>Choose Custom settings on the home screen to use these graphics and memory settings during play.</p></header>
         <div class="settings-navigation">
           <label class="setting search-field"><span>Find a setting</span><input type="search" id="settings-search" placeholder="Try DLSS, memory, or controller" autocomplete="off"></label>
           <nav class="section-nav" aria-label="Settings categories">

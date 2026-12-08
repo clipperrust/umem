@@ -195,8 +195,13 @@ The first time you see a new effect or area, the game can still pause briefly wh
 
 This run is the reference for every comparison that follows.
 
+In **Tools → Tester runs**, the numbered shortcuts are **Test 1 · Startup**,
+**Test 2 · Baseline**, and **Test 3 · Streaming**. They apply their own
+Series S settings for one run. The home screen's Play preset is for regular
+play. Select **Custom settings** before using the manual settings above.
+
 1. Restart Windows and confirm **Use less memory** is on.
-2. Select **Help → Record a play test → Start play test**. **Record a memory test** on the Advanced home screen starts the same test.
+2. Select **Tools → Tester runs → Test 2 · Baseline → Start test**.
 3. Load your save. Once you can control the character in the open world, start a timer and play for **10 minutes**. Use a route you can repeat, and write down where it starts and ends.
 4. Quit through the game menu, click **Save report**, and save `02-baseline.txt`.
 

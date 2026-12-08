@@ -26,10 +26,12 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "nat
 semver = "1"
 tauri-plugin-updater = { version = "2.14", default-features = false, features = ["native-tls"] }
 tokio = { version = "1", features = ["sync", "time"] }
+windows = { version = "0.62", features = ["Win32_Graphics_Dxgi"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_JobObjects",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
 

@@ -225,4 +225,28 @@ mod tests {
             assert_eq!(env.get(key).map(String::as_str), Some(expected), "{id}");
         }
     }
+
+    #[test]
+    fn numbered_tests_use_the_same_series_s_settings_with_only_streaming_switches_added() {
+        let saved = Options {
+            play_profile: crate::play_profiles::PlayProfile::Automatic,
+            console: "series-x".into(),
+            hardware_ray_tracing: true,
+            ..Options::default()
+        };
+        let environment = |id: &str| {
+            let test = find(id).unwrap();
+            let options = test.options(&saved).unwrap();
+            assert_eq!(options.console, "series-s");
+            assert_eq!(options.play_profile, crate::play_profiles::PlayProfile::Custom);
+            assert!(!options.hardware_ray_tracing && options.low_memory);
+            options.environment(test.action, test.safe, Path::new(".")).unwrap()
+        };
+        assert_eq!(environment("01-startup")["VICTORY_LOW_MEMORY"], "1");
+        let baseline = environment("02-baseline");
+        let mut streaming = environment("streaming-route");
+        assert_eq!(streaming.remove("VICTORY_PIPELINE_RESERVE_WORKER").as_deref(), Some("1"));
+        assert_eq!(streaming.remove("VICTORY_PIPELINE_SAVE_ON_EXIT").as_deref(), Some("1"));
+        assert_eq!(baseline, streaming);
+    }
 }

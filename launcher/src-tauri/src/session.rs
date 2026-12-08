@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::options::{Environment, Options};
+use crate::play_profiles::{self, PlayProfile, ProfileSummary};
 use crate::process::ManagedChild;
 use crate::test_runs::TestRun;
 
@@ -247,6 +248,7 @@ pub struct Snapshot {
     sequence: Option<crate::sequence::Status>,
     comparison_ready: bool,
     guided_comparison_ready: bool,
+    play_profile: PlayProfile,
     low_memory: bool,
     keyboard_mouse: bool,
     report_ready: bool,
@@ -276,6 +278,7 @@ pub(crate) struct RunView {
 
 struct MemoryComparison {
     options: Options,
+    profile: Option<ProfileSummary>,
     safe_mode: bool,
     guided: bool,
 }
@@ -320,6 +323,7 @@ impl Launcher {
             game_folder,
             comparison_ready: state.comparison.is_some(),
             guided_comparison_ready: state.comparison.as_ref().is_some_and(|run| run.guided),
+            play_profile: state.options.play_profile,
             low_memory: state.options.low_memory,
             keyboard_mouse: state.options.keyboard_mouse,
             report_ready: !is_running(&state) && state.latest_report.is_some(),
@@ -387,14 +391,26 @@ impl Launcher {
         self.state.lock().unwrap().options.clone()
     }
 
-    pub fn save_options(&self, options: Options) -> Result<()> {
-        self.update_options(|_| options)
+    pub fn save_options(&self, mut options: Options) -> Result<()> {
+        self.update_options(|saved| {
+            options.play_profile = saved.play_profile;
+            options
+        })
     }
 
     pub fn save_quick_options(&self, low_memory: bool, keyboard_mouse: bool) -> Result<()> {
         self.update_options(|mut options| {
-            options.low_memory = low_memory;
+            if options.play_profile == PlayProfile::Custom {
+                options.low_memory = low_memory;
+            }
             options.keyboard_mouse = keyboard_mouse;
+            options
+        })
+    }
+
+    pub(crate) fn save_play_profile(&self, profile: PlayProfile) -> Result<()> {
+        self.update_options(|mut options| {
+            options.play_profile = profile;
             options
         })
     }
@@ -456,6 +472,15 @@ impl Launcher {
         test: Option<TestRun>,
     ) -> Result<()> {
         ensure!(cfg!(windows), "Playing requires a Windows 10 or 11 PC.");
+        // Query DXGI off the UI thread and outside the session lock used by
+        // status polling. Guided comparisons use their own settings.
+        let use_profile = test.is_none() && action.needs_shader_archive() && !matches!(action, Action::MemoryApply);
+        let hardware = if use_profile {
+            let selected = self.state.lock().unwrap().options.play_profile;
+            play_profiles::probe(selected)
+        } else {
+            None
+        };
         let mut state = self.state.lock().unwrap();
         #[cfg(windows)]
         ensure!(!state.updating, "Wait for the launcher update to finish.");
@@ -476,17 +501,20 @@ impl Launcher {
         let engine = engine(&self.base).context(
             "The VIctory engine is missing. Reinstall umemVI using the setup file.",
         )?;
-        let (options, safe_mode) = if matches!(action, Action::MemoryApply) {
+        let (options, safe_mode, profile) = if matches!(action, Action::MemoryApply) {
             let learned = state
                 .comparison
                 .as_ref()
                 .filter(|learned| learned.guided == test.is_some())
                 .context("Finish the matching memory learning run first.")?;
-            (learned.options.clone(), learned.safe_mode)
+            (learned.options.clone(), learned.safe_mode, learned.profile.clone())
         } else if let Some(test) = &test {
-            (test.options(&state.options)?, safe_mode)
+            (test.options(&state.options)?, safe_mode, None)
+        } else if use_profile && state.options.play_profile != PlayProfile::Custom {
+            let (options, profile) = play_profiles::resolve(&state.options, hardware.as_ref());
+            (options, safe_mode, Some(profile))
         } else {
-            (state.options.clone(), safe_mode)
+            (state.options.clone(), safe_mode, None)
         };
         let mut environment = options.environment(action, safe_mode, &self.base)?;
         // A tester run's own switches, last: over the safe preset too.
@@ -531,6 +559,7 @@ impl Launcher {
                     game,
                     folder,
                     options,
+                    profile,
                     environment,
                     safe_mode,
                     steps,
@@ -590,6 +619,7 @@ impl Launcher {
             game,
             folder,
             options,
+            profile,
             environment,
             safe_mode,
             steps,
@@ -607,6 +637,13 @@ impl Launcher {
         if let Some(test) = &test {
             use std::fmt::Write as _;
             let _ = writeln!(header, "Tester run: {} ({})", test.title, test.id);
+        }
+        if let Some(profile) = &profile {
+            use std::fmt::Write as _;
+            let _ = writeln!(header, "Play preset: {}", profile.label);
+            if let Some(hardware) = &profile.hardware {
+                let _ = writeln!(header, "Preset selected by Automatic from: {hardware}");
+            }
         }
         let standard_keys = [
             "VICTORY_UMEM",
@@ -682,6 +719,7 @@ impl Launcher {
         if matches!((action, outcome), (Action::MemoryLearn, Outcome::Complete)) {
             state.comparison = Some(MemoryComparison {
                 options,
+                profile,
                 safe_mode,
                 guided: test.is_some(),
             });
@@ -895,6 +933,7 @@ struct Session {
     game: Option<PathBuf>,
     folder: PathBuf,
     options: Options,
+    profile: Option<ProfileSummary>,
     environment: Environment,
     safe_mode: bool,
     steps: Steps,
@@ -1079,6 +1118,23 @@ mod tests {
     }
 
     #[test]
+    fn play_profile_persists_without_overwriting_custom_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let launcher = Launcher::new(directory.path().into());
+        assert_eq!(launcher.snapshot().play_profile, PlayProfile::Custom);
+        launcher.save_play_profile(PlayProfile::Automatic).unwrap();
+        launcher.save_options(Options { console: "series-x".into(), renderer: true, ..Options::default() }).unwrap();
+        launcher.save_quick_options(true, true).unwrap();
+        let reopened = Launcher::new(directory.path().into());
+        assert_eq!(reopened.snapshot().play_profile, PlayProfile::Automatic);
+        let options = reopened.options();
+        assert!(!options.low_memory && options.keyboard_mouse && options.renderer);
+        assert_eq!(options.console, "series-x");
+        reopened.save_play_profile(PlayProfile::Custom).unwrap();
+        assert!(reopened.options().renderer);
+    }
+
+    #[test]
     fn saves_previous_session_as_one_report_after_reopening() {
         let directory = tempfile::tempdir().unwrap();
         let folder = directory.path().join("runs/test-1");
@@ -1212,8 +1268,7 @@ mod tests {
     fn hardware_rt_is_opt_in_and_safe_retry_restores_the_default() {
         let base = Path::new(".");
         let environment = |o: &Options, safe| o.environment(Action::Play, safe, base).unwrap();
-        let mut options = Options::default();
-        options.sparse_ray_tracing = true;
+        let mut options = Options { sparse_ray_tracing: true, ..Options::default() };
         assert!(!environment(&options, false).contains_key("VICTORY_HOST_RT"));
         assert!(!environment(&options, false).contains_key("VICTORY_RT_SPARSE"));
         options.ray_tracing = true;
