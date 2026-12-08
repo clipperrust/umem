@@ -21,7 +21,6 @@
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
 use std::os::windows::fs::FileExt;
@@ -34,6 +33,7 @@ use victory_formats::bcpack::{self, Tables};
 use super::xasync::{E_INVALIDARG, E_NOTIMPL, E_PENDING};
 use super::xgameruntime::{Guid, HRESULT, Methods, Object, S_OK, add_ref, missing, put};
 use crate::dstorage_admission::{Admission, Head};
+use crate::dstorage_scratch::{Pool, Scratch};
 use crate::{HleModule, hle_export};
 
 /// The factory interface the title asks for.
@@ -585,6 +585,8 @@ struct Lanes {
     /// Since the last debug summary: requests, bytes written, time spent
     /// running them.
     done: (u64, u64, std::time::Duration),
+    peak_request_us: u64,
+    peak_queue_us: u64,
     refused: u64,
     backfilled: u64,
     /// BCPack bytes written and time spent on them.
@@ -650,6 +652,8 @@ fn scheduler() -> Option<&'static Scheduler> {
                     now: 0,
                     lane_now: [0; 3],
                     done: Default::default(),
+                    peak_request_us: 0,
+                    peak_queue_us: 0,
                     refused: 0,
                     backfilled: 0,
                     bcpack: Default::default(),
@@ -837,9 +841,16 @@ impl Lanes {
     /// Counts a finished request; every 5 s a debug line sums them up.
     fn count(&mut self, job: &Job, started: std::time::Instant) {
         let (requests, bytes, busy) = &mut self.done;
+        let request_time = started.elapsed();
         *requests += 1;
         *bytes += u64::from(job.request.destination_size);
-        *busy += started.elapsed();
+        *busy += request_time;
+        if stream_summary() {
+            self.peak_request_us = self.peak_request_us.max(request_time.as_micros() as u64);
+            if let Some(submitted) = job.note.submitted {
+                self.peak_queue_us = self.peak_queue_us.max(started.duration_since(submitted).as_micros() as u64);
+            }
+        }
         if job.request.options & BCPACK != 0 {
             self.bcpack.0 += u64::from(job.request.destination_size);
             self.bcpack.1 += started.elapsed();
@@ -849,18 +860,32 @@ impl Lanes {
         if elapsed.as_secs() >= 5 {
             let waiting: usize = self.lanes.values().map(|l| l.reads.len()).sum();
             let reading = READING.swap(0, Ordering::Relaxed) as f64 / 1e9;
+            let (scratch_reuses, scratch_allocations) = scratch_pool().take_counts();
+            let staging_waits = std::mem::take(&mut self.refused);
+            let staging_peak_bytes = std::mem::replace(&mut self.staging_peak, self.staged);
+            if stream_summary() {
+                tracing::info!(
+                    requests = *requests,
+                    peak_request_us = std::mem::take(&mut self.peak_request_us),
+                    peak_queue_us = std::mem::take(&mut self.peak_queue_us),
+                    staging_waits, staging_peak_bytes, scratch_reuses, scratch_allocations,
+                    "dstorage streaming window"
+                );
+            }
             tracing::debug!(
                 requests = *requests,
                 mb_per_s = format_args!("{:.1}", *bytes as f64 / elapsed.as_secs_f64() / 1e6),
                 busy_workers = format_args!("{:.2}", busy.as_secs_f64() / elapsed.as_secs_f64()),
                 reading_workers = format_args!("{:.2}", reading / elapsed.as_secs_f64()),
-                staging_waits = std::mem::take(&mut self.refused),
+                staging_waits,
                 staging_backfills = std::mem::take(&mut self.backfilled),
-                staging_peak_bytes = std::mem::replace(&mut self.staging_peak, self.staged),
+                staging_peak_bytes,
                 bcpack_mb = self.bcpack.0 / 1_000_000,
                 bcpack_workers = format_args!("{:.2}", self.bcpack.1.as_secs_f64() / elapsed.as_secs_f64()),
                 store_hits = STORE_HITS.swap(0, Ordering::Relaxed),
                 store_misses = STORE_MISSES.swap(0, Ordering::Relaxed),
+                scratch_reuses,
+                scratch_allocations,
                 waiting,
                 "dstorage: last {:.1} s",
                 elapsed.as_secs_f64()
@@ -1142,6 +1167,11 @@ fn trace() -> u8 {
     })
 }
 
+fn stream_summary() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_FRAME_SAMPLES").is_some_and(|v| v == "1"))
+}
+
 /// When a request was enqueued and submitted, and what its page list held
 /// then (a hash; 0 without a list). Only filled in for the trace, but for
 /// `early`.
@@ -1170,7 +1200,7 @@ impl Note {
 
     fn submitted(&mut self, request: &Request, early: bool) {
         self.early = early;
-        if trace() > 0 || stream_log::on() {
+        if trace() > 0 || stream_log::on() || stream_summary() {
             self.submitted = Some(std::time::Instant::now());
         }
         if trace() > 0 {
@@ -1512,20 +1542,33 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
         }
         STORE_MISSES.fetch_add(1, Ordering::Relaxed);
     }
-    let source = read_source(request).map_err(|hr| fail(hr, "reading the source"))?;
+    let source_size = request.source_size as usize;
+    let file_source;
+    let source = if options & MEMORY_SOURCE != 0 {
+        // SAFETY: the title's source holds `source_size` bytes until completion.
+        unsafe { std::slice::from_raw_parts(request.source.cast(), source_size) }
+    } else {
+        let read = || {
+            let mut bytes = scratch_pool().get(source_size, false).map_err(|_| E_OUTOFMEMORY)?;
+            read_into(request, &mut bytes)?;
+            Ok(bytes)
+        };
+        file_source = read().map_err(|hr| fail(hr, "reading the source"))?;
+        &file_source[..]
+    };
     // The console's order: zlib first, then BCPack.
+    let mut packed;
     let source = if bc != 0 && options & ZLIB != 0 {
-        let mut packed = scratch(request.intermediate_size as usize)
+        packed = scratch(request.intermediate_size as usize)
             .map_err(|hr| fail(hr, "allocating decompression scratch"))?;
-        let n = inflate(&source, &mut packed).map_err(|hr| fail(hr, "zlib"))?;
-        packed.truncate(n);
-        Cow::Owned(packed)
+        let n = inflate(source, &mut packed).map_err(|hr| fail(hr, "zlib"))?;
+        &packed[..n]
     } else {
         source
     };
     into_destination(request, size, |out| match tables {
         Some(tables) => {
-            bcpack::decode(bc, &source, out, tables).map_err(|e| fail(INVALID_DATA, &e.to_string()))?;
+            bcpack::decode(bc, source, out, tables).map_err(|e| fail(INVALID_DATA, &e.to_string()))?;
             if let Some(store) = store
                 && let Err(error) = store.put(key, out)
             {
@@ -1533,7 +1576,7 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
             }
             Ok(out.len())
         }
-        None => inflate(&source, out).map_err(|hr| fail(hr, "zlib")),
+        None => inflate(source, out).map_err(|hr| fail(hr, "zlib")),
     }).map_err(|hr| fail(hr, "writing decompressed data"))?;
     tracing::trace!(
         options = format_args!("{options:#x}"),
@@ -1544,11 +1587,16 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
     Ok(())
 }
 
-fn scratch(size: usize) -> Result<Vec<u8>, HRESULT> {
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(size).map_err(|_| E_OUTOFMEMORY)?;
-    bytes.resize(size, 0);
-    Ok(bytes)
+fn scratch_pool() -> &'static Pool {
+    static POOL: OnceLock<Pool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let reuse = std::env::var_os("VICTORY_DSTORAGE_REUSE_SCRATCH").is_none_or(|v| v != "0");
+        Pool::new(if reuse { 4 << 20 } else { 0 })
+    })
+}
+
+fn scratch(size: usize) -> Result<Scratch<'static>, HRESULT> {
+    scratch_pool().get(size, true).map_err(|_| E_OUTOFMEMORY)
 }
 
 /// Inflates a zlib stream into `out`, returning the bytes written. A stream
@@ -1682,20 +1730,6 @@ fn bcpack_cache(request: &Request) -> Option<&victory_core::chunk_store::Store> 
             }
         })
         .as_ref()
-}
-
-/// A compressed request's source: borrowed from memory, or read from the
-/// file.
-fn read_source(request: &Request) -> Result<Cow<'static, [u8]>, HRESULT> {
-    let size = request.source_size as usize;
-    if request.options & MEMORY_SOURCE != 0 {
-        // SAFETY: the title's source holds `size` bytes until completion.
-        let bytes = unsafe { std::slice::from_raw_parts(request.source.cast(), size) };
-        return Ok(Cow::Borrowed(bytes));
-    }
-    let mut bytes = scratch(size)?;
-    read_into(request, &mut bytes)?;
-    Ok(Cow::Owned(bytes))
 }
 
 /// Nanoseconds workers spent reading files, for the debug summary.
@@ -2027,8 +2061,8 @@ mod tests {
         );
         assert_eq!(execute(&read), Err(E_INVALIDARG));
         assert_eq!(output, [0; 4]);
-        assert_eq!(scratch(usize::MAX), Err(E_OUTOFMEMORY));
-        assert_eq!(scratch(4), Ok(vec![0; 4]));
+        assert!(matches!(scratch(usize::MAX), Err(E_OUTOFMEMORY)));
+        assert_eq!(&*scratch(4).unwrap(), &[0; 4]);
     }
 
     fn enqueue(queue: *mut c_void, request: &Request) {
@@ -2403,6 +2437,8 @@ mod tests {
             now: 0,
             lane_now: [0; 3],
             done: Default::default(),
+            peak_request_us: 0,
+            peak_queue_us: 0,
             refused: 0,
             backfilled: 0,
             bcpack: Default::default(),

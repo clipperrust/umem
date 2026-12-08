@@ -60,23 +60,31 @@ shadow path supplies live GPU data during this check.
 ### Live upload feed trial
 
 `VICTORY_UPLOAD_FEED=1` keeps the diagnostics and uses a close-time snapshot
-for eligible refresh ranges of the selected arena. The producer takes a
+for eligible refresh ranges of the selected arenas. The producer takes a
 fresh write-watch observation before capturing bytes. Submission asks the
 watch again before using a range and checks the allocation generation,
 coverage, and completion watermark. Explicit CPU and GPU write notices,
 release, and reuse invalidate the seal. Partial ranges without coverage
 and shadows that can preserve GPU stores use the ordinary refresh path.
-The selected arena can request device-local backing below the usual size
+Each selected arena can request device-local backing below the usual size
 floor on 8 GiB cards. The existing VRAM budget and card-buffer controls
 still apply.
 
 The feed stages immutable bytes into the existing shader-facing shadow's
 upload buffer. Existing dirty-range coalescing and D3D12 submission fences
-order the copies and retire their backing. It uses the existing queue path
-and caps the snapshot at 4 MiB. The session log includes `live_staged_bytes`,
-`live_staged_ranges`, and `live_fallback_ranges`. On hardware, compare CPU
-submission time and uploaded bytes as well as the picture. The extra watch
-at close and dense uploads within dirty spans can offset the saved diff work.
+order the copies and retire their backing. The live switch starts with one
+4 MiB arena. `VICTORY_UPLOAD_FEED_ARENAS=4` raises the snapshot cap to 16 MiB.
+Per-arena locks, snapshots, and generation records keep unrelated uploads
+independent even when command lists are joined. The check-only run still
+selects one arena. Unqualified refreshes skip the extra write-watch query.
+The session log includes `arenas`, `snapshot_capacity_bytes`,
+`live_staged_bytes`, `live_staged_ranges`, and `live_fallback_ranges`.
+Fallback ranges count attempted live staging. The log sums `lists_with_reads`
+over the selected arenas.
+The run comparator reports both close-time snapshot and submission-time
+refresh cost. Compare those with the frame meter, uploaded bytes, and the
+picture. The extra watch at close and dense uploads within dirty spans can
+offset the saved diff work.
 
 ## Large graphics buffer trial
 

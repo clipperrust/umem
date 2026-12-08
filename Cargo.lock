@@ -751,6 +751,7 @@ dependencies = [
  "victory-gpu",
  "victory-loader",
  "victory-pe",
+ "victory-umem",
  "windows",
  "windows-core",
  "windows-sys",

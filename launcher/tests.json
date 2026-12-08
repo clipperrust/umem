@@ -27,6 +27,14 @@
         "instructions": "Restart Windows before the test. Load your save and play the same open-world route for 10 minutes. Note the start and end points."
       },
       {
+        "id": "streaming-route",
+        "title": "Check streaming and stutter",
+        "instructions": "After recording the baseline, drive the same open-world route for 10 minutes. Keep the same save, graphics settings and storage drive. Note any brief freezes or late textures. Quit from the game menu and save the report.",
+        "settings": {
+          "more": "VICTORY_PIPELINE_RESERVE_WORKER=1\nVICTORY_PIPELINE_SAVE_ON_EXIT=1"
+        }
+      },
+      {
         "id": "controller-check",
         "title": "Check your controller",
         "instructions": "Connect the controller before starting. Check sticks, triggers, and prompts. On a PlayStation controller, drag and pinch the map, then try a swipe in gameplay. Test DualSense trigger strength separately over USB.",
@@ -517,6 +525,17 @@
         "instructions": "Use the warmed graphics cache on the same driving route. Compare peak memory and slow frames with the baseline.",
         "settings": {
           "pipelinePressure": true
+        }
+      },
+      {
+        "id": "23-upload-feed-four",
+        "title": "Try four live upload arenas",
+        "instructions": "After the one-arena live test, repeat the same route. Save the report and note any changes to stutter, textures, or geometry.",
+        "action": "play",
+        "settings": {
+          "uploadFeedLive": true,
+          "waitForGpu": false,
+          "more": "VICTORY_UPLOAD_FEED_ARENAS=4"
         }
       },
       {

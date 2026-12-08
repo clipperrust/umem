@@ -2859,8 +2859,8 @@ struct Deferred {
     frame_generation: Option<crate::framegen::Inputs>,
     hudless: Option<crate::streamline::fg::Hudless>,
     bvh_generation: Option<u64>,
-    /// Recorded generations for the one arena in the upload feed check.
-    upload_reads: Option<Box<crate::upload_feed::Reads>>,
+    /// Recorded generations for the arenas selected by the upload feed.
+    upload_reads: Option<Box<crate::upload_feed::ReadSet>>,
     /// Destination, source, bytes.
     copies: Vec<Step>,
     uploads: Vec<ID3D12Resource>,
@@ -6478,7 +6478,7 @@ impl Host {
         #[cfg(feature = "diagnostics")]
         let mut marks: Vec<(usize, crate::copystat::Timed)> = Vec::with_capacity(2 * runs.len() + 3);
         let upload_feed = (crate::upload_feed::active() && crate::upload_feed::live()).then(|| {
-            let mut reads = crate::upload_feed::Reads::default();
+            let mut reads = crate::upload_feed::ReadSet::default();
             for list in runs {
                 if let Some(list_reads) = list.deferred().upload_reads.as_deref() {
                     reads.include(list_reads);
@@ -10248,6 +10248,7 @@ impl Meter {
                     let _ = write!(line, " {sample}");
                 }
                 tracing::info!("frame intervals (us):{line}");
+                crate::pipeline::make::report_stream_waits();
             }
             // Of a frame, ms preparing submissions and ms waiting for the GPU.
             let [cpu, gpu] = [0, 1].map(|i| {

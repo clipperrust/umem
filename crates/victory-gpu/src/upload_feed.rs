@@ -1,10 +1,11 @@
-//! Tracks one ordinary command-list upload arena and its close-time snapshots.
+//! Tracks a bounded set of command-list upload arenas and their close-time snapshots.
 
 use std::ops::Range;
 
 pub(crate) const BLOCK_BYTES: usize = 64 << 10;
 pub(crate) const ARENA_BYTES: usize = 4 << 20;
 const BLOCKS: usize = ARENA_BYTES / BLOCK_BYTES;
+const MAX_ARENAS: usize = 4;
 const MAX_NOTICES: usize = 256;
 
 /// One generation per block that a list asked its host copy to refresh.
@@ -49,12 +50,48 @@ impl Reads {
     }
 }
 
+/// A slot identifies an arena for the process lifetime. Independent arenas
+/// can have equal generation counters and must never share a read stamp.
+#[derive(Default)]
+pub(crate) struct ReadSet([Option<Box<Reads>>; MAX_ARENAS]);
+
+impl ReadSet {
+    pub(crate) fn include(&mut self, other: &Self) {
+        for (destination, source) in self.0.iter_mut().zip(&other.0) {
+            if let Some(source) = source {
+                destination
+                    .get_or_insert_with(Default::default)
+                    .include(source);
+            }
+        }
+    }
+}
+
+fn arena_limit(value: Option<&str>) -> usize {
+    value
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(1)
+        .clamp(1, MAX_ARENAS)
+}
+
 #[derive(Clone, Copy, Default)]
 struct Block {
     generation: u64,
     last_use: u64,
     sealed_at: u64,
+    sealed_start: usize,
+    sealed_end: usize,
     reusable: bool,
+}
+
+impl Block {
+    #[cfg(any(windows, test))]
+    fn available_for(self, reads: &Reads, index: usize) -> bool {
+        self.reusable
+            && self.generation != 0
+            && self.sealed_at != 0
+            && reads.names(index, self.generation)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -72,6 +109,10 @@ struct Stats {
     notified_bytes: u64,
     #[cfg(windows)]
     close_snapshot_bytes: u64,
+    #[cfg(windows)]
+    close_snapshots: u64,
+    #[cfg(windows)]
+    close_us: u64,
     unreadable_snapshot_bytes: u64,
     staged_bytes: u64,
     staged_bytes_with_notice: u64,
@@ -152,7 +193,7 @@ struct Arena {
     snapshot: Box<[u8]>,
     known: Notices,
     #[cfg(windows)]
-    submission: Option<Reads>,
+    submission: Option<Box<Reads>>,
 }
 
 impl Arena {
@@ -282,8 +323,11 @@ impl Arena {
 
     #[cfg(any(windows, test))]
     fn seal(&mut self, span: &Range<usize>, epoch: u64) {
-        for block in &mut self.blocks[Self::blocks(span)] {
+        for i in Self::blocks(span) {
+            let block = &mut self.blocks[i];
             block.sealed_at = epoch;
+            block.sealed_start = span.start.max(i * BLOCK_BYTES);
+            block.sealed_end = span.end.min((i + 1) * BLOCK_BYTES);
         }
     }
 
@@ -311,12 +355,11 @@ impl Arena {
                 .get(writes.partition_point(|&(p, _)| p < page))
                 .filter(|&&(p, _)| p == page)
                 .map_or(0, |&(_, version)| version);
-            if !block.reusable
-                || block.generation == 0
-                || !reads.names(i, block.generation)
-                || block.sealed_at == 0
+            if !block.available_for(reads, i)
                 || block.sealed_at > epoch
                 || newest > block.sealed_at
+                || block.sealed_start > span.start.max(i * BLOCK_BYTES)
+                || block.sealed_end < span.end.min((i + 1) * BLOCK_BYTES)
             {
                 return None;
             }
@@ -362,6 +405,91 @@ pub(crate) use runtime::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_arena_limit_is_bounded_and_defaults_to_one() {
+        assert_eq!(arena_limit(None), 1);
+        assert_eq!(arena_limit(Some("bad")), 1);
+        assert_eq!(arena_limit(Some("0")), 1);
+        assert_eq!(arena_limit(Some(" 2 ")), 2);
+        assert_eq!(arena_limit(Some("999")), MAX_ARENAS);
+    }
+
+    #[test]
+    fn two_arena_replay_preserves_bytes_across_held_lists_and_allocation_reuse() {
+        let mut a = Arena::new(ARENA_BYTES);
+        let mut b = Arena::new(2 * ARENA_BYTES);
+        let bytes = 8..16;
+        let full = 0..BLOCK_BYTES;
+        a.allocate(full.clone(), 0);
+        b.allocate(full.clone(), 0);
+
+        let mut first_list = ReadSet::default();
+        a.record(
+            first_list.0[0].get_or_insert_with(Default::default),
+            bytes.clone(),
+        );
+        let mut second_list = ReadSet::default();
+        b.record(
+            second_list.0[1].get_or_insert_with(Default::default),
+            bytes.clone(),
+        );
+        assert!(first_list.0[1].is_none());
+        first_list.include(&second_list);
+
+        a.snapshot(bytes.clone(), |out| {
+            out.fill(17);
+            true
+        });
+        a.seal(&bytes, 10);
+        b.snapshot(bytes.clone(), |out| {
+            out.fill(29);
+            true
+        });
+        b.seal(&bytes, 11);
+        let stage = |arena: &Arena, reads: &Reads, writes: &[(usize, u64)], baseline: &[u8]| {
+            let sealed = arena.sealed_bytes(bytes.clone(), 20, writes, reads);
+            if let Some(sealed) = sealed {
+                assert_eq!(sealed, baseline);
+            }
+            sealed.is_some()
+        };
+        assert!(stage(
+            &a,
+            first_list.0[0].as_deref().unwrap(),
+            &[],
+            &[17; 8]
+        ));
+        assert!(stage(
+            &b,
+            first_list.0[1].as_deref().unwrap(),
+            &[],
+            &[29; 8]
+        ));
+        assert!(!stage(
+            &b,
+            first_list.0[1].as_deref().unwrap(),
+            &[(b.at / BLOCK_BYTES, 12)],
+            &[30; 8]
+        ));
+
+        a.submit(first_list.0[0].as_deref().unwrap(), 4);
+        a.release(full.clone(), 3);
+        a.allocate(full, 3);
+        a.snapshot(bytes.clone(), |out| {
+            out.fill(40);
+            true
+        });
+        a.seal(&bytes, 15);
+        let mut new_list = ReadSet::default();
+        a.record(
+            new_list.0[0].get_or_insert_with(Default::default),
+            bytes.clone(),
+        );
+        new_list.include(&second_list);
+        assert!(!stage(&a, new_list.0[0].as_deref().unwrap(), &[], &[40; 8]));
+        assert!(stage(&b, new_list.0[1].as_deref().unwrap(), &[], &[29; 8]));
+    }
 
     #[test]
     fn recorded_uses_keep_their_block_generations_and_latest_completion() {
@@ -412,6 +540,30 @@ mod tests {
         );
         arena.announced(9..10);
         assert!(arena.sealed_bytes(8..24, 12, &[], &reads).is_none());
+    }
+
+    #[test]
+    fn an_older_snapshot_outside_the_latest_close_is_never_staged() {
+        let mut arena = Arena::new(ARENA_BYTES);
+        arena.allocate(0..2 * BLOCK_BYTES, 0);
+        let old = BLOCK_BYTES - 16..BLOCK_BYTES + 16;
+        let closed = BLOCK_BYTES - 8..BLOCK_BYTES + 8;
+        let mut reads = Reads::default();
+        arena.record(&mut reads, old.clone());
+        assert!(arena.snapshot(old.clone(), |data| {
+            data.fill(0x11);
+            true
+        }));
+        assert!(arena.snapshot(closed.clone(), |data| {
+            data.fill(0x42);
+            true
+        }));
+        arena.seal(&closed, 10);
+        assert_eq!(
+            arena.sealed_bytes(closed, 11, &[], &reads),
+            Some(&[0x42; 16][..])
+        );
+        assert!(arena.sealed_bytes(old, 11, &[], &reads).is_none());
     }
 
     #[test]

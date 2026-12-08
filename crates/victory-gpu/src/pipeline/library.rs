@@ -585,6 +585,7 @@ pub(crate) fn save(now: bool) {
     const SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
     const BUSY_SAVE_MIN_ADDED: u64 = 64;
     let (Some(dir), Some(library)) = (DIR.get(), library()) else { return };
+    let defer_binary = !now && crate::frame::current() != 0 && save_on_exit();
     let mut last = if now {
         LAST.lock().unwrap_or_else(|e| e.into_inner())
     } else {
@@ -598,7 +599,12 @@ pub(crate) fn save(now: bool) {
         }
         last
     };
-    if library.added.load(Ordering::Relaxed) == 0 && !USED_CHANGED.load(Ordering::Relaxed) {
+    let pending = library.added.load(Ordering::Relaxed);
+    if defer_binary && pending != 0 {
+        static REPORTED: std::sync::Once = std::sync::Once::new();
+        REPORTED.call_once(|| tracing::info!(pending, "pipeline library checkpoint deferred until exit"));
+    }
+    if (pending == 0 || defer_binary) && !USED_CHANGED.load(Ordering::Relaxed) {
         return;
     }
     // Hold through publication so a shutdown save cannot race a worker's
@@ -614,7 +620,12 @@ pub(crate) fn save(now: bool) {
     // added: the library on disk is then what it was, and only the early
     // list is written (a title pipeline first drawn with wrote all 1,352 MB
     // of the library again: run 60's second save).
-    let (bytes, added) = {
+    let (bytes, added) = if defer_binary {
+        if !USED_CHANGED.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        (0, 0)
+    } else {
         let _all = one_call();
         // No store between asking the size and writing; loads go on.
         let _alone = library.saving.write().unwrap_or_else(|e| e.into_inner());
@@ -679,6 +690,11 @@ pub(crate) fn save(now: bool) {
             tracing::warn!(error = %e, "host pipeline library not saved");
         }
     }
+}
+
+fn save_on_exit() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_PIPELINE_SAVE_ON_EXIT"))
 }
 
 /// Writes the library's `size` serialised bytes to the file `tmp`: through

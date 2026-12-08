@@ -4289,7 +4289,7 @@ impl Shadow {
     /// [`Shadow::update_free`] of `[from, to)` outside final ranges.
     fn update_plain(&self, from: usize, to: usize) -> usize {
         if self.watched.load(Ordering::Relaxed) != NOT_WATCHED {
-            let feed = self.feed_eligible();
+            let feed = self.feed_eligible() && crate::upload_feed::may_stage(from, to - from);
             let fresh = if feed {
                 // The live feed must see writes between a producer seal and
                 // this refresh, even when the submission collected watches ahead.
@@ -4325,7 +4325,7 @@ impl Shadow {
         to - from
     }
 
-    /// The feed targets one ordinary allocation whose GPU copy is in VRAM.
+    /// The feed targets selected ordinary arenas with device-local copies.
     /// A shadow with GPU write intent still needs the byte-preserving
     /// comparison, even on the CPU ranges around a pending GPU write.
     fn feed_eligible(&self) -> bool {
@@ -5590,8 +5590,8 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         // (`crate::inplace::place_for`): the buffer is the title's own
         // memory. Not the big ones `cards` puts in the card's memory: those
         // are read too often to stay in the PC's.
-        // The selected 4 MiB feed is smaller than the ordinary card-buffer
-        // minimum on 8 GiB adapters. It still competes for the same budget.
+        // A selected 4 MiB arena is smaller than the ordinary card-buffer
+        // minimum on 8 GiB adapters. The existing budget still applies.
         let live_feed = crate::upload_feed::is_selected(key.0 as usize, len);
         let big = cards() && (live_feed || size >= card_limits().0 || card_all());
         // Renderer port 1 (`crate::port`, `VICTORY_PORT_CONSTANTS=1`): the

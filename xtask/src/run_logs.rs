@@ -55,9 +55,62 @@ struct Run {
     largest_shared_trial: Option<f64>,
     ownership: Option<OwnershipSample>,
     ownership_stopped: bool,
-    upload_feed: [Option<f64>; 4],
+    upload_feed: UploadFeed,
+    streaming: Streaming,
     deferred_pipeline_builds: Option<f64>,
     speculative_pipeline_residency: [Option<f64>; 2],
+}
+
+#[derive(Default)]
+struct Streaming {
+    request_us: Option<f64>,
+    queue_us: Option<f64>,
+    staging_bytes: Option<f64>,
+    staging_waits: Option<f64>,
+    scratch_reuses: Option<f64>,
+    scratch_allocations: Option<f64>,
+    pipeline_us: Option<f64>,
+    peak_pipeline_us: Option<f64>,
+}
+
+#[derive(Default)]
+struct UploadFeed {
+    seen: bool,
+    arenas: Option<f64>,
+    capacity_bytes: Option<f64>,
+    ordinary_bytes: Option<f64>,
+    live_bytes: Option<f64>,
+    live_ranges: Option<f64>,
+    fallback_ranges: Option<f64>,
+    close_count: Option<f64>,
+    close_us: Option<f64>,
+    refresh_count: Option<f64>,
+    refresh_us: Option<f64>,
+}
+
+impl UploadFeed {
+    fn read(&mut self, sample: &str) {
+        for (value, key) in [
+            (&mut self.arenas, "arenas"),
+            (&mut self.capacity_bytes, "snapshot_capacity_bytes"),
+            (&mut self.ordinary_bytes, "baseline_staged_bytes"),
+            (&mut self.live_bytes, "live_staged_bytes"),
+            (&mut self.live_ranges, "live_staged_ranges"),
+            (&mut self.fallback_ranges, "live_fallback_ranges"),
+            (&mut self.close_count, "close_snapshots"),
+            (&mut self.close_us, "close_us"),
+            (&mut self.refresh_count, "refreshes"),
+            (&mut self.refresh_us, "refresh_us"),
+        ] {
+            let sample = field(sample, key);
+            self.seen |= sample.is_some();
+            record(value, sample, f64::max);
+        }
+    }
+
+    fn average_us(elapsed: Option<f64>, count: Option<f64>) -> Option<f64> {
+        Some(elapsed? / count.filter(|&n| n > 0.0)?)
+    }
 }
 
 struct OwnershipSample {
@@ -225,14 +278,20 @@ fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
             }
         }
         if let Some((_, sample)) = line.split_once("upload feed check ") {
-            for (value, key) in run.upload_feed.iter_mut().zip([
-                "baseline_staged_bytes",
-                "live_staged_bytes",
-                "live_staged_ranges",
-                "live_fallback_ranges",
-            ]) {
-                record(value, field(sample, key), f64::max);
-            }
+            run.upload_feed.read(sample);
+        }
+        if let Some((_, sample)) = line.split_once("dstorage streaming window ") {
+            let streaming = &mut run.streaming;
+            record(&mut streaming.request_us, field(sample, "peak_request_us"), f64::max);
+            record(&mut streaming.queue_us, field(sample, "peak_queue_us"), f64::max);
+            record(&mut streaming.staging_bytes, field(sample, "staging_peak_bytes"), f64::max);
+            record(&mut streaming.staging_waits, field(sample, "staging_waits"), |a, b| a + b);
+            record(&mut streaming.scratch_reuses, field(sample, "scratch_reuses"), |a, b| a + b);
+            record(&mut streaming.scratch_allocations, field(sample, "scratch_allocations"), |a, b| a + b);
+        }
+        if let Some((_, sample)) = line.split_once("pipeline wait window ") {
+            record(&mut run.streaming.pipeline_us, field(sample, "total_us"), |a, b| a + b);
+            record(&mut run.streaming.peak_pipeline_us, field(sample, "peak_us"), f64::max);
         }
         if let Some((_, sample)) = line.split_once("speculative pipeline builds deferred under memory pressure ")
             && let Some(deferred) = field(sample, "deferred")
@@ -453,7 +512,9 @@ fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
             || run.largest_shared_trial.is_some()
             || run.ownership.is_some()
             || run.ownership_stopped
-            || run.upload_feed.iter().any(Option::is_some)
+            || run.upload_feed.seen
+            || run.streaming.request_us.is_some()
+            || run.streaming.pipeline_us.is_some()
             || run.deferred_pipeline_builds.is_some()
             || run.speculative_pipeline_residency.iter().any(Option::is_some),
         "no frame, memory or placement measurements found"
@@ -491,8 +552,10 @@ fn percentile(sorted: &[f64], percent: usize) -> Option<f64> {
 }
 
 impl Run {
-    fn metrics(&self) -> [(&'static str, Option<f64>); 40] {
+    fn metrics(&self) -> [(&'static str, Option<f64>); 54] {
         let sweep_recorded = self.forced_sweep_recording || self.forced_sweeps != 0;
+        let feed = &self.upload_feed;
+        let streaming = &self.streaming;
         [
             (
                 "Present interval median (ms)",
@@ -551,10 +614,24 @@ impl Run {
             ),
             ("UMEM peak in-place bytes (MiB)", self.umem_in_place_peak),
             ("UMEM peak GPU upload bytes (MiB)", self.umem_upload_peak),
-            ("Selected arena ordinary staged (MiB)", self.upload_feed[0].map(|n| n / 1_048_576.0)),
-            ("Selected arena live staged (MiB)", self.upload_feed[1].map(|n| n / 1_048_576.0)),
-            ("Selected arena live ranges", self.upload_feed[2]),
-            ("Selected arena fallback ranges", self.upload_feed[3]),
+            ("Upload feed arenas", feed.arenas),
+            ("Upload feed snapshot capacity (MiB)", feed.capacity_bytes.map(|n| n / 1_048_576.0)),
+            ("Selected arenas ordinary staged (MiB)", feed.ordinary_bytes.map(|n| n / 1_048_576.0)),
+            ("Selected arenas live staged (MiB)", feed.live_bytes.map(|n| n / 1_048_576.0)),
+            ("Selected arenas live ranges", feed.live_ranges),
+            ("Selected arenas fallback ranges", feed.fallback_ranges),
+            ("Upload feed close snapshot attempts", feed.close_count),
+            ("Upload feed average close snapshot (us)", UploadFeed::average_us(feed.close_us, feed.close_count)),
+            ("Selected arena refreshes", feed.refresh_count),
+            ("Selected arenas average refresh (us)", UploadFeed::average_us(feed.refresh_us, feed.refresh_count)),
+            ("Slowest sampled storage request (ms)", streaming.request_us.map(|us| us / 1000.0)),
+            ("Longest sampled storage queue delay (ms)", streaming.queue_us.map(|us| us / 1000.0)),
+            ("Peak sampled storage staging (MiB)", streaming.staging_bytes.map(|bytes| bytes / 1_048_576.0)),
+            ("Sampled storage staging waits", streaming.staging_waits),
+            ("Sampled storage scratch reuses", streaming.scratch_reuses),
+            ("Sampled storage scratch allocations", streaming.scratch_allocations),
+            ("Sampled pipeline waits, all threads (ms)", streaming.pipeline_us.map(|us| us / 1000.0)),
+            ("Longest sampled pipeline wait (ms)", streaming.peak_pipeline_us.map(|us| us / 1000.0)),
             ("Deferred speculative pipeline builds", self.deferred_pipeline_builds),
             ("Claimed speculative pipelines", self.speculative_pipeline_residency[0]),
             ("Released speculative pipelines", self.speculative_pipeline_residency[1]),
@@ -706,17 +783,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn compares_streaming_window_peaks_and_counts() {
+        let log = concat!(
+            "INFO dstorage streaming window peak_request_us=20000 peak_queue_us=70000 staging_peak_bytes=2097152 staging_waits=1 scratch_reuses=8 scratch_allocations=2\n",
+            "INFO dstorage streaming window peak_request_us=40000 peak_queue_us=30000 staging_peak_bytes=1048576 staging_waits=3 scratch_reuses=4 scratch_allocations=1\n",
+            "INFO pipeline wait window total_us=12000 peak_us=7000\n",
+            "INFO pipeline wait window total_us=8000 peak_us=5000\n",
+        );
+        let run = summarize(log.as_bytes(), 0).unwrap();
+        let metrics: BTreeMap<_, _> = run.metrics().into_iter().collect();
+        assert_eq!(metrics["Slowest sampled storage request (ms)"], Some(40.0));
+        assert_eq!(metrics["Longest sampled storage queue delay (ms)"], Some(70.0));
+        assert_eq!(metrics["Peak sampled storage staging (MiB)"], Some(2.0));
+        assert_eq!(metrics["Sampled storage staging waits"], Some(4.0));
+        assert_eq!(metrics["Sampled storage scratch reuses"], Some(12.0));
+        assert_eq!(metrics["Sampled storage scratch allocations"], Some(3.0));
+        assert_eq!(metrics["Sampled pipeline waits, all threads (ms)"], Some(20.0));
+        assert_eq!(metrics["Longest sampled pipeline wait (ms)"], Some(7.0));
+    }
+
+    #[test]
     fn upload_feed_totals_and_pipeline_deferrals_are_compared() {
         let log = concat!(
             "INFO upload feed check baseline_staged_bytes=1048576 live_staged_bytes=1048576 live_staged_ranges=2 live_fallback_ranges=1\n",
-            "INFO upload feed check baseline_staged_bytes=1048576 live_staged_bytes=2097152 live_staged_ranges=3 live_fallback_ranges=1\n",
+            "INFO upload feed check baseline_staged_bytes=1048576 live_staged_bytes=2097152 live_staged_ranges=3 live_fallback_ranges=1 arenas=4 snapshot_capacity_bytes=16777216 close_snapshots=5 close_us=150 refreshes=10 refresh_us=500\n",
             "INFO speculative pipeline builds deferred under memory pressure deferred=5\n",
             "INFO speculative pipeline builds deferred under memory pressure deferred=2\n",
             "INFO speculative pipeline residency warm_claimed=2 warm_released=4\n",
             "INFO speculative pipeline residency warm_claimed=0 warm_released=1\n",
         );
         let run = summarize(log.as_bytes(), 0).unwrap();
-        assert_eq!(run.upload_feed, [Some(1_048_576.0), Some(2_097_152.0), Some(3.0), Some(1.0)]);
+        let metrics: BTreeMap<_, _> = run.metrics().into_iter().collect();
+        assert_eq!(metrics["Upload feed arenas"], Some(4.0));
+        assert_eq!(metrics["Upload feed snapshot capacity (MiB)"], Some(16.0));
+        assert_eq!(metrics["Selected arenas ordinary staged (MiB)"], Some(1.0));
+        assert_eq!(metrics["Selected arenas live staged (MiB)"], Some(2.0));
+        assert_eq!(metrics["Selected arenas live ranges"], Some(3.0));
+        assert_eq!(metrics["Selected arenas fallback ranges"], Some(1.0));
+        assert_eq!(metrics["Upload feed average close snapshot (us)"], Some(30.0));
+        assert_eq!(metrics["Selected arenas average refresh (us)"], Some(50.0));
+        assert_eq!(UploadFeed::average_us(Some(0.0), Some(0.0)), None);
         assert_eq!(run.deferred_pipeline_builds, Some(7.0));
         assert_eq!(run.speculative_pipeline_residency, [Some(2.0), Some(5.0)]);
     }

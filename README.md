@@ -181,9 +181,11 @@ reports observed GPU use relative to allocation reuse.
 The option defaults to **Off**. [Tester steps](WINDOWS-TESTER-GUIDE.md#check-one-upload-arena)
 
 **Live upload feed (experimental)** (`VICTORY_UPLOAD_FEED=1`) uses verified
-command-list snapshots for one ordinary upload arena. The ordinary upload and
-submission fence paths handle GPU transfer and retirement. Compare with the
-check-only tester run before using the live option.
+command-list snapshots for one ordinary upload arena by default.
+`VICTORY_UPLOAD_FEED_ARENAS=4` enables the wider trial with up to four arenas
+and 16 MiB of snapshots. The existing upload and submission fence paths
+handle GPU transfer and retirement. Compare the check-only, one-arena, and
+four-arena tester runs on the same route.
 
 **Reduce graphics warmup under memory pressure** (`VICTORY_PIPELINE_PRESSURE=1`)
 defers speculative pipeline builds when Windows commit headroom drops to
@@ -192,6 +194,15 @@ pipeline reuse off, it keeps up to 64 warmed graphics pipelines that have
 yet to be requested and releases them under pressure. Claimed pipelines and
 opening-scene producers keep their normal lifetimes. The session log reports
 warm results claimed and released.
+
+**Check streaming and stutter** compares a warmed Series S drive in the
+launcher. DirectStorage reuses up to 4 MiB of idle CPU scratch by default.
+Set `VICTORY_DSTORAGE_REUSE_SCRATCH=0` to compare with fresh allocations.
+The preset enables `VICTORY_PIPELINE_RESERVE_WORKER=1`, which leaves one
+compiler available for requested work once frames begin if there are at
+least two general workers. It also enables `VICTORY_PIPELINE_SAVE_ON_EXIT=1`,
+which defers binary cache writes during play until normal exit. Both pipeline
+switches default off. [Tester steps](WINDOWS-TESTER-GUIDE.md#check-streaming-and-stutter)
 
 For a CrossOver install check, run `node build.mjs --cross --crossover` from `launcher/` with the Windows cross-build tools. The resulting `umemVI-CrossOver-Windows-x64-setup.exe` skips the Microsoft WebView2 installer step. The launcher still needs WebView2 installed in the same bottle. To test the engine independently, use the bottle's Run Command to run the installed `victory.exe` with `--version`. [CrossOver guide](https://support.codeweavers.com/en_US/crossover-mac-user-guide)
 When texture caching is enabled, **Prepare graphics** also builds the BCPack

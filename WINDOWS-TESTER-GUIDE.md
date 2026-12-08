@@ -202,6 +202,21 @@ This run is the reference for every comparison that follows.
 
 **If it crashes or freezes,** save whatever report you can get and note where it happened and how long you had been playing. If the game stays frozen, use **Stop session** in the launcher.
 
+#### Check streaming and stutter
+
+After the baseline, choose **Tools → Tester runs → Check streaming and
+stutter**. Repeat the same ten-minute drive from the same save. Use the same
+external SSD and leave frame generation off. Drive the route once before
+recording either run so both benefit from a warmed cache. Note any short
+freeze, late textures, or missing scenery. Quit from the game menu and wait
+until the launcher returns before saving the report. Send it with the baseline.
+
+Compare p95 and p99 frame times, the longest sampled pipeline wait, and
+storage request and queue delays. The report also shows scratch allocations
+and reuses. If comparing scratch reuse alone, repeat the baseline with
+`VICTORY_DSTORAGE_REUSE_SCRATCH=0` in **Extra engine switches** and start
+**Record a play test** from Help.
+
 ### Test 3. Faster frames
 
 Each row is one recorded run of the Test 2 route with **one** change from the baseline. Start with the first three rows; they are the most likely to help.
@@ -340,7 +355,12 @@ Turn the option back off after saving the report.
 After the upload check, run **Try the live upload feed** on the same warmed
 route. Send both reports. The live run's `upload feed check` lines show
 `live_staged_bytes` and `live_fallback_ranges`. Note any flicker, missing
-geometry, freeze, or change in stutter. Return to the baseline before
+geometry, freeze, or change in stutter. Then use **Try four live upload
+arenas** on the same route and compare coverage and submission time with the
+one-arena run. The `arenas` field shows how many suitable upload arenas the
+title actually allocated. The report comparison shows how much time was
+spent on each snapshot at list close and each upload refresh at submission.
+Return to the baseline before
 running **Limit graphics warmup when memory is low**. For that run, compare
 peak commit and p99 frame time. Include the `speculative pipeline builds
 deferred under memory pressure` and `speculative pipeline residency` lines.

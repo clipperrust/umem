@@ -14,6 +14,8 @@
 #[cfg(any(windows, test))]
 pub mod bink;
 mod dstorage_admission;
+#[cfg(any(windows, test))]
+mod dstorage_scratch;
 #[cfg(windows)]
 pub mod firstperson;
 mod host;
