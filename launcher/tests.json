@@ -140,6 +140,14 @@
         "settings": {
           "more": "VICTORY_CACHE_ROOT_CONSTANTS=1"
         }
+      },
+      {
+        "id": "record-refresh-spans",
+        "title": "Test 15 · Prepare memory ranges before GPU submission",
+        "instructions": "Repeat the warmed Test 2 route. Drive into several new areas and check for stale textures or missing objects. Compare the reports for CPU preparation time and slow frames.",
+        "settings": {
+          "more": "VICTORY_RECORD_REFRESH_SPANS=1"
+        }
       }
     ]
   },
@@ -582,6 +590,16 @@
         "action": "play",
         "settings": {
           "gpuPassTiming": true
+        }
+      },
+      {
+        "id": "19-vfx-gpu-passes",
+        "title": "Measure sun shafts, smoke and fire",
+        "instructions": "Prepare graphics first. Spend 30 seconds looking at sunlit haze, then repeat an in-game fire or explosion effect several times with smoke close to the camera. Note when each scene started and save the report. This is a GPU timing run.",
+        "action": "play",
+        "settings": {
+          "gpuPassTiming": true,
+          "more": "VICTORY_GPU_PASS_SAMPLE_EVERY=60"
         }
       },
       {

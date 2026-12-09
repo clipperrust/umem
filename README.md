@@ -182,6 +182,9 @@ uses a separate shader-cache key and leaves compute translations unchanged.
 Test 14 (`VICTORY_CACHE_ROOT_CONSTANTS=1`) skips unchanged D3D12 root
 constant writes within a command list. It reports calls issued and skipped
 and starts off for ordinary play.
+Test 15 (`VICTORY_RECORD_REFRESH_SPANS=1`) summarizes recorded memory
+refresh ranges when each command list closes. Compare preparation time,
+summary cost and slow frames against Test 2. It starts off for ordinary play.
 **Identical pipeline reuse** can measure how often the game requests an exact
 match for a pipeline that is ready, or share that pipeline and skip a new
 host root signature and pipeline load or build. It defaults to **Off**.
@@ -614,6 +617,9 @@ set and records their GPU time at the existing submission fences. Each
 sample covers up to 64 lists and 128 commands per list. The session report
 shows coverage and ranks up to 12 groups per report interval. Use it alone
 for pass ranking and turn it off when measuring FPS. [Tester steps](WINDOWS-TESTER-GUIDE.md#measure-gpu-passes-in-the-open-world)
+
+**Measure sun shafts, smoke and fire** sets `VICTORY_GPU_PASS_SAMPLE_EVERY=60`
+to sample short effects more often. The accepted interval is 60–1,200 presents.
 
 `VICTORY_PIPELINE_PIECES=compute` enables experimental compute pipeline creation
 from separate code and metadata. Unsupported descriptions and shaders are

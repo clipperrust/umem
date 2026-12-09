@@ -2,10 +2,16 @@
 
 use std::collections::BTreeMap;
 
-const SAMPLE_EVERY: u64 = 240;
+const DEFAULT_SAMPLE_EVERY: u64 = 240;
 
-pub(crate) fn sample_after(present: u64) -> Option<u64> {
-    (present != 0 && present.is_multiple_of(SAMPLE_EVERY)).then_some(present)
+pub(crate) fn sample_every(value: Option<&str>) -> u64 {
+    value.and_then(|value| value.parse().ok())
+        .filter(|n| (60..=1_200).contains(n))
+        .unwrap_or(DEFAULT_SAMPLE_EVERY)
+}
+
+pub(crate) fn sample_after(present: u64, every: u64) -> Option<u64> {
+    (present != 0 && present.is_multiple_of(every)).then_some(present)
 }
 
 #[derive(Default)]
@@ -45,11 +51,19 @@ mod tests {
 
     #[test]
     fn one_present_interval_at_a_time_after_warmup() {
-        assert_eq!(sample_after(0), None);
-        assert_eq!(sample_after(239), None);
-        assert_eq!(sample_after(240), Some(240));
-        assert_eq!(sample_after(241), None);
-        assert_eq!(sample_after(480), Some(480));
+        let every = sample_every(None);
+        assert_eq!(sample_after(0, every), None);
+        assert_eq!(sample_after(239, every), None);
+        assert_eq!(sample_after(240, every), Some(240));
+        assert_eq!(sample_after(241, every), None);
+        assert_eq!(sample_after(480, every), Some(480));
+
+        let every = sample_every(Some("60"));
+        assert_eq!(sample_after(59, every), None);
+        assert_eq!(sample_after(60, every), Some(60));
+        assert_eq!(sample_after(61, every), None);
+        assert_eq!(sample_every(Some("0")), DEFAULT_SAMPLE_EVERY);
+        assert_eq!(sample_every(Some("invalid")), DEFAULT_SAMPLE_EVERY);
     }
 
     #[test]

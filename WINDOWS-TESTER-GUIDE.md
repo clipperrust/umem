@@ -237,6 +237,7 @@ Choose from **Tune stutter and streaming** if you want to isolate a change.
 | Test 12 · Detect the game drive | Test 2 on the same drive | Archive I/O selected by Windows, storage queue delay and late textures |
 | Test 13 · Check NVIDIA object flicker | Warmed Test 2 on the same NVIDIA PC | Black or flickering objects, missing geometry and frame times |
 | Test 14 · Skip repeated graphics settings | Warmed Test 2 on the same route | Root constant binds skipped, shader cache reuse, frame times and any missing geometry |
+| Test 15 · Prepare memory ranges before GPU submission | Warmed Test 2 on the same route | Submission preparation time, total CPU time summarizing ranges, p95/p99 and late textures |
 
 To check shader cache reuse, run **Prepare graphics** twice with the same
 settings. Save the second report and compare the `shader cache` summary.
@@ -362,6 +363,12 @@ and use **Save report** to save `19-gpu-passes.txt`. The `GPU pass cost` lines
 rank shader groups by sampled GPU time. `GPU pass sample coverage` shows how
 much was timed and how much hit the sample limits. Turn the option back off
 before repeating an FPS test.
+
+For effects, choose **Measure sun shafts, smoke and fire** under **Tester
+runs**. Hold the camera on sunlit haze for 30 seconds, then repeat a fire or
+explosion effect several times with smoke near the camera. Note when each
+scene started and save the report. This run samples every 60 presents so
+short bursts are more likely to appear in the pass report.
 
 #### Check one upload arena
 

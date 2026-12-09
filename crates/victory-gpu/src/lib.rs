@@ -145,6 +145,8 @@ mod tiles;
 pub mod signature;
 #[cfg(any(windows, test))]
 mod sweep_policy;
+#[cfg(any(windows, test))]
+mod submission_ranges;
 mod switch;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod ab;

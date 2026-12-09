@@ -2866,6 +2866,8 @@ struct Deferred {
     upload_reads: Option<Box<crate::upload_feed::ReadSet>>,
     /// Destination, source, bytes.
     copies: Vec<Step>,
+    /// Closed-list summary used by the submission-wide refresh queries.
+    refresh_spans: Option<crate::submission_ranges::RefreshSpans>,
     uploads: Vec<ID3D12Resource>,
     /// The bytes of `uploads` (counted in [`ALIVE`] while they are held).
     upload_bytes: u64,
@@ -2919,6 +2921,41 @@ struct Deferred {
 }
 
 impl Deferred {
+    fn summarize_refreshes(&mut self) {
+        use crate::submission_ranges::{RefreshSpans, Span};
+        if self.copies.is_empty() {
+            return;
+        }
+        let started = std::time::Instant::now();
+        let summary = RefreshSpans::collect(self.copies.len(), self.copies.iter().enumerate().filter_map(|(step, command)| {
+            let Step::Refresh(copy, from, bytes) = command else { return None; };
+            let span = Span { step, from: *from, to: *from + *bytes };
+            Some((std::sync::Arc::as_ptr(copy) as usize, span))
+        }));
+        REFRESH_SPAN_COUNTS[0].fetch_add(summary.steps as u64, Ordering::Relaxed);
+        REFRESH_SPAN_COUNTS[1].fetch_add(summary.refreshes as u64, Ordering::Relaxed);
+        REFRESH_SPAN_COUNTS[2].fetch_add(summary.spans.len() as u64, Ordering::Relaxed);
+        REFRESH_SPAN_COUNTS[3].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+        self.refresh_spans = Some(summary);
+    }
+
+    fn each_refresh(&self, mut visit: impl FnMut(&std::sync::Arc<crate::shadow::Shadow>, usize, usize)) {
+        if let Some(spans) = self.refresh_spans.as_ref().and_then(|spans| spans.for_recording(self.copies.len())) {
+            for span in spans {
+                let Step::Refresh(copy, ..) = &self.copies[span.step] else {
+                    unreachable!("refresh span must point to the recording's first refresh of the copy");
+                };
+                visit(copy, span.from, span.to);
+            }
+        } else {
+            for step in &self.copies {
+                if let Step::Refresh(copy, from, bytes) = step {
+                    visit(copy, *from, *from + *bytes);
+                }
+            }
+        }
+    }
+
     /// Holds `buffer` (`size` bytes of upload memory) until the list is
     /// reset.
     fn hold_upload(&mut self, buffer: ID3D12Resource, size: u64) {
@@ -2936,6 +2973,8 @@ impl Deferred {
         self.filled.clear();
     }
 }
+
+static REFRESH_SPAN_COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 impl HostList {
     pub(crate) fn frame_generation_inputs(&self, inputs: crate::framegen::Inputs) {
@@ -3696,20 +3735,18 @@ fn stale_under_flights(runs: &[&HostList]) -> Vec<(std::sync::Arc<crate::shadow:
     let mut places: ByCopy<Option<usize>> = ByCopy::default();
     let scanning = std::time::Instant::now();
     for list in runs {
-        for step in &list.deferred().copies {
-            if let Step::Refresh(shadow, address, len) = step {
-                let place = places.entry(Arc::as_ptr(shadow) as usize).or_insert_with(|| {
-                    shadow.writes_pending().then(|| {
-                        spans.push((shadow.clone(), *address, *address + *len));
-                        spans.len() - 1
-                    })
-                });
-                if let Some(i) = *place {
-                    let s = &mut spans[i];
-                    (s.1, s.2) = (s.1.min(*address), s.2.max(*address + *len));
-                }
+        list.deferred().each_refresh(|shadow, from, to| {
+            let place = places.entry(Arc::as_ptr(shadow) as usize).or_insert_with(|| {
+                shadow.writes_pending().then(|| {
+                    spans.push((shadow.clone(), from, to));
+                    spans.len() - 1
+                })
+            });
+            if let Some(i) = *place {
+                let s = &mut spans[i];
+                (s.1, s.2) = (s.1.min(from), s.2.max(to));
             }
-        }
+        });
     }
     if late_exact() {
         // The title's bytes are put in beside the flights' writes; a
@@ -4343,6 +4380,10 @@ fn late_line(frames: f64) {
     crate::texback::report_direct_readback();
     crate::descriptor::report_fill();
     crate::draw::report_root_constants();
+    let [steps, refreshes, spans, close_us] = REFRESH_SPAN_COUNTS.each_ref().map(|total| total.load(Ordering::Relaxed));
+    if steps != 0 {
+        tracing::info!(steps, refreshes, spans, close_us, "recorded submission refresh ranges");
+    }
     #[cfg(feature = "diagnostics")]
     crate::rt::report(frames);
     if let Some(report) = crate::ON_EVERY_REPORT.get() {
@@ -6500,16 +6541,14 @@ impl Host {
         if crate::watch::once() {
             let mut spans: ByCopy<(usize, usize)> = ByCopy::default();
             for list in runs {
-                for step in &list.deferred().copies {
-                    if let Step::Refresh(shadow, address, len) = step
-                        && shadow.asked_ahead()
-                    {
+                list.deferred().each_refresh(|shadow, from, to| {
+                    if shadow.asked_ahead() {
                         let span = spans
                             .entry(std::sync::Arc::as_ptr(shadow) as usize)
-                            .or_insert((*address, *address + *len));
-                        *span = (span.0.min(*address), span.1.max(*address + *len));
+                            .or_insert((from, to));
+                        *span = (span.0.min(from), span.1.max(to));
                     }
-                }
+                });
             }
             let ranges: Vec<(usize, usize)> = spans.into_values().collect();
             #[cfg(feature = "diagnostics")]
@@ -7343,6 +7382,10 @@ impl HostList {
         self.batches_common();
         self.card_budget_out();
         self.take_coming();
+        static SUMMARIZE: OnceLock<bool> = OnceLock::new();
+        if *SUMMARIZE.get_or_init(|| crate::switch::on("VICTORY_RECORD_REFRESH_SPANS")) {
+            self.deferred().summarize_refreshes();
+        }
         #[cfg(feature = "diagnostics")]
         if let Some(stamps) = self.stamps() {
             let count = (self.notes.lock().unwrap_or_else(|e| e.into_inner()).len() as u32).min(STAMPS - 1);

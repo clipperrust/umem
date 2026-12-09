@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use super::{HostList, TimestampStorage};
-use crate::gpu_passes::{Costs, sample_after};
+use crate::gpu_passes::{Costs, sample_after, sample_every};
 
 const MAX_LISTS: usize = 64;
 const MAX_COMMANDS: usize = 128;
@@ -38,8 +38,12 @@ pub(super) fn presented() {
     }) {
         return;
     }
+    static EVERY: OnceLock<u64> = OnceLock::new();
+    let every = *EVERY.get_or_init(|| {
+        sample_every(std::env::var("VICTORY_GPU_PASS_SAMPLE_EVERY").ok().as_deref())
+    });
     let present = PRESENTS.fetch_add(1, Relaxed) + 1;
-    let sample = sample_after(present);
+    let sample = sample_after(present, every);
     ACTIVE.store(sample.unwrap_or(0), Relaxed);
     if sample.is_some() {
         tracing::info!(after_present = present, "GPU pass sample started");

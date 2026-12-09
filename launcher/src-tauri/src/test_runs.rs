@@ -260,6 +260,7 @@ mod tests {
             ("storage-auto-handles", "VICTORY_DSTORAGE_IO", "auto"),
             ("nvidia-dynamic-user-data", "VICTORY_NVIDIA_DYNAMIC_USER_DATA", "1"),
             ("cache-root-constants", "VICTORY_CACHE_ROOT_CONSTANTS", "1"),
+            ("record-refresh-spans", "VICTORY_RECORD_REFRESH_SPANS", "1"),
         ] {
             let mut candidate = environment(id);
             assert_eq!(candidate.remove(switch).as_deref(), Some(value), "{id}");
