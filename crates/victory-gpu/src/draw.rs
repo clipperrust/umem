@@ -23,6 +23,16 @@ use windows::core::Interface;
 use crate::host::{HostList, transition};
 use crate::object::This;
 use crate::pipeline::host::HostPipeline;
+use crate::root_constants::{DWORDS, RootConstants};
+
+static ROOT_CONSTANT_BINDS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+pub(crate) fn report_root_constants() {
+    let [issued, skipped] = ROOT_CONSTANT_BINDS.each_ref().map(|total| total.load(Ordering::Relaxed));
+    if issued != 0 || skipped != 0 {
+        tracing::info!(issued, skipped, "root constant binds");
+    }
+}
 
 /// Shader interface metadata shared by every pipeline variant and draw.
 pub(crate) struct TablePlan {
@@ -456,6 +466,8 @@ pub(crate) struct State {
     host_pipeline: usize,
     /// Graphics, compute.
     host_roots: [usize; 2],
+    host_constants: [RootConstants; 2],
+    constant_binds: [u64; 2],
     host_heaps: [usize; 2],
     host_heaps_set: bool,
     /// Tables made afresh in this list: (table, slot count, contents) → first
@@ -480,6 +492,7 @@ pub(crate) struct State {
 
 impl Drop for State {
     fn drop(&mut self) {
+        self.report_constant_binds();
         for &(heap, first, n) in &self.dynamic {
             crate::descriptor::release_dynamic(heap, first, n);
         }
@@ -487,6 +500,14 @@ impl Drop for State {
 }
 
 impl State {
+    fn report_constant_binds(&mut self) {
+        for (total, local) in ROOT_CONSTANT_BINDS.iter().zip(&mut self.constant_binds) {
+            if *local != 0 {
+                total.fetch_add(std::mem::take(local), Ordering::Relaxed);
+            }
+        }
+    }
+
     /// The list's submission has run (submissions are waited for): the
     /// dynamic slots its tables were made in are given back, not kept
     /// until the title resets the list. A frame of the opening cutscene
@@ -495,6 +516,7 @@ impl State {
     /// shortcut: a list the title runs a second time without a reset then
     /// reads slots others may have taken (logged once).
     pub(crate) fn tables_done(&mut self) {
+        self.report_constant_binds();
         if self.tables_gone && self.dynamic.is_empty() {
             return;
         }
@@ -1503,6 +1525,7 @@ impl State {
     ) -> u32 {
         use victory_shader::emit::{USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS};
         match kind {
+            victory_shader::emit::USER_ZERO => return 0,
             crate::shader_replace::USER_NULL_SLOT => return victory_shader::emit::view_heap_limit(),
             crate::shader_replace::USER_RAW_TWINS => {
                 let raw = victory_shader::emit::raw_views();
@@ -1845,7 +1868,8 @@ impl State {
         };
         TESTED_DEPTH.set((tested, false));
         let root = p.root.as_raw() as usize;
-        if self.host_roots[usize::from(compute)] != root {
+        let scope = usize::from(compute);
+        if self.host_roots[scope] != root {
             // SAFETY: an open list and a live root signature.
             unsafe {
                 if compute {
@@ -1854,7 +1878,8 @@ impl State {
                     l.SetGraphicsRootSignature(&p.root);
                 }
             }
-            self.host_roots[usize::from(compute)] = root;
+            self.host_roots[scope] = root;
+            self.host_constants[scope].clear();
         }
         // By host object: a title pipeline released and another made at its
         // address is another host pipeline (the list keeps the old one).
@@ -1865,6 +1890,11 @@ impl State {
             // The title may release the pipeline before it submits the list.
             list.bind_pipeline(&p.name, &p.pso, &p.root);
         }
+        static CACHE_CONSTANTS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let cache_constants = *CACHE_CONSTANTS.get_or_init(|| {
+            std::env::var_os("VICTORY_CACHE_ROOT_CONSTANTS").is_some_and(|v| v == "1")
+        });
+        let mut constant_offset = 0;
         for stage in &p.stages {
             let t = stage.translated();
             STORES.set(t.stores);
@@ -1920,7 +1950,7 @@ impl State {
             };
             if let Some((param, dwords)) = stage.user_data {
                 // (A root signature holds 64 dwords.)
-                let mut room = [0u32; 64];
+                let mut room = [0u32; DWORDS];
                 let mut more = Vec::new();
                 let values: &mut [u32] = match room.get_mut(..dwords as usize) {
                     Some(values) => values,
@@ -1948,12 +1978,20 @@ impl State {
                     self.user.clear();
                     self.user.extend_from_slice(values);
                 }
-                // SAFETY: an open list; `values` covers the parameter.
-                unsafe {
-                    if compute {
-                        l.SetComputeRoot32BitConstants(param, dwords, values.as_ptr().cast(), 0);
-                    } else {
-                        l.SetGraphicsRoot32BitConstants(param, dwords, values.as_ptr().cast(), 0);
+                let bound = cache_constants
+                    && self.host_constants[scope].already_bound(param, constant_offset, values);
+                if cache_constants {
+                    constant_offset += values.len();
+                    self.constant_binds[usize::from(bound)] += 1;
+                }
+                if !bound {
+                    // SAFETY: an open list; `values` covers the parameter.
+                    unsafe {
+                        if compute {
+                            l.SetComputeRoot32BitConstants(param, dwords, values.as_ptr().cast(), 0);
+                        } else {
+                            l.SetGraphicsRoot32BitConstants(param, dwords, values.as_ptr().cast(), 0);
+                        }
                     }
                 }
             }
@@ -3505,6 +3543,7 @@ impl State {
             if let Some((param, word)) = compute_word(p, victory_shader::emit::USER_DISPATCH_THREADS_X) {
                 // SAFETY: an open list; the root signature has the word.
                 unsafe { list.list.SetComputeRoot32BitConstant(param, threads[0], word) };
+                self.host_constants[1].forget(param);
             }
         }
         let scratch = if let Some(param) = wave_scratch_param(p) {
@@ -3531,6 +3570,8 @@ impl State {
                 list.list.SetComputeRoot32BitConstant(px, x, wx);
                 list.list.SetComputeRoot32BitConstant(py, y, wy);
             }
+            self.host_constants[1].forget(px);
+            self.host_constants[1].forget(py);
             Some(buffer)
         } else {
             None

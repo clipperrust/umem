@@ -1098,6 +1098,8 @@ struct Views {
     /// The shapes of views of placed memory, and where each is.
     shapes: Vec<Shape>,
     shape_index: std::collections::BTreeMap<Shape, u32>,
+    #[cfg(windows)]
+    shape_fallbacks: u64,
 }
 
 /// Read far more often than written: every slot a draw reads through a
@@ -1217,6 +1219,8 @@ impl Views {
             ownerless_recycled: 0,
             shapes: Vec::new(),
             shape_index: std::collections::BTreeMap::new(),
+            #[cfg(windows)]
+            shape_fallbacks: 0,
         }
     }
 
@@ -1227,6 +1231,10 @@ impl Views {
             return Some(at);
         }
         if self.shapes.len() >= SHAPES {
+            #[cfg(windows)]
+            {
+                self.shape_fallbacks += 1;
+            }
             return None;
         }
         let at = self.shapes.len() as u32;
@@ -1417,6 +1425,30 @@ fn views_read() -> std::sync::RwLockReadGuard<'static, Views> {
 
 fn views_write() -> std::sync::RwLockWriteGuard<'static, Views> {
     VIEWS.write().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Sample the table in release logs so a long session can identify when
+/// new shapes spill into the ownerless entry table.
+#[cfg(windows)]
+pub(crate) fn report_fill() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    let next = NEXT.load(Relaxed);
+    if now < next {
+        return;
+    }
+    let Ok(views) = VIEWS.try_read() else { return; };
+    if NEXT.compare_exchange(next, now.saturating_add(300_000), Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let shapes = views.shapes.len();
+    let ownerless = views.ownerless.len();
+    let recycled = views.ownerless_recycled;
+    let shape_fallbacks = views.shape_fallbacks;
+    drop(views);
+    tracing::info!(shapes, shape_limit = SHAPES, ownerless, ownerless_cap = ownerless_cap(),
+        recycled, shape_fallbacks, "descriptor table fill");
 }
 
 /// For the memory line: the distinct views kept ([`Views`]), those of them

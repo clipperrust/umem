@@ -63,6 +63,8 @@ struct Run {
     prioritized_pipelines: [Option<f64>; 2],
     streamed_geometry: [Option<f64>; 5],
     direct_readback: [Option<f64>; 3],
+    root_binds_skipped: Option<f64>,
+    shader_cache: [Option<f64>; 3],
     console: Option<String>,
     tester_run: Option<String>,
     result: Option<String>,
@@ -345,6 +347,14 @@ fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
                 record(total, field(sample, key), |a, b| a + b);
             }
         }
+        if let Some((_, sample)) = line.split_once("root constant binds ") {
+            record(&mut run.root_binds_skipped, field(sample, "skipped"), f64::max);
+        }
+        if let Some((_, sample)) = line.split_once("shaders from the cache and translated so far ") {
+            for (total, key) in run.shader_cache.iter_mut().zip(["hits", "misses", "write_failures"]) {
+                record(total, field(sample, key), f64::max);
+            }
+        }
         if line.contains("GPU cleanup sweep timing enabled") {
             run.forced_sweep_recording = true;
         }
@@ -557,7 +567,9 @@ fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
             || run.speculative_pipeline_residency.iter().any(Option::is_some)
             || run.prioritized_pipelines.iter().any(Option::is_some)
             || run.streamed_geometry.iter().any(Option::is_some)
-            || run.direct_readback.iter().any(Option::is_some),
+            || run.direct_readback.iter().any(Option::is_some)
+            || run.root_binds_skipped.is_some()
+            || run.shader_cache.iter().any(Option::is_some),
         "no frame, memory or placement measurements found"
     );
     run.intervals_ms.sort_unstable_by(f64::total_cmp);
@@ -593,7 +605,7 @@ fn percentile(sorted: &[f64], percent: usize) -> Option<f64> {
 }
 
 impl Run {
-    fn metrics(&self) -> [(&'static str, Option<f64>); 64] {
+    fn metrics(&self) -> [(&'static str, Option<f64>); 68] {
         let sweep_recorded = self.forced_sweep_recording || self.forced_sweeps != 0;
         let feed = &self.upload_feed;
         let streaming = &self.streaming;
@@ -686,6 +698,10 @@ impl Run {
             ("Published texture readbacks", self.direct_readback[0]),
             ("Direct texture read locks", self.direct_readback[1]),
             ("Texture read locks that used the fallback", self.direct_readback[2]),
+            ("Root constant binds skipped", self.root_binds_skipped),
+            ("Shader translations reused", self.shader_cache[0]),
+            ("New shader translations", self.shader_cache[1]),
+            ("Shader cache write failures", self.shader_cache[2]),
             ("UMEM large shared trial (MiB)", self.largest_shared_trial),
             ("Peak tracked host copies (MiB)", self.copy_bytes_peak),
             (
@@ -928,6 +944,10 @@ pub fn compare_play_reports(baseline_path: &Path, candidate_path: &Path) -> Resu
             candidate.streamed_geometry[0].map(|bytes| bytes / 1_048_576.0),
         ),
         metric("Direct texture read locks", baseline.direct_readback[1], candidate.direct_readback[1]),
+        metric("Root constant binds skipped", baseline.root_binds_skipped, candidate.root_binds_skipped),
+        metric("Shader translations reused", baseline.shader_cache[0], candidate.shader_cache[0]),
+        metric("New shader translations", baseline.shader_cache[1], candidate.shader_cache[1]),
+        metric("Shader cache write failures", baseline.shader_cache[2], candidate.shader_cache[2]),
     ];
     metrics.retain(|row| row.baseline.is_some() || row.candidate.is_some());
     Ok(PlayComparison {
@@ -961,6 +981,9 @@ mod tests {
             "INFO streamed geometry backing window live_bytes=1048576 new_buffers=1 fallbacks=0 uploaded_bytes=1048576\n",
             "INFO direct texture readback window published=4 direct=3 missed=1\n",
             "INFO direct texture readback window published=5 direct=4 missed=1\n",
+            "INFO root constant binds issued=10 skipped=5\n",
+            "INFO root constant binds issued=20 skipped=10\n",
+            "INFO shaders from the cache and translated so far hits=40 misses=2 write_failures=0\n",
         )).unwrap();
         let comparison = compare_play_reports(&baseline, &candidate).unwrap();
         assert_eq!(comparison.baseline.intervals, 3);
@@ -975,6 +998,10 @@ mod tests {
         assert_eq!(row("Pipelines claimed from earlier draws").candidate, Some(3.0));
         assert_eq!(row("Peak pooled geometry (MiB)").candidate, Some(2.0));
         assert_eq!(row("Direct texture read locks").candidate, Some(7.0));
+        assert_eq!(row("Root constant binds skipped").candidate, Some(10.0));
+        assert_eq!(row("Shader translations reused").candidate, Some(40.0));
+        assert_eq!(row("New shader translations").candidate, Some(2.0));
+        assert_eq!(row("Shader cache write failures").candidate, Some(0.0));
         assert!(comparison.details.contains("Texture read locks that used the fallback"));
         assert!(comparison.details.contains("Present interval p99 (ms)"));
         assert!(compare_play_reports(&baseline, &baseline).is_err());

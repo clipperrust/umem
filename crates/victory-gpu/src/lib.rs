@@ -122,6 +122,8 @@ mod residency;
 mod remap_ranges;
 pub mod resource;
 pub mod root;
+#[cfg(any(windows, test))]
+mod root_constants;
 #[cfg(windows)]
 mod safecopy;
 #[cfg(windows)]

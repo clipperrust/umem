@@ -115,6 +115,8 @@ pub const SLOT_WAVE_SCRATCH: u8 = 247;
 /// dimensions in the scratch buffer's header.
 pub const USER_WAVE_GROUPS_X: u32 = 0x116;
 pub const USER_WAVE_GROUPS_Y: u32 = 0x117;
+/// Host-provided zero that keeps graphics user-data row addresses dynamic.
+pub const USER_ZERO: u32 = 0x118;
 /// Scratch header containing the first two dwords of an indirect dispatch.
 pub const WAVE_SCRATCH_HEADER: u32 = 16;
 /// Two exchange dwords and one meeting counter per console wave, plus one

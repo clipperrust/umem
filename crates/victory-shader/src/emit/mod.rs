@@ -138,6 +138,8 @@ use crate::{ShaderError, io, ir, resource, structure};
 pub use bitcode::census;
 pub use sampler::StaticSampler;
 pub use lower::{host_settings, set_host_max_wave, set_host_rdna, set_thread_max_wave};
+pub use lower::{dynamic_user_data, set_host_nvidia};
+pub use shader::USER_ZERO;
 pub use rect::rect_list_gs;
 pub use shader::{
     SLOT_WAVE_SCRATCH, USER_WAVE_GROUPS_X, USER_WAVE_GROUPS_Y, WAVE_SCRATCH_HEADER, WAVE_SCRATCH_STRIDE,
@@ -315,6 +317,9 @@ pub fn translation_fingerprint() -> Vec<u8> {
     }
     out.extend_from_slice(&lower::host_max_wave().to_le_bytes());
     out.extend_from_slice(&lower::host_rdna().to_le_bytes());
+    if dynamic_user_data() {
+        out.extend_from_slice(b"dynamic NVIDIA user data");
+    }
     out.extend_from_slice(&shader::view_heap_limit().to_le_bytes());
     out.extend_from_slice(&shader::raw_views().to_le_bytes());
     out.extend_from_slice(&loop_limit().to_le_bytes());

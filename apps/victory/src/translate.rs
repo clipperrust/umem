@@ -443,7 +443,7 @@ pub fn run(
 }
 
 /// Every shader found into the cache runs translate from.
-pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>, list: Option<PathBuf>, gpu: &str) -> Result<()> {
+pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>, list: Option<PathBuf>, gpu: &str, refresh: bool) -> Result<()> {
     #[cfg(not(windows))]
     anyhow::ensure!(
         !gpu.trim().eq_ignore_ascii_case("auto"),
@@ -478,7 +478,7 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>, list: Option<PathBuf
                             if !lock(&seen).insert(hash) {
                                 continue;
                             }
-                            match victory_hle::modules::d3d12x::precompile(&bytes) {
+                            match victory_hle::modules::d3d12x::precompile(&bytes, refresh) {
                                 Ok(_) => {
                                     let n = done.fetch_add(1, Ordering::Relaxed) + 1;
                                     if n.is_multiple_of(1000) {
@@ -515,10 +515,12 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>, list: Option<PathBuf
         failed.values().map(|f| f.0).sum::<usize>(),
         started.elapsed().as_secs_f64()
     );
+    let (hits, translated, write_failures) = victory_hle::modules::d3d12x::shader_cache_counts();
+    println!("shader cache: {hits} reused, {translated} translated, {write_failures} failed writes (including export stages)");
     let (stale, refreshed, changed) = victory_hle::modules::d3d12x::stale_shaders();
     if stale > 0 {
         println!(
-            "{refreshed} of {stale} translations an earlier build of the translator had cached translated again, {changed} came out different{}",
+            "{stale} cached translations from earlier builds of this translator version, {refreshed} retranslated, {changed} came out different{}",
             if changed > 0 {
                 " (a change of the translator's output: victory_shader::TRANSLATOR_VERSION should have been bumped)"
             } else {

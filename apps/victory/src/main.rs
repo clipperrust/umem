@@ -132,8 +132,7 @@ enum Command {
     },
     /// Translate every shader found (as `translate` finds them) into the
     /// shader cache, so that no run has to: a few minutes, once per version
-    /// of the translator. Translations an earlier build of the same version
-    /// cached are made again, and those that came out different counted.
+    /// of the translator. Use --refresh to audit entries from earlier builds.
     /// In diagnostics builds, VICTORY_LOG=debug shows skipped paths.
     Shaders {
         paths: Vec<PathBuf>,
@@ -153,6 +152,9 @@ enum Command {
         /// -Prepare` does): some of them are part of the translation.
         #[arg(long, default_value = "auto")]
         gpu: String,
+        /// Translate again and compare cached entries from older builds of the same version.
+        #[arg(long)]
+        refresh: bool,
     },
     /// Unpack the BCPack chunks of the title's texture files (`*.ttpf`
     /// under the paths, default the game folder) into the BCPack cache,
@@ -343,7 +345,7 @@ fn main() -> Result<()> {
             }
             translate::run(paths, validate, pipelines, list || hash.is_some(), jobs, wave, hash)
         }
-        Command::Shaders { paths, jobs, list, gpu } => translate::precompile(paths, jobs, list, &gpu),
+        Command::Shaders { paths, jobs, list, gpu, refresh } => translate::precompile(paths, jobs, list, &gpu, refresh),
         Command::Textures { paths, jobs } => textures::run(paths, jobs),
         Command::UmemSim(options) => umem_sim::run(options),
         #[cfg(windows)]

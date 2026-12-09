@@ -42,8 +42,12 @@ fn host_gpu_failed(what: &str) -> ! {
 
 /// Translates `container` into the cache ([`use_shader_cache`]) ahead of
 /// any run: whether it was there already, or why it does not translate.
-pub fn precompile(container: &[u8]) -> Result<bool, String> {
-    victory_gpu::shader_cache::precompile(container)
+pub fn precompile(container: &[u8], refresh: bool) -> Result<bool, String> {
+    victory_gpu::shader_cache::precompile(container, refresh)
+}
+
+pub fn shader_cache_counts() -> (u64, u64, u64) {
+    victory_gpu::shader_cache::counts()
 }
 
 /// Translates, and caches, every shader from now on as for a host of GPU
@@ -67,7 +71,7 @@ pub fn stale_shaders() -> (u64, u64, u64) {
 pub fn warm_shader(container: &[u8]) -> Result<bool, String> {
     #[cfg(windows)]
     {
-        victory_gpu::shader_cache::precompile(container).map(|was_there| !was_there)
+        victory_gpu::shader_cache::precompile(container, false).map(|was_there| !was_there)
     }
     #[cfg(not(windows))]
     {

@@ -116,6 +116,30 @@
         "settings": {
           "directReadback": true
         }
+      },
+      {
+        "id": "storage-auto-handles",
+        "title": "Test 12 · Detect the game drive",
+        "instructions": "Repeat Test 2 on the same drive. The engine uses parallel archive reads when Windows confirms the drive has no seek penalty. Compare storage queue delays and note late textures.",
+        "settings": {
+          "more": "VICTORY_DSTORAGE_IO=auto"
+        }
+      },
+      {
+        "id": "nvidia-dynamic-user-data",
+        "title": "Test 13 · Check NVIDIA object flicker",
+        "instructions": "Use this on NVIDIA. Load the same save and look for black or flickering objects. Warm the same route once, then compare a second run against Test 2. Save the report if objects vanish or the game closes early.",
+        "settings": {
+          "more": "VICTORY_NVIDIA_DYNAMIC_USER_DATA=1"
+        }
+      },
+      {
+        "id": "cache-root-constants",
+        "title": "Test 14 · Skip repeated graphics settings",
+        "instructions": "Prepare graphics first. Repeat the warmed Test 2 route. Look for missing or flickering objects and save the report so we can compare frame times and see how many graphics calls were skipped.",
+        "settings": {
+          "more": "VICTORY_CACHE_ROOT_CONSTANTS=1"
+        }
       }
     ]
   },

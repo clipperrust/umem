@@ -18,11 +18,18 @@ impl CacheKey {
 
     /// Identify a result that the caller builds from a structured input.
     pub fn for_input(id: &str, version: u32, input: &[u8]) -> Self {
+        Self::for_input_parts(id, version, &[input])
+    }
+
+    /// Hash input slices as if they were concatenated.
+    pub fn for_input_parts(id: &str, version: u32, parts: &[&[u8]]) -> Self {
         let mut h = blake3::Hasher::new();
         h.update(id.as_bytes());
         h.update(&[0]);
         h.update(&version.to_le_bytes());
-        h.update(input);
+        for part in parts {
+            h.update(part);
+        }
         CacheKey(h.finalize())
     }
 

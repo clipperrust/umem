@@ -297,6 +297,8 @@ struct File {
 /// How files are read (`VICTORY_DSTORAGE_IO`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Io {
+    /// `auto`: use parallel handles on drives that report no seek penalty.
+    Auto,
     /// `one`: all workers through the one handle, as before. The host does
     /// the reads of a handle one after the other.
     One,
@@ -313,6 +315,7 @@ impl Io {
         static CHOSEN: OnceLock<Io> = OnceLock::new();
         *CHOSEN.get_or_init(|| {
             let io = match std::env::var("VICTORY_DSTORAGE_IO").as_deref().map(str::trim) {
+                Ok("auto") => Io::Auto,
                 Ok("one") => Io::One,
                 Ok("handles") => Io::Handles,
                 Ok("overlapped") => Io::Overlapped,
@@ -325,6 +328,14 @@ impl Io {
     }
 
     const DEFAULT: Io = Io::Handles;
+
+    fn for_drive(self, seeks: Option<bool>) -> Self {
+        match (self, seeks) {
+            (Io::Auto, Some(false)) => Io::Handles,
+            (Io::Auto, _) => Io::One,
+            (requested, _) => requested,
+        }
+    }
 }
 
 /// A file as the workers read it: the handle the title opened, and those
@@ -346,8 +357,16 @@ fn io_workers() -> usize {
 
 impl Files {
     fn new(first: std::fs::File, io: Io) -> Files {
+        let io = if io == Io::Auto {
+            let seeks = seek_penalty(&first);
+            let selected = io.for_drive(seeks);
+            tracing::info!(io = ?selected, seek_penalty = ?seeks, "dstorage archive I/O selected");
+            selected
+        } else {
+            io
+        };
         let others = match io {
-            Io::One => 0,
+            Io::Auto | Io::One => 0,
             Io::Overlapped => 1,
             Io::Handles | Io::Direct => io_workers(),
         };
@@ -363,7 +382,7 @@ impl Files {
     fn read_at(&self, out: &mut [u8], offset: u64) -> std::io::Result<usize> {
         use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_NO_BUFFERING, FILE_FLAG_OVERLAPPED};
         let flags = match self.io {
-            Io::One | Io::Handles => 0,
+            Io::Auto | Io::One | Io::Handles => 0,
             Io::Overlapped => FILE_FLAG_OVERLAPPED,
             Io::Direct => FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING,
         };
@@ -377,6 +396,70 @@ impl Files {
             (file, _) => file.unwrap_or(&self.first).seek_read(out, offset),
         }
     }
+}
+
+/// Query the volume behind the open handle, including for files on an
+/// external drive. Unknown, network and unsupported volumes stay serial in
+/// auto mode. Reopening the archive by name is unnecessary.
+fn seek_penalty(file: &std::fs::File) -> Option<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFinalPathNameByHandleW, OPEN_EXISTING,
+        VOLUME_NAME_GUID,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::{
+        DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
+        STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
+    };
+
+    let mut path = vec![0u16; 512];
+    loop {
+        // SAFETY: the path buffer holds the passed number of UTF-16 units.
+        let len = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle(), path.as_mut_ptr(), path.len() as u32, VOLUME_NAME_GUID,
+            )
+        } as usize;
+        match len {
+            0 | 32768.. => return None,
+            len if len >= path.len() => path.resize(len + 1, 0),
+            len => break path.truncate(len),
+        }
+    }
+    let volume_end = path.iter().enumerate().filter(|&(_, &c)| c == u16::from(b'\\')).nth(3)?.0;
+    if path.get(volume_end.wrapping_sub(1)) != Some(&u16::from(b'}')) {
+        return None;
+    }
+    path.truncate(volume_end);
+    path.push(0);
+    // SAFETY: a terminated volume name and query-only access.
+    let handle = unsafe {
+        CreateFileW(path.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(),
+            OPEN_EXISTING, 0, std::ptr::null_mut())
+    };
+    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        return None;
+    }
+    // SAFETY: the newly opened handle belongs to this File.
+    let volume = unsafe { std::fs::File::from_raw_handle(handle) };
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceSeekPenaltyProperty,
+        QueryType: PropertyStandardQuery,
+        AdditionalParameters: [0],
+    };
+    let mut descriptor = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
+    let mut returned = 0u32;
+    // SAFETY: the caller owns both buffers for the duration of the synchronous query.
+    let ok = unsafe {
+        DeviceIoControl(volume.as_raw_handle(), IOCTL_STORAGE_QUERY_PROPERTY, (&raw const query).cast(),
+            size_of_val(&query) as u32, (&raw mut descriptor).cast(), size_of_val(&descriptor) as u32,
+            &mut returned, std::ptr::null_mut())
+    };
+    (ok != 0 && returned as usize >= size_of_val(&descriptor)
+        && descriptor.Size as usize >= size_of_val(&descriptor))
+        .then_some(descriptor.IncursSeekPenalty)
 }
 
 /// A number for this thread: 0 for the first that asks, and so on.
@@ -1970,6 +2053,14 @@ mod tests {
 
     use super::*;
     use crate::modules::xgameruntime::method;
+
+    #[test]
+    fn automatic_files_use_parallel_handles_only_without_seek_penalty() {
+        assert_eq!(Io::Auto.for_drive(Some(false)), Io::Handles);
+        assert_eq!(Io::Auto.for_drive(Some(true)), Io::One);
+        assert_eq!(Io::Auto.for_drive(None), Io::One);
+        assert_eq!(Io::Direct.for_drive(None), Io::Direct);
+    }
 
     fn call<F: Copy>(object: *mut c_void, slot: usize) -> F {
         // SAFETY: every object here starts with the runtime header.

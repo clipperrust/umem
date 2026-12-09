@@ -1215,6 +1215,9 @@ fn create() -> windows::core::Result<Host> {
             .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
             .ok();
         if let Some(desc) = adapter.as_ref().and_then(|a| a.GetDesc1().ok()) {
+            if !crate::shader_cache::pinned() {
+                victory_shader::emit::set_host_nvidia(desc.VendorId == 0x10de);
+            }
             let name = String::from_utf16_lossy(&desc.Description);
             tracing::info!(
                 adapter = name.trim_end_matches('\0'),
@@ -4338,6 +4341,8 @@ fn late_line(frames: f64) {
     crate::finals::log(frames);
     crate::shadow::report_stream_geometry();
     crate::texback::report_direct_readback();
+    crate::descriptor::report_fill();
+    crate::draw::report_root_constants();
     #[cfg(feature = "diagnostics")]
     crate::rt::report(frames);
     if let Some(report) = crate::ON_EVERY_REPORT.get() {

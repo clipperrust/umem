@@ -563,8 +563,8 @@ pub(crate) fn let_go() -> [u64; 2] {
 pub(crate) fn let_go_idle(policy: Option<victory_umem::reclaim::Policy>) {
     use std::sync::atomic::Ordering::Relaxed;
     const IDLE_FRAMES: u64 = 4;
-    let mut map = STAGING.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(map) = map.as_mut() else {
+    let mut table = STAGING.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(map) = table.as_mut() else {
         return;
     };
     if map.is_empty() {
@@ -585,9 +585,11 @@ pub(crate) fn let_go_idle(policy: Option<victory_umem::reclaim::Policy>) {
         }).unzip();
         let selection = select(&entries, policy.staging, 0);
         let count = selection.indices.len() as u64;
-        for index in selection.indices {
-            map.remove(&keys[index]);
-        }
+        let retired: Vec<_> = selection.indices.into_iter().filter_map(|index| map.remove(&keys[index])).collect();
+        // A last reference can enter the driver. Keep it outside the
+        // staging table's lock so upload workers can get their next buffer.
+        drop(table);
+        drop(retired);
         LET_GO[0].fetch_add(count, Relaxed);
         LET_GO[1].fetch_add(selection.reclaimed, Relaxed);
         if selection.reclaimed != 0 || selection.remaining > policy.staging {
@@ -604,19 +606,17 @@ pub(crate) fn let_go_idle(policy: Option<victory_umem::reclaim::Policy>) {
     // A list that recorded an upload or a check holds the staging until it
     // is reset: one only the table holds is named by no list, recorded or
     // running.
-    let (mut went, mut bytes) = (0u64, 0u64);
-    map.retain(|_, s| {
-        let keep = Arc::strong_count(s) > 1
-            || !crate::host::long_ago(s.used.load(Relaxed), idle_ms, IDLE_FRAMES);
-        if !keep {
-            LET_GO[0].fetch_add(1, Relaxed);
-            LET_GO[1].fetch_add(s.bytes, Relaxed);
-            went += 1;
-            bytes += s.bytes;
-        }
-        keep
-    });
+    let retired: Vec<_> = map.extract_if(|_, staging| {
+        Arc::strong_count(staging) == 1
+            && crate::host::long_ago(staging.used.load(Relaxed), idle_ms, IDLE_FRAMES)
+    }).map(|(_, staging)| staging).collect();
+    drop(table);
+    let went = retired.len() as u64;
+    let bytes = retired.iter().map(|staging| staging.bytes).sum::<u64>();
+    drop(retired);
     if went > 0 {
+        LET_GO[0].fetch_add(went, Relaxed);
+        LET_GO[1].fetch_add(bytes, Relaxed);
         crate::host::trail(|| format!("sweep: {went} staging buffers of textures let go ({} KiB), held by no list", bytes >> 10));
     }
 }

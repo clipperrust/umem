@@ -304,6 +304,7 @@ struct Lower<'a> {
     read_phis: HashSet<Value>,
     params: HashMap<Value, (usize, u32)>,
     user_data: Option<V>,
+    user_zero: Option<V>,
     user_reads: BTreeMap<u32, UserData>,
     samplers: Vec<[u32; 4]>,
     descriptors: HashMap<(Site, bool), &'a Source>,
@@ -1624,6 +1625,28 @@ pub fn set_host_rdna(on: bool) {
     HOST_RDNA.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+static HOST_NVIDIA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_host_nvidia(on: bool) {
+    HOST_NVIDIA.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Opt-in NVIDIA workaround for graphics constants retained across draws.
+pub fn dynamic_user_data() -> bool {
+    #[cfg(test)]
+    if let Some(enabled) = TEST_DYNAMIC_USER_DATA.get() {
+        return enabled;
+    }
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed)
+        && *ENABLED.get_or_init(|| std::env::var_os("VICTORY_NVIDIA_DYNAMIC_USER_DATA").is_some_and(|v| v == "1"))
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_DYNAMIC_USER_DATA: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 #[cfg(test)]
 thread_local! {
     /// A test's choice for [`host_rdna`], for its thread only.
@@ -2323,6 +2346,7 @@ impl<'a> Lower<'a> {
             },
             params: x.res.params.iter().map(|&(v, p, d)| (v, (p, d))).collect(),
             user_data: None,
+            user_zero: None,
             user_reads: BTreeMap::new(),
             samplers: Vec::new(),
             descriptors: x
@@ -3557,12 +3581,17 @@ impl<'a> Lower<'a> {
     /// computes when it binds (`root` says what, an `Other` code of
     /// `shader.rs`), placed after the layout's own dwords.
     fn host_word(&mut self, root: RootType, slot: u8, dword: u32) -> V {
+        let index = self.host_word_index(root, slot, dword);
+        self.user_at(index)
+    }
+
+    fn host_word_index(&mut self, root: RootType, slot: u8, dword: u32) -> u32 {
         let known = self
             .user_reads
             .values()
             .find(|u| u.root == root && u.slot == slot && u.dword == dword)
             .map(|u| u.index);
-        let index = match known {
+        match known {
             Some(index) => index,
             None => {
                 let first = self.user_first();
@@ -3587,12 +3616,29 @@ impl<'a> Lower<'a> {
                 );
                 index
             }
-        };
-        self.user_at(index)
+        }
     }
 
     /// User-data dword `index`, loaded in the entry block.
     fn user_at(&mut self, index: u32) -> V {
+        let zero = if self.x.native.stage != HwStage::Cs && dynamic_user_data() {
+            let zero = match self.user_zero {
+                Some(zero) => zero,
+                None => {
+                    let index = self.host_word_index(RootType::Other(super::USER_ZERO), 0, 0);
+                    let zero = self.load_user_word(index, None);
+                    self.user_zero = Some(zero);
+                    zero
+                }
+            };
+            Some(zero)
+        } else {
+            None
+        };
+        self.load_user_word(index, zero)
+    }
+
+    fn load_user_word(&mut self, index: u32, zero: Option<V>) -> V {
         self.s.user_data = self.s.user_data.max(index + 1);
         let h = match self.user_data {
             Some(h) => h,
@@ -3604,6 +3650,7 @@ impl<'a> Lower<'a> {
         };
         let entry = self.s.entry;
         let row = self.s.m.i32(index / 4);
+        let row = zero.map_or(row, |zero| self.s.m.bin(entry, Bin::Add, row, zero));
         let r = self.s.op(
             entry,
             "cbufferLoadLegacy.i32",
@@ -14140,6 +14187,44 @@ mod tests {
     use crate::{io, ir, resource, structure};
 
     const S_ENDPGM: u32 = 0xBF81_0000;
+
+    #[test]
+    fn nvidia_graphics_user_data_uses_one_host_zero() {
+        let mut code: Vec<u32> = (0..4).map(|i| 0x7e00_0200 | ((i + 4) << 17) | i).collect();
+        code.extend_from_slice(&[0xf800_180f, 0x0706_0504, S_ENDPGM]);
+        let native = NativeProgram {
+            stage: HwStage::Ps,
+            wave64: false,
+            vgprs: 8,
+            layout: vec![RootParam { sgprs: 4, ..root(RootType::Constants, 0, 0) }],
+            used: vec![],
+            io: StageIo::Ps { inputs: vec![], input_addr: 0, db_shader_control: 0, patches: vec![] },
+            code: code.into_iter().flat_map(u32::to_le_bytes).collect(),
+        };
+        let program = ir::build(&native.code, native.wave64, native.vgprs).unwrap();
+        let structured = structure::structure(&program).unwrap();
+        let resources = resource::track(&program, &native.layout, native.stage, Some(&structured)).unwrap();
+        let io = io::raise(&program, &native).unwrap();
+        let emit = |enabled| {
+            super::TEST_DYNAMIC_USER_DATA.set(Some(enabled));
+            let result = lower(&Parts {
+                native: &native, p: &program, st: &structured, io: &io, res: &resources,
+                inputs: vec![],
+                outputs: vec![super::SigElement { name: "SV_Target".into(), index: 0, kind: 16,
+                    comp: 9, interp: 0, row: Some(0), col: 0, cols: 4, usage: 15, half: false }],
+                prims: vec![], mesh_stride: 0, merged: Default::default(),
+            });
+            super::TEST_DYNAMIC_USER_DATA.set(None);
+            result.unwrap()
+        };
+        let (plain, dynamic) = (emit(false), emit(true));
+        let zero = |u: &super::UserData| u.root == RootType::Other(super::super::USER_ZERO);
+        assert!(!plain.user_data.iter().any(zero));
+        let words: Vec<_> = dynamic.user_data.iter().filter(|u| zero(u)).collect();
+        assert_eq!(words.len(), 1);
+        assert_eq!(words[0].index, 4);
+        assert_ne!(plain.dxil, dynamic.dxil);
+    }
 
     #[test]
     fn shifted_thread_ids_are_uniform_only_when_every_lane_agrees() {

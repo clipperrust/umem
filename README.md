@@ -174,6 +174,14 @@ returns reset, fence-complete lists to the idle pool together.
 host list or bound heap changes. **Game streaming workers** caps concurrent
 reads and decompression. **Graphics preparation workers** caps offline shader,
 pipeline and texture preparation at the engine's normal limit or lower.
+Test 12 (`VICTORY_DSTORAGE_IO=auto`) uses parallel handles on drives that
+report no seek penalty and a single handle otherwise. Ordinary runs keep
+parallel handles. Test 13 (`VICTORY_NVIDIA_DYNAMIC_USER_DATA=1`) checks an
+NVIDIA graphics-constant workaround for black or flickering objects. It
+uses a separate shader-cache key and leaves compute translations unchanged.
+Test 14 (`VICTORY_CACHE_ROOT_CONSTANTS=1`) skips unchanged D3D12 root
+constant writes within a command list. It reports calls issued and skipped
+and starts off for ordinary play.
 **Identical pipeline reuse** can measure how often the game requests an exact
 match for a pipeline that is ready, or share that pipeline and skip a new
 host root signature and pipeline load or build. It defaults to **Off**.
@@ -476,6 +484,12 @@ into the cache as for that kind of GPU (`auto`, the default: this PC's), with
 no such card needed, so one PC can fill the cache for both. A run's log says
 which profile its translations match. A wrong profile only costs cache misses,
 never a wrong shader.
+
+Prepare graphics reuses compatible translations from earlier builds of the
+same translator version and reports cache hits, translations and failed
+writes. Use `victory shaders --refresh` to retranslate those older entries
+and compare the output. Replacement shaders reuse the original translation
+and load the selected replacement DXIL separately.
 
 The driver's own pipelines are made on the PC that runs the title: `warm`
 makes those that earlier runs recorded (`VICTORY_PIPELINE_BOOK=1`, on in

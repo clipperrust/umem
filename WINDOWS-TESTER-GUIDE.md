@@ -234,6 +234,14 @@ Choose from **Tune stutter and streaming** if you want to isolate a change.
 | Test 9 · Remember graphics pipelines | Second Test 9 vs warmed Test 2 | World-entry pause, pipeline waits and p99 frame time |
 | Test 10 · Pool streamed geometry on the GPU | Test 2 | Frame times and peak memory on a drive into new blocks and back |
 | Test 11 · Read completed GPU results directly | Test 2 on the same water and lighting route | Direct read counts, lighting transitions, trails and boat physics |
+| Test 12 · Detect the game drive | Test 2 on the same drive | Archive I/O selected by Windows, storage queue delay and late textures |
+| Test 13 · Check NVIDIA object flicker | Warmed Test 2 on the same NVIDIA PC | Black or flickering objects, missing geometry and frame times |
+| Test 14 · Skip repeated graphics settings | Warmed Test 2 on the same route | Root constant binds skipped, shader cache reuse, frame times and any missing geometry |
+
+To check shader cache reuse, run **Prepare graphics** twice with the same
+settings. Save the second report and compare the `shader cache` summary.
+Then record Test 2 and Test 14 on the same warmed route and use **Compare
+reports** to see the cached translations and skipped binds during play.
 
 ### Other frame-time comparisons
 

@@ -50,11 +50,14 @@ fn newest_include(dir: &Path, newest: &mut Option<SystemTime>) {
 }
 
 fn dxc() -> PathBuf {
-    if let Some(named) = std::env::var_os("DXC").filter(|d| !d.is_empty()) {
+    let named = std::env::var_os("DXC").filter(|d| !d.is_empty());
+    if let Some(named) = &named
+        && Path::new(named).file_name() != Some(named.as_os_str())
+    {
         return named.into();
     }
     #[cfg(windows)]
-    {
+    if named.is_none() {
         let kits = Path::new(r"C:\Program Files (x86)\Windows Kits\10\bin");
         let mut found: Vec<PathBuf> = std::fs::read_dir(kits)
             .into_iter()
@@ -80,7 +83,38 @@ fn dxc() -> PathBuf {
             return newest;
         }
     }
-    "dxc".into()
+    let name = PathBuf::from(named.unwrap_or_else(|| "dxc".into()));
+    let Some(path) = std::env::var_os("PATH") else { return name; };
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(&name);
+        if executable(&candidate) {
+            return std::path::absolute(&candidate).unwrap_or(candidate);
+        }
+        #[cfg(windows)]
+        if name.extension().is_none() {
+            let extensions = std::env::var("PATHEXT").ok().filter(|v| !v.is_empty())
+                .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into());
+            for extension in extensions.split(';').filter_map(|v| v.strip_prefix('.')) {
+                let path = candidate.with_extension(extension);
+                if executable(&path) {
+                    return std::path::absolute(&path).unwrap_or(path);
+                }
+            }
+        }
+    }
+    name
+}
+
+fn executable(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else { return false; };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    metadata.is_file()
 }
 
 /// One file compiled; written beside the output and renamed, so a reader
@@ -129,6 +163,7 @@ fn replacements() {
     println!("cargo:rerun-if-changed={}", out.display());
     println!("cargo:rerun-if-env-changed=DXC");
     println!("cargo:rerun-if-env-changed=PATH");
+    println!("cargo:rerun-if-env-changed=PATHEXT");
     println!("cargo:rerun-if-env-changed=VICTORY_REQUIRE_RT_SHADERS");
     let required = std::env::var_os("VICTORY_REQUIRE_RT_SHADERS").is_some_and(|v| v == "1");
     let entries =
@@ -153,6 +188,9 @@ fn replacements() {
     let mut include = modified(&Path::new(env!("CARGO_MANIFEST_DIR")).join("build.rs"));
     newest_include(&shaders, &mut include);
     let compiler = dxc();
+    if compiler.is_file() {
+        println!("cargo:rerun-if-changed={}", compiler.display());
+    }
     include = include.max(modified(&compiler));
     if let Err(e) = Command::new(&compiler).arg("-help").output() {
         if e.kind() == std::io::ErrorKind::NotFound && !required {
@@ -164,6 +202,12 @@ fn replacements() {
         }
         panic!("cannot start DXC ({}): {e}", compiler.display());
     }
+    // PATH or DXC may select a different compiler whose timestamp is older
+    // than the existing outputs. Track its identity as well as the inputs.
+    let identity = out.join(".dxc-identity");
+    let real = std::fs::canonicalize(&compiler).unwrap_or_else(|_| compiler.clone());
+    let current = format!("{compiler:?}\n{real:?}\n{:?}", modified(&compiler));
+    let changed_compiler = std::fs::read_to_string(&identity).as_deref().ok() != Some(current.as_str());
     let mut failed: Vec<String> = Vec::new();
     for path in &files {
         let (Some(name), Some(kind)) = (
@@ -198,7 +242,7 @@ fn replacements() {
         );
         for (folder, optimization) in variants {
             let to = folder.join(format!("{name}.dxil"));
-            if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
+            if !changed_compiler && modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
                 continue;
             }
             if let Err(e) = std::fs::create_dir_all(folder) {
@@ -213,4 +257,7 @@ fn replacements() {
         "replacement shaders:\n{}",
         failed.join("\n")
     );
+    if changed_compiler {
+        std::fs::write(&identity, current).expect("record the replacement shader compiler");
+    }
 }

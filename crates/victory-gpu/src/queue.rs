@@ -1019,8 +1019,8 @@ extern "system" fn present(
         );
         #[cfg(windows)]
         if frame >= 256 {
-            let (hits, misses) = crate::shader_cache::counts();
-            tracing::info!(hits, misses, "shaders from the cache and translated so far");
+            let (hits, misses, write_failures) = crate::shader_cache::counts();
+            tracing::info!(hits, misses, write_failures, "shaders from the cache and translated so far");
         }
     }
     if let Some(hook) = ON_PRESENT.get() {

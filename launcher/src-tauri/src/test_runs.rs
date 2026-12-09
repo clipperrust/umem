@@ -257,6 +257,9 @@ mod tests {
             ("keep-drawn-pipelines", "VICTORY_KEEP_DRAWN_PIPELINES", "1"),
             ("stream-geometry", "VICTORY_STREAM_GEOMETRY", "1"),
             ("direct-readback", "VICTORY_DIRECT_READBACK", "1"),
+            ("storage-auto-handles", "VICTORY_DSTORAGE_IO", "auto"),
+            ("nvidia-dynamic-user-data", "VICTORY_NVIDIA_DYNAMIC_USER_DATA", "1"),
+            ("cache-root-constants", "VICTORY_CACHE_ROOT_CONSTANTS", "1"),
         ] {
             let mut candidate = environment(id);
             assert_eq!(candidate.remove(switch).as_deref(), Some(value), "{id}");
