@@ -248,6 +248,9 @@ mod tests {
         assert_eq!(streaming.remove("VICTORY_PIPELINE_RESERVE_WORKER").as_deref(), Some("1"));
         assert_eq!(streaming.remove("VICTORY_PIPELINE_SAVE_ON_EXIT").as_deref(), Some("1"));
         assert_eq!(baseline, streaming);
+        let mut lean = environment("lean-indirect-budget");
+        assert_eq!(lean.remove("VICTORY_LEAN_INDIRECT_BUDGET").as_deref(), Some("1"));
+        assert_eq!(lean, environment("03g-gpu-draw-counters"));
         for (id, switch, value) in [
             ("stream-reserve-worker", "VICTORY_PIPELINE_RESERVE_WORKER", "1"),
             ("stream-save-on-exit", "VICTORY_PIPELINE_SAVE_ON_EXIT", "1"),
@@ -261,6 +264,7 @@ mod tests {
             ("nvidia-dynamic-user-data", "VICTORY_NVIDIA_DYNAMIC_USER_DATA", "1"),
             ("cache-root-constants", "VICTORY_CACHE_ROOT_CONSTANTS", "1"),
             ("record-refresh-spans", "VICTORY_RECORD_REFRESH_SPANS", "1"),
+            ("share-gpu-comparisons", "VICTORY_CARD_COMPARE_RUNS", "1"),
         ] {
             let mut candidate = environment(id);
             assert_eq!(candidate.remove(switch).as_deref(), Some(value), "{id}");

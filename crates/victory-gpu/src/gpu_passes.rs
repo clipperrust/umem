@@ -14,6 +14,10 @@ pub(crate) fn sample_after(present: u64, every: u64) -> Option<u64> {
     (present != 0 && present.is_multiple_of(every)).then_some(present)
 }
 
+pub(crate) fn cost_class(kind: &str) -> &'static str {
+    if kind.starts_with("bridge ") { "bridge" } else { "title" }
+}
+
 #[derive(Default)]
 pub(crate) struct Costs(BTreeMap<(&'static str, String), Cost>);
 
@@ -68,6 +72,8 @@ mod tests {
 
     #[test]
     fn ranks_repeated_shader_groups_by_total_time_and_ignores_incomplete_pairs() {
+        assert_eq!(cost_class("dispatch"), "title");
+        assert_eq!(cost_class("bridge memory compare"), "bridge");
         let mut costs = Costs::default();
         assert!(costs.add("draw", "A", 2, 9));
         assert!(costs.add("draw", "A", 11, 16));

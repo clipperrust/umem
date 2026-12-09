@@ -148,6 +148,23 @@
         "settings": {
           "more": "VICTORY_RECORD_REFRESH_SPANS=1"
         }
+      },
+      {
+        "id": "lean-indirect-budget",
+        "title": "Test 16 · Skip unused GPU draw statistics",
+        "instructions": "Run Keep draw counters on the GPU on the same warmed route first. Repeat with this test. Check that geometry, effects and characters look the same. Save both reports.",
+        "settings": {
+          "gpuOnlyIndirectBudget": true,
+          "more": "VICTORY_LEAN_INDIRECT_BUDGET=1"
+        }
+      },
+      {
+        "id": "share-gpu-comparisons",
+        "title": "Test 17 · Share overlapping GPU memory checks",
+        "instructions": "Repeat the warmed Test 2 route. Look for stale textures, missing objects, or pauses. Save both reports so we can compare frame times and the number of GPU memory checks.",
+        "settings": {
+          "more": "VICTORY_CARD_COMPARE_RUNS=1"
+        }
       }
     ]
   },

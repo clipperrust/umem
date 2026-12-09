@@ -238,6 +238,8 @@ Choose from **Tune stutter and streaming** if you want to isolate a change.
 | Test 13 · Check NVIDIA object flicker | Warmed Test 2 on the same NVIDIA PC | Black or flickering objects, missing geometry and frame times |
 | Test 14 · Skip repeated graphics settings | Warmed Test 2 on the same route | Root constant binds skipped, shader cache reuse, frame times and any missing geometry |
 | Test 15 · Prepare memory ranges before GPU submission | Warmed Test 2 on the same route | Submission preparation time, total CPU time summarizing ranges, p95/p99 and late textures |
+| Test 16 · Skip unused GPU draw statistics | Keep draw counters on the GPU | Frame times and identical geometry, effects, and characters |
+| Test 17 · Share overlapping GPU memory checks | Warmed Test 2 on the same route | Compare passes and pieces per frame, p95/p99, and stale textures or missing objects |
 
 To check shader cache reuse, run **Prepare graphics** twice with the same
 settings. Save the second report and compare the `shader cache` summary.
@@ -363,6 +365,11 @@ and use **Save report** to save `19-gpu-passes.txt`. The `GPU pass cost` lines
 rank shader groups by sampled GPU time. `GPU pass sample coverage` shows how
 much was timed and how much hit the sample limits. Turn the option back off
 before repeating an FPS test.
+
+Send the `GPU pass class cost` lines too. They separate sampled game
+commands from the bridge's buffer uploads, memory comparisons and indirect
+clamps. The samples cover part of the frame. Start with the largest groups
+that recur across samples and compare the full-frame meter separately.
 
 For effects, choose **Measure sun shafts, smoke and fire** under **Tester
 runs**. Hold the camera on sunlit haze for 30 seconds, then repeat a fire or

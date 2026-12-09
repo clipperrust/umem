@@ -5,8 +5,10 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+use windows::Win32::Graphics::Direct3D12::{D3D12_QUERY_TYPE_TIMESTAMP, ID3D12GraphicsCommandList};
+
 use super::{HostList, TimestampStorage};
-use crate::gpu_passes::{Costs, sample_after, sample_every};
+use crate::gpu_passes::{Costs, cost_class, sample_after, sample_every};
 
 const MAX_LISTS: usize = 64;
 const MAX_COMMANDS: usize = 128;
@@ -78,6 +80,57 @@ impl Slot {
 impl Drop for Slot {
     fn drop(&mut self) {
         IN_USE.fetch_sub(1, Relaxed);
+    }
+}
+
+/// One bridge list that already has a completion fence. Its queries and
+/// readback stay in the submission plan until that fence has completed.
+pub(super) struct BridgePass {
+    present: u64,
+    kind: &'static str,
+    storage: TimestampStorage,
+    _slot: Slot,
+}
+
+impl BridgePass {
+    pub(super) fn begin(list: &ID3D12GraphicsCommandList, kind: &'static str) -> Option<Self> {
+        let present = ACTIVE.load(Relaxed);
+        if present == 0 {
+            return None;
+        }
+        let Some(pass) = Slot::admit(present).and_then(|slot| {
+            let storage = super::make_timestamp_storage(2)?;
+            Some(Self { present, kind, storage, _slot: slot })
+        }) else {
+            RESULTS.lock().unwrap_or_else(|e| e.into_inner())
+                .entry(present).or_default().omitted_lists += 1;
+            return None;
+        };
+        // SAFETY: the caller's open list and our timestamp heap.
+        unsafe { list.EndQuery(&pass.storage.0, D3D12_QUERY_TYPE_TIMESTAMP, 0) };
+        Some(pass)
+    }
+
+    pub(super) fn end(&self, list: &ID3D12GraphicsCommandList) {
+        // SAFETY: the same open list that recorded the first timestamp.
+        unsafe {
+            list.EndQuery(&self.storage.0, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+            list.ResolveQueryData(&self.storage.0, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, &self.storage.1, 0);
+        }
+    }
+
+    pub(super) fn complete(self) {
+        let stamps = super::read_timestamps(&self.storage.1, 2);
+        let mut results = RESULTS.lock().unwrap_or_else(|e| e.into_inner());
+        let sample = results.entry(self.present).or_default();
+        sample.lists += 1;
+        if let Some(stamps) = stamps
+            && sample.costs.add(self.kind, "memory bridge", stamps[0], stamps[1])
+        {
+            sample.timed_commands += 1;
+        } else {
+            sample.missing_results += 1;
+        }
     }
 }
 
@@ -250,13 +303,24 @@ pub(super) fn report() {
             return;
         };
         let ms = |ticks: u64| ticks as f64 * 1000.0 / frequency as f64;
-        for (rank, ((kind, shaders), cost)) in
-            sample.costs.ranked().into_iter().take(MAX_ROWS).enumerate()
-        {
+        let ranked = sample.costs.ranked();
+        for class in ["bridge", "title"] {
+            let mut total = 0u64;
+            let mut commands = 0u64;
+            for (_, cost) in ranked.iter().filter(|((kind, _), _)| cost_class(kind) == class) {
+                total = total.saturating_add(cost.ticks);
+                commands += cost.commands;
+            }
+            if commands != 0 {
+                tracing::info!(after_present = present, class, commands, total_gpu_ms = ms(total), "GPU pass class cost");
+            }
+        }
+        for (rank, ((kind, shaders), cost)) in ranked.into_iter().take(MAX_ROWS).enumerate() {
             tracing::info!(
                 after_present = present,
                 rank = rank + 1,
                 kind,
+                class = cost_class(kind),
                 shaders,
                 commands = cost.commands,
                 total_gpu_ms = ms(cost.ticks),

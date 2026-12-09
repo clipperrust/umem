@@ -30,6 +30,9 @@ pub(crate) const SOURCES: usize = 4;
 pub(crate) const TIMES: u32 = 31;
 
 pub(crate) const SOURCE: &str = r#"
+#ifndef BUDGET_STATS
+#define BUDGET_STATS 1
+#endif
 #define RS "SRV(t0), SRV(t1), SRV(t2), SRV(t3), SRV(t4), UAV(u0), UAV(u1)"
 ByteAddressBuffer src0 : register(t0);
 ByteAddressBuffer src1 : register(t1);
@@ -45,8 +48,10 @@ static const uint BUDGET = 1u << 27;
 static const uint GROUPS = 1u << 20;
 groupshared uint costs[64];
 groupshared uint fits[64];
+#if BUDGET_STATS
 groupshared uint largest_asked;
 groupshared uint all_asked;
+#endif
 uint load(uint source, uint at) {
     if (source == 0) return src0.Load(at);
     if (source == 1) return src1.Load(at);
@@ -61,13 +66,17 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     uint4 job = uint4(0, 0, 0, 0);
     uint record[5] = {0, 0, 0, 0, 0};
     uint cost = 0;
+#if BUDGET_STATS
     uint asked = 0;
+#endif
     uint kind = 0;
     uint words = 0;
+#if BUDGET_STATS
     if (gi == 0) {
         largest_asked = 0;
         all_asked = 0;
     }
+#endif
     // As the clamp of one execution (`super::SOURCE`) bounds them.
     if (active) {
         job = jobs.Load4(16 + id.x * 16);
@@ -99,7 +108,9 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
                 record[1] = 0;
                 record[2] = 0;
             }
+#if BUDGET_STATS
             asked = record[0];
+#endif
             record[1] = min(record[1], 1u);
             record[2] = min(record[2], 1u);
             cost = record[0] * record[1] * record[2] * 128u;
@@ -108,11 +119,13 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     }
     costs[gi] = cost;
     GroupMemoryBarrierWithGroupSync();
+#if BUDGET_STATS
     if (active && kind > 2) {
         uint was;
         InterlockedMax(largest_asked, asked, was);
         InterlockedAdd(all_asked, min(asked, 1u << 24), was);
     }
+#endif
     uint first = id.x - gi;
     uint n = count > first ? min(64u, count - first) : 0u;
     if (gi == 0 && n > 0) {
@@ -134,19 +147,24 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
             before = prev;
         }
         uint at = before;
+#if BUDGET_STATS
         uint refused = 0;
         uint biggest = 0;
+#endif
         for (uint k = 0; k < n; k++) {
             uint c = costs[k];
             uint fit = 1;
             if (c > 0) {
                 fit = (at < BUDGET && BUDGET - at >= c) ? 1u : 0u;
                 at = (at >= BUDGET || BUDGET - at < c) ? (REST ? BUDGET : at) : (at + c);
+#if BUDGET_STATS
                 refused += 1 - fit;
                 biggest = max(biggest, c);
+#endif
             }
             fits[k] = fit;
         }
+#if BUDGET_STATS
         // Diagnostics: the records that run empty for want of budget, and
         // the largest cost there was (small ones are not told).
         uint told;
@@ -156,13 +174,16 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         if (biggest >= (1u << 22)) {
             budget.InterlockedMax(16, biggest, told);
         }
+#endif
     }
     GroupMemoryBarrierWithGroupSync();
+#if BUDGET_STATS
     if (gi == 0 && n > 0 && all_asked > 0) {
         uint was;
         budget.InterlockedMax(4, largest_asked, was);
         budget.InterlockedAdd(8, all_asked, was);
     }
+#endif
     if (!active) {
         return;
     }

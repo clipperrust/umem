@@ -2808,6 +2808,8 @@ struct CardPlan {
     check: Option<ID3D12CommandList>,
     /// Small readback run after the title lists, before the same fence.
     inline: Option<ID3D12CommandList>,
+    #[cfg(feature = "diagnostics")]
+    bridge_passes: [Option<live_passes::BridgePass>; 2],
     /// The copies whose card side was brought up to date, alive until the
     /// submission has run.
     _synced: Vec<std::sync::Arc<crate::shadow::Shadow>>,
@@ -2922,16 +2924,20 @@ struct Deferred {
 
 impl Deferred {
     fn summarize_refreshes(&mut self) {
-        use crate::submission_ranges::{RefreshSpans, Span};
+        use crate::submission_ranges::{Access, RefreshSpans, Span};
         if self.copies.is_empty() {
             return;
         }
         let started = std::time::Instant::now();
-        let summary = RefreshSpans::collect(self.copies.len(), self.copies.iter().enumerate().filter_map(|(step, command)| {
-            let Step::Refresh(copy, from, bytes) = command else { return None; };
-            let span = Span { step, from: *from, to: *from + *bytes };
-            Some((std::sync::Arc::as_ptr(copy) as usize, span))
-        }));
+        let accesses = self.copies.iter().enumerate().filter_map(|(step, command)| match command {
+            Step::Refresh(copy, from, bytes) => Some(Access::Refresh(
+                std::sync::Arc::as_ptr(copy) as usize,
+                Span { step, from: *from, to: *from + *bytes },
+            )),
+            Step::GpuWrite(..) => Some(Access::Write(step)),
+            _ => None,
+        });
+        let summary = RefreshSpans::collect(self.copies.len(), accesses);
         REFRESH_SPAN_COUNTS[0].fetch_add(summary.steps as u64, Ordering::Relaxed);
         REFRESH_SPAN_COUNTS[1].fetch_add(summary.refreshes as u64, Ordering::Relaxed);
         REFRESH_SPAN_COUNTS[2].fetch_add(summary.spans.len() as u64, Ordering::Relaxed);
@@ -2940,8 +2946,8 @@ impl Deferred {
     }
 
     fn each_refresh(&self, mut visit: impl FnMut(&std::sync::Arc<crate::shadow::Shadow>, usize, usize)) {
-        if let Some(spans) = self.refresh_spans.as_ref().and_then(|spans| spans.for_recording(self.copies.len())) {
-            for span in spans {
+        if let Some(summary) = self.refresh_spans.as_ref().and_then(|spans| spans.for_recording(self.copies.len())) {
+            for span in &summary.spans {
                 let Step::Refresh(copy, ..) = &self.copies[span.step] else {
                     unreachable!("refresh span must point to the recording's first refresh of the copy");
                 };
@@ -2953,6 +2959,21 @@ impl Deferred {
                     visit(copy, *from, *from + *bytes);
                 }
             }
+        }
+    }
+
+    fn each_gpu_write(&self, mut visit: impl FnMut(&std::sync::Arc<crate::shadow::Shadow>, usize, usize, bool)) {
+        let mut write = |step: &Step| {
+            if let Step::GpuWrite(copy, address, len, shader) = step {
+                visit(copy, *address, *len, *shader);
+            }
+        };
+        if let Some(summary) = self.refresh_spans.as_ref().and_then(|spans| spans.for_recording(self.copies.len())) {
+            for &step in &summary.writes {
+                write(&self.copies[step]);
+            }
+        } else {
+            self.copies.iter().for_each(write);
         }
     }
 
@@ -4561,32 +4582,30 @@ fn declared_writes(
     let mut places: ByCopy<usize> = ByCopy::default();
     let mut seen = std::collections::HashSet::<(usize, usize, usize, bool), std::hash::BuildHasherDefault<AddressHash>>::default();
     for list in runs {
-        for step in &list.deferred().copies {
-            if let Step::GpuWrite(shadow, address, len, shader) = step {
-                let key = std::sync::Arc::as_ptr(shadow) as usize;
-                if !seen.insert((key, *address, *len, *shader)) {
-                    continue;
-                }
-                let mut add = |range: std::ops::Range<usize>| {
-                    let i = *places.entry(key).or_insert_with(|| {
-                        back.push((shadow.clone(), Vec::new()));
-                        back.len() - 1
-                    });
-                    back[i].1.push((range.start, range.end));
-                };
-                let range = *address..*address + *len;
-                match protection.filter(|_| *shader) {
-                    Some((crate::gpu_readonly::Mode::Skip, known)) => {
-                        crate::gpu_readonly::submitted(known.writable(range, add));
-                    }
-                    Some((crate::gpu_readonly::Mode::Check, known)) => {
-                        crate::gpu_readonly::submitted(known.writable(range.clone(), |_| {}));
-                        add(range);
-                    }
-                    _ => add(range),
-                }
+        list.deferred().each_gpu_write(|shadow, address, len, shader| {
+            let key = std::sync::Arc::as_ptr(shadow) as usize;
+            if !seen.insert((key, address, len, shader)) {
+                return;
             }
-        }
+            let mut add = |range: std::ops::Range<usize>| {
+                let i = *places.entry(key).or_insert_with(|| {
+                    back.push((shadow.clone(), Vec::new()));
+                    back.len() - 1
+                });
+                back[i].1.push((range.start, range.end));
+            };
+            let range = address..address + len;
+            match protection.filter(|_| shader) {
+                Some((crate::gpu_readonly::Mode::Skip, known)) => {
+                    crate::gpu_readonly::submitted(known.writable(range, add));
+                }
+                Some((crate::gpu_readonly::Mode::Check, known)) => {
+                    crate::gpu_readonly::submitted(known.writable(range.clone(), |_| {}));
+                    add(range);
+                }
+                _ => add(range),
+            }
+        });
     }
     back
 }
@@ -5114,6 +5133,8 @@ impl Host {
         let mut used: Vec<(bool, Prelude)> = Vec::new();
         let mut looks = None;
         let mut up = None;
+        #[cfg(feature = "diagnostics")]
+        let mut upload_pass = None;
         // The bytes as they are now, whatever later submissions put there.
         let taking = crate::timeline::span("copies in the card's memory: taken");
         let own = if send::own() { send::take(self, &dirty) } else { None };
@@ -5131,6 +5152,10 @@ impl Host {
                 (|| -> windows::core::Result<()> {
                     allocator.Reset()?;
                     list.Reset(allocator, None)?;
+                    #[cfg(feature = "diagnostics")]
+                    {
+                        upload_pass = live_passes::BridgePass::begin(list, "bridge buffer upload and rehash");
+                    }
                     if upcheck::on() {
                         looks = upcheck::record(self, list, &dirty);
                     }
@@ -5235,6 +5260,10 @@ impl Host {
                             card_pass(list, &run, size as u32, 0, 0);
                         }
                     }
+                    #[cfg(feature = "diagnostics")]
+                    if let Some(pass) = &upload_pass {
+                        pass.end(list);
+                    }
                     list.Close()?;
                     self.queue.ExecuteCommandLists(&[Some(list.cast()?)]);
                     Ok(())
@@ -5250,6 +5279,8 @@ impl Host {
             ranges: Vec::new(),
             check: None,
             inline: None,
+            #[cfg(feature = "diagnostics")]
+            bridge_passes: [upload_pass, None],
             _synced: dirty.into_iter().map(|(shadow, _)| shadow).collect(),
             lists: used,
             sent_as,
@@ -5367,6 +5398,10 @@ impl Host {
                 (|| -> windows::core::Result<ID3D12CommandList> {
                     allocator.Reset()?;
                     list.Reset(allocator, None)?;
+                    #[cfg(feature = "diagnostics")]
+                    {
+                        plan.bridge_passes[1] = live_passes::BridgePass::begin(list, "bridge memory compare");
+                    }
                     // What the submission's shaders wrote, first.
                     list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
                         Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
@@ -5393,6 +5428,10 @@ impl Host {
                         let dispatches = span.pieces.div_ceil(D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION);
                         CARD_PASSES[2].fetch_add(u64::from(dispatches), Ordering::Relaxed);
                         CARD_PASSES[3].fetch_add(u64::from(span.pieces), Ordering::Relaxed);
+                    }
+                    #[cfg(feature = "diagnostics")]
+                    if let Some(pass) = &plan.bridge_passes[1] {
+                        pass.end(list);
                     }
                     list.Close()?;
                     list.cast()
@@ -5424,6 +5463,10 @@ impl Host {
     /// when nothing of ours is on the card, so the compare's results start
     /// from the beginning again.
     fn card_done(&self, plan: CardPlan) {
+        #[cfg(feature = "diagnostics")]
+        for pass in plan.bridge_passes.into_iter().flatten() {
+            pass.complete();
+        }
         if let Some(looks) = plan.looks {
             looks.read();
         }
@@ -8253,6 +8296,10 @@ impl HostList {
         }
         // SAFETY: a live buffer.
         Some(unsafe { card.or(mapped.map(|(buffer, _)| buffer))?.GetGPUVirtualAddress() })
+    }
+
+    pub(crate) fn indirect_budget_is_gpu_only(&self) -> bool {
+        resident_indirect_budget() && self.card_budget.get().is_some_and(Option::is_some)
     }
 
     /// The budget's words in the card's own memory ([`card_budget`]), if

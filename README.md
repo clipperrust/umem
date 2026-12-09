@@ -183,8 +183,13 @@ Test 14 (`VICTORY_CACHE_ROOT_CONSTANTS=1`) skips unchanged D3D12 root
 constant writes within a command list. It reports calls issued and skipped
 and starts off for ordinary play.
 Test 15 (`VICTORY_RECORD_REFRESH_SPANS=1`) summarizes recorded memory
-refresh ranges when each command list closes. Compare preparation time,
+refresh ranges and indexes GPU writes when each command list closes. Compare preparation time,
 summary cost and slow frames against Test 2. It starts off for ordinary play.
+Test 16 (`VICTORY_LEAN_INDIRECT_BUDGET=1` with GPU-only draw counters)
+removes reporting atomics from the indirect clamp shaders. Compare with
+**Keep draw counters on the GPU** to isolate the shader change.
+Test 17 (`VICTORY_CARD_COMPARE_RUNS=1`) shares overlapping GPU comparisons
+while keeping each declared byte range for write-back. Compare it with Test 2.
 **Identical pipeline reuse** can measure how often the game requests an exact
 match for a pipeline that is ready, or share that pipeline and skip a new
 host root signature and pipeline load or build. It defaults to **Off**.
@@ -617,6 +622,9 @@ set and records their GPU time at the existing submission fences. Each
 sample covers up to 64 lists and 128 commands per list. The session report
 shows coverage and ranks up to 12 groups per report interval. Use it alone
 for pass ranking and turn it off when measuring FPS. [Tester steps](WINDOWS-TESTER-GUIDE.md#measure-gpu-passes-in-the-open-world)
+The class totals separate sampled title commands from bridge uploads,
+memory comparisons, and indirect clamps. These are totals for the covered
+commands. Use the coverage line and the frame meter for context.
 
 **Measure sun shafts, smoke and fire** sets `VICTORY_GPU_PASS_SAMPLE_EVERY=60`
 to sample short effects more often. The accepted interval is 60–1,200 presents.

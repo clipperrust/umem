@@ -47,6 +47,9 @@ const CLAMP_AHEAD: u32 = 1 << 1;
 const ZERO_INACTIVE: u32 = 1 << 2;
 
 const SOURCE: &str = r#"
+#ifndef BUDGET_STATS
+#define BUDGET_STATS 1
+#endif
 #define RS "RootConstants(num32BitConstants=6, b0), SRV(t0), SRV(t1), UAV(u0), UAV(u1)"
 cbuffer Record : register(b0) {
     uint kind;
@@ -80,8 +83,10 @@ static const uint GROUPS = DISPATCH_GROUP_LIMIT;
 // crosses the bus on a card of its own.
 groupshared uint costs[64];
 groupshared uint fits[64];
+#if BUDGET_STATS
 groupshared uint largest_asked;
 groupshared uint all_asked;
+#endif
 [RootSignature(RS)]
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
@@ -96,13 +101,17 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     uint src_at = args_offset + id.x * stride;
     uint dst_at = id.x * stride;
     uint cost = 0;
+#if BUDGET_STATS
     uint asked = 0;
+#endif
     uint2 draw_counts = uint2(0, 0);
     uint3 groups = uint3(0, 0, 0);
+#if BUDGET_STATS
     if (gi == 0) {
         largest_asked = 0;
         all_asked = 0;
     }
+#endif
     if (active && kind <= 1) {
         // Draws: vertex or index count, then instances.
         uint2 want = src_args.Load2(src_at);
@@ -140,13 +149,16 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         if (g.x > 65535u) {
             g = uint3(0, 0, 0);
         }
+#if BUDGET_STATS
         asked = g.x;
+#endif
         g = uint3(min(g.x, 65535u), min(g.y, 1u), min(g.z, 1u));
         cost = g.x * g.y * g.z * 128u;
         groups = g;
     }
     costs[gi] = cost;
     GroupMemoryBarrierWithGroupSync();
+#if BUDGET_STATS
     if (active && kind > 2) {
         // Diagnostics, in the budget buffer's next words (below): the
         // largest group count a mesh record asked for, and the groups
@@ -155,6 +167,7 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         InterlockedMax(largest_asked, asked, was);
         InterlockedAdd(all_asked, min(asked, 1u << 24), was);
     }
+#endif
     // The group's own records: none for a group past a count buffer's
     // count (an execution may ask for thousands and count a few), which
     // touches the budget not at all, as its threads did not before.
@@ -183,19 +196,24 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
             before = prev;
         }
         uint at = before;
+#if BUDGET_STATS
         uint refused = 0;
         uint biggest = 0;
+#endif
         for (uint k = 0; k < n; k++) {
             uint c = costs[k];
             uint fit = 1;
             if (c > 0) {
                 fit = (at < BUDGET && BUDGET - at >= c) ? 1u : 0u;
                 at = (at >= BUDGET || BUDGET - at < c) ? (REST ? BUDGET : at) : (at + c);
+#if BUDGET_STATS
                 refused += 1 - fit;
                 biggest = max(biggest, c);
+#endif
             }
             fits[k] = fit;
         }
+#if BUDGET_STATS
         // Diagnostics: the records that run empty for want of budget, and
         // the largest cost there was (small ones are not told).
         uint told;
@@ -205,13 +223,16 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         if (biggest >= (1u << 22)) {
             budget.InterlockedMax(16, biggest, told);
         }
+#endif
     }
     GroupMemoryBarrierWithGroupSync();
+#if BUDGET_STATS
     if (gi == 0 && kind > 2 && n > 0) {
         uint was;
         budget.InterlockedMax(4, largest_asked, was);
         budget.InterlockedAdd(8, all_asked, was);
     }
+#endif
     if (!active) {
         if ((has_count & 4u) != 0 && id.x < records) {
             dst_args.Store3(dst_at, uint3(0, 0, 0));
@@ -316,9 +337,13 @@ fn make_from(device: &ID3D12Device, source: &str) -> windows::core::Result<Clamp
 }
 
 fn make_with_rest(device: &ID3D12Device, source: &str, spend_remainder: bool) -> windows::core::Result<Clamp> {
+    make_with_budget_stats(device, source, spend_remainder, true)
+}
+
+fn make_with_budget_stats(device: &ID3D12Device, source: &str, spend_remainder: bool, stats: bool) -> windows::core::Result<Clamp> {
     let source = &format!(
-        "#define WIDEST {}u\n#define REST {}\n#define DISPATCH_GROUP_LIMIT {DISPATCH_GROUP_LIMIT}u\n{source}",
-        widest(amd(device)), u32::from(spend_remainder)
+        "#define WIDEST {}u\n#define REST {}\n#define DISPATCH_GROUP_LIMIT {DISPATCH_GROUP_LIMIT}u\n#define BUDGET_STATS {}\n{source}",
+        widest(amd(device)), u32::from(spend_remainder), u32::from(stats)
     );
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
@@ -369,6 +394,39 @@ fn make_with_rest(device: &ID3D12Device, source: &str, spend_remainder: bool) ->
         crate::host::name(&pso, || crate::replay::play::CLAMP.into());
         Ok(Clamp { root, pso })
     }
+}
+
+/// Use the specialization only when no CPU consumer exists. If compiling
+/// the specialization fails, the regular shader can use the same budget.
+fn budget_only(
+    list: &HostList,
+    slot: &'static std::sync::OnceLock<Option<Clamp>>,
+    source: &str,
+) -> Option<&'static Clamp> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| crate::switch::on("VICTORY_LEAN_INDIRECT_BUDGET"))
+        || !list.indirect_budget_is_gpu_only()
+    {
+        return None;
+    }
+    slot.get_or_init(|| {
+        let device = &host()?.device;
+        match make_with_budget_stats(device, source, rest(), false) {
+            Ok(clamp) => {
+                tracing::info!(batched = source == batch::SOURCE, "indirect clamp without budget statistics");
+                Some(clamp)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "indirect budget specialization unavailable; using the regular clamp");
+                None
+            }
+        }
+    }).as_ref()
+}
+
+fn clamp_for_budget(list: &HostList) -> Option<&'static Clamp> {
+    static RESIDENT: std::sync::OnceLock<Option<Clamp>> = std::sync::OnceLock::new();
+    budget_only(list, &RESIDENT, SOURCE).or_else(clamp)
 }
 
 /// Minimum record byte stride for a supported PC indirect argument `kind`.
@@ -433,7 +491,8 @@ fn bound_with(
     flags: u32,
 ) -> Option<ID3D12Resource> {
     let bytes = validate_layout(spec, src.1, count.map(|(_, off)| off))?;
-    let (c, budget, dst) = (clamp()?, list.budget()?, list.indirect_scratch(bytes)?);
+    let budget = list.budget()?;
+    let (c, dst) = (clamp_for_budget(list)?, list.indirect_scratch(bytes)?);
     clamp_into(list, c, &dst, budget, src, count, spec, flags).then_some(dst)
 }
 
@@ -453,7 +512,8 @@ pub(crate) fn bound_ahead(
     spec: (u32, u32, u32),
 ) -> Option<ID3D12Resource> {
     let bytes = validate_layout(spec, src.1, None)?;
-    let (c, budget, dst) = (clamp()?, list.budget()?, list.indirect_scratch(bytes)?);
+    let budget = list.budget()?;
+    let (c, dst) = (clamp_for_budget(list)?, list.indirect_scratch(bytes)?);
     clamp_into(list, c, &dst, budget, src, None, spec, CLAMP_AHEAD).then_some(dst)
 }
 
@@ -472,7 +532,11 @@ fn clamp_into(
     flags: u32,
 ) -> bool {
     let before = list.indirect_state(dst);
+    #[cfg(feature = "diagnostics")]
+    let pass = list.gpu_pass("bridge indirect clamp", || None);
     let recorded = record_clamp_with(c, &list.list, (dst, before), budget, src, count, spec, flags);
+    #[cfg(feature = "diagnostics")]
+    drop(pass);
     if recorded {
         list.indirect_readable(dst);
     }
@@ -627,8 +691,9 @@ pub(crate) fn open_batch(
     source: (u64, &ID3D12Resource),
     recent: &[(u64, ID3D12Resource)],
 ) -> Option<(batch::Table, ID3D12Resource)> {
-    let c = batch_clamp()?;
     let budget = list.budget()?;
+    static RESIDENT: std::sync::OnceLock<Option<Clamp>> = std::sync::OnceLock::new();
+    let c = budget_only(list, &RESIDENT, batch::SOURCE).or_else(batch_clamp)?;
     let (jobs, at) = list.scratch(batch::TABLE)?;
     let (dst, base, before) = list.batch_place()?;
     let gpu = |b: &ID3D12Resource| {
@@ -650,7 +715,11 @@ pub(crate) fn open_batch(
     }
     #[cfg(feature = "diagnostics")]
     crate::copystat::add(crate::copystat::C::IndirectBounded, 1);
+    #[cfg(feature = "diagnostics")]
+    let pass = list.gpu_pass("bridge batched indirect clamp", || None);
     batch::record(c, &list.list, (&dst, before), budget, sources, jobs);
+    #[cfg(feature = "diagnostics")]
+    drop(pass);
     // SAFETY: the list's own upload memory of that many bytes, 256-byte
     // aligned, until it is reset.
     Some((unsafe { batch::Table::new(at, base, ids) }, dst))
@@ -2184,6 +2253,56 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
         assert_eq!(validate_layout((0, 16, 1), 0, Some(6)), None);
         // Total byte size exceeding 32-bit ByteAddressBuffer indexing.
         assert_eq!(validate_layout((1, 20, u32::MAX), 0, None), None);
+    }
+
+    #[test]
+    fn warp_resident_budget_keeps_admitted_arguments_without_writing_stats() {
+        let Some(mut warp) = WarpHarness::new() else { return; };
+        let (src, src_ptr, src_gpu) = warp.shared_buffer(256);
+        let (_budget, budget_ptr, budget_gpu) = warp.shared_buffer(256);
+        let (_jobs, jobs_ptr, jobs_gpu) = warp.shared_buffer(batch::TABLE);
+        let (back, back_ptr, _) = warp.shared_buffer(256);
+        let dst = warp.default_uav(64 << 10);
+        let args = [1u32, 1, 1, 2048, 1, 1];
+        let initial = [(1 << 27) - 256, 7, 7, 7, 7];
+        // SAFETY: the source is idle and its mapping holds the arguments.
+        unsafe { std::ptr::copy_nonoverlapping(args.as_ptr(), src_ptr.cast::<u32>(), args.len()) };
+
+        for batched in [false, true] {
+            for stats in [true, false] {
+                let source = if batched { batch::SOURCE } else { SOURCE };
+                let clamp = make_with_budget_stats(&warp.device, source, false, stats).unwrap();
+                // SAFETY: the previous submission has finished and the budget is mapped.
+                unsafe { std::ptr::copy_nonoverlapping(initial.as_ptr(), budget_ptr.cast::<u32>(), initial.len()) };
+                let second = if batched {
+                    // SAFETY: the table fits in the idle mapped jobs buffer.
+                    let mut table = unsafe { batch::Table::new(jobs_ptr, 0, [1, 0, 0, 0]) };
+                    assert_eq!(table.place(1, 0, 10), Some(0));
+                    let second = table.place(1, 12, 10).unwrap();
+                    batch::record(&clamp, &warp.list, (&dst, D3D12_RESOURCE_STATE_COMMON), budget_gpu, [src_gpu; 4], jobs_gpu);
+                    second
+                } else {
+                    assert!(record_clamp_as(&clamp, &warp.list, (&dst, D3D12_RESOURCE_STATE_COMMON), budget_gpu, (&src, 0), None, (10, 12, 2), false));
+                    12
+                };
+                // SAFETY: the clamp left the live destination as indirect arguments.
+                unsafe {
+                    warp.list.ResourceBarrier(&[transition(&dst, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                    warp.list.CopyBufferRegion(&back, 0, &dst, 0, 12);
+                    warp.list.CopyBufferRegion(&back, 12, &dst, second, 12);
+                    warp.list.ResourceBarrier(&[transition(&dst, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON)]);
+                }
+                warp.submit_and_wait();
+                // SAFETY: both mapped buffers are idle after the fence.
+                let (output, charged) = unsafe {
+                    (std::slice::from_raw_parts(back_ptr.cast::<u32>(), 6),
+                     std::slice::from_raw_parts(budget_ptr.cast::<u32>(), initial.len()))
+                };
+                assert_eq!(output, &[1, 1, 1, 0, 0, 0]);
+                assert_eq!(charged[0], initial[0] + 128);
+                assert_eq!(&charged[1..], if stats { &[2048, 2056, 8, 7] } else { &initial[1..] });
+            }
+        }
     }
 
     /// WARP D3D12 execution test proving:

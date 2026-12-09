@@ -66,6 +66,7 @@ struct Run {
     root_binds_skipped: Option<f64>,
     refresh_summary: [Option<f64>; 3],
     shader_cache: [Option<f64>; 3],
+    gpu_pass_class_ms: [Option<f64>; 2],
     console: Option<String>,
     tester_run: Option<String>,
     result: Option<String>,
@@ -361,6 +362,16 @@ fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
                 record(total, field(sample, key), f64::max);
             }
         }
+        if let Some((_, sample)) = line.split_once("GPU pass class cost ") {
+            let slot = match field_value(sample, "class") {
+                Some("bridge") => Some(&mut run.gpu_pass_class_ms[0]),
+                Some("title") => Some(&mut run.gpu_pass_class_ms[1]),
+                _ => None,
+            };
+            if let Some(slot) = slot {
+                record(slot, field(sample, "total_gpu_ms"), f64::max);
+            }
+        }
         if line.contains("GPU cleanup sweep timing enabled") {
             run.forced_sweep_recording = true;
         }
@@ -576,7 +587,8 @@ fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
             || run.direct_readback.iter().any(Option::is_some)
             || run.root_binds_skipped.is_some()
             || run.refresh_summary.iter().any(Option::is_some)
-            || run.shader_cache.iter().any(Option::is_some),
+            || run.shader_cache.iter().any(Option::is_some)
+            || run.gpu_pass_class_ms.iter().any(Option::is_some),
         "no frame, memory or placement measurements found"
     );
     run.intervals_ms.sort_unstable_by(f64::total_cmp);
@@ -612,7 +624,7 @@ fn percentile(sorted: &[f64], percent: usize) -> Option<f64> {
 }
 
 impl Run {
-    fn metrics(&self) -> [(&'static str, Option<f64>); 71] {
+    fn metrics(&self) -> [(&'static str, Option<f64>); 73] {
         let sweep_recorded = self.forced_sweep_recording || self.forced_sweeps != 0;
         let feed = &self.upload_feed;
         let streaming = &self.streaming;
@@ -712,6 +724,8 @@ impl Run {
             ("Shader translations reused", self.shader_cache[0]),
             ("New shader translations", self.shader_cache[1]),
             ("Shader cache write failures", self.shader_cache[2]),
+            ("Peak sampled bridge GPU work (ms)", self.gpu_pass_class_ms[0]),
+            ("Peak sampled title GPU work (ms)", self.gpu_pass_class_ms[1]),
             ("UMEM large shared trial (MiB)", self.largest_shared_trial),
             ("Peak tracked host copies (MiB)", self.copy_bytes_peak),
             (
@@ -962,6 +976,8 @@ pub fn compare_play_reports(baseline_path: &Path, candidate_path: &Path) -> Resu
         metric("Shader translations reused", baseline.shader_cache[0], candidate.shader_cache[0]),
         metric("New shader translations", baseline.shader_cache[1], candidate.shader_cache[1]),
         metric("Shader cache write failures", baseline.shader_cache[2], candidate.shader_cache[2]),
+        metric("Peak sampled bridge GPU work (ms)", baseline.gpu_pass_class_ms[0], candidate.gpu_pass_class_ms[0]),
+        metric("Peak sampled title GPU work (ms)", baseline.gpu_pass_class_ms[1], candidate.gpu_pass_class_ms[1]),
     ];
     metrics.retain(|row| row.baseline.is_some() || row.candidate.is_some());
     Ok(PlayComparison {
@@ -1000,6 +1016,9 @@ mod tests {
             "INFO recorded submission refresh ranges steps=280 refreshes=200 spans=80 close_us=1200\n",
             "INFO recorded submission refresh ranges steps=600 refreshes=400 spans=160 close_us=2500\n",
             "INFO shaders from the cache and translated so far hits=40 misses=2 write_failures=0\n",
+            "INFO GPU pass class cost class=bridge total_gpu_ms=2.5\n",
+            "INFO GPU pass class cost class=bridge total_gpu_ms=1.0\n",
+            "INFO GPU pass class cost class=title total_gpu_ms=18.0\n",
         )).unwrap();
         let comparison = compare_play_reports(&baseline, &candidate).unwrap();
         assert_eq!(comparison.baseline.intervals, 3);
@@ -1021,6 +1040,8 @@ mod tests {
         assert_eq!(row("Shader translations reused").candidate, Some(40.0));
         assert_eq!(row("New shader translations").candidate, Some(2.0));
         assert_eq!(row("Shader cache write failures").candidate, Some(0.0));
+        assert_eq!(row("Peak sampled bridge GPU work (ms)").candidate, Some(2.5));
+        assert_eq!(row("Peak sampled title GPU work (ms)").candidate, Some(18.0));
         assert!(comparison.details.contains("Texture read locks that used the fallback"));
         assert!(comparison.details.contains("Present interval p99 (ms)"));
         assert!(compare_play_reports(&baseline, &baseline).is_err());
