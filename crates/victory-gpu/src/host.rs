@@ -3388,14 +3388,7 @@ fn touches(ranges: &[(usize, usize)], from: usize, to: usize) -> bool {
 fn join_ranges(ranges: &mut Vec<(usize, usize)>, more: impl IntoIterator<Item = (usize, usize)>) {
     ranges.extend(more.into_iter().filter(|r| r.0 < r.1));
     ranges.sort_unstable();
-    let mut out: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
-    for &(from, to) in ranges.iter() {
-        match out.last_mut() {
-            Some(last) if from <= last.1 => last.1 = last.1.max(to),
-            _ => out.push((from, to)),
-        }
-    }
-    *ranges = out;
+    crate::shadow::merge_sorted_ranges(ranges);
 }
 
 /// Whether anything is in the air.
@@ -4343,6 +4336,8 @@ fn late_line(frames: f64) {
     crate::port::log(frames);
     crate::port_cbv::log(frames);
     crate::finals::log(frames);
+    crate::shadow::report_stream_geometry();
+    crate::texback::report_direct_readback();
     #[cfg(feature = "diagnostics")]
     crate::rt::report(frames);
     if let Some(report) = crate::ON_EVERY_REPORT.get() {
@@ -4434,11 +4429,13 @@ mod late_tests {
     /// range that only touches another's end does not touch it.
     #[test]
     fn ranges_touch_where_they_overlap() {
-        let mut ranges = Vec::new();
+        let mut ranges = Vec::with_capacity(8);
+        let buffer = ranges.as_ptr();
         join_ranges(&mut ranges, [(40, 50), (10, 20), (20, 25), (45, 60), (7, 7)]);
         assert_eq!(ranges, [(10, 25), (40, 60)]);
         join_ranges(&mut ranges, [(25, 40)]);
         assert_eq!(ranges, [(10, 60)]);
+        assert_eq!(ranges.as_ptr(), buffer);
         let ranges = [(10usize, 25usize), (40, 60), (100, 101)];
         for (from, to, hit) in [
             (0, 10, false),
@@ -4597,13 +4594,13 @@ pub(crate) fn walls_trace() -> bool {
 /// ([`late`]) did not, at any stage: the flights' lists were settled
 /// without it, so the title read a buffer nobody wrote, as before read-backs
 /// were made (the exposure metering's two small float targets, every frame).
-fn read_backs(list: &HostList) {
+fn read_backs(list: &HostList, submission: u64, list_index: usize) {
     #[cfg(feature = "diagnostics")]
     list.collect_gpu_passes();
     // Textures shaders wrote that the title reads on the CPU
     // ([`crate::texback`]).
     for back in &list.deferred().texture_backs {
-        crate::texback::land(back);
+        crate::texback::land(back, submission, list_index);
     }
     for (buffer, at, [row, rows, pitch]) in &list.deferred().backs {
         let mut data = std::ptr::null_mut();
@@ -5779,8 +5776,8 @@ impl Host {
                 Late::Run(mut flight) => {
                     last = flight.number;
                     in_place_landed(&flight.in_place_writes);
-                    for &i in &flight.order {
-                        read_backs(flight.lists[i].host());
+                    for (order, &i) in flight.order.iter().enumerate() {
+                        read_backs(flight.lists[i].host(), flight.number, order);
                     }
                     if let Some(card) = flight.card {
                         self.card_done(card);
@@ -6271,8 +6268,8 @@ impl Host {
                     Late::Run(mut flight) => {
                         last = flight.number;
                         in_place_landed(&flight.in_place_writes);
-                        for &i in &flight.order {
-                            read_backs(flight.lists[i].host());
+                        for (order, &i) in flight.order.iter().enumerate() {
+                            read_backs(flight.lists[i].host(), flight.number, order);
                         }
                         if let Some(card) = flight.card {
                             self.card_done(card);
@@ -6717,12 +6714,19 @@ impl Host {
             split.part(5);
             let back = crate::picked::with(declared, &picked.written);
             let mut texture_back_ranges = Vec::new();
-            for list in runs {
-                texture_back_ranges.extend(list.deferred().texture_backs.iter().map(crate::texback::Back::range));
-            }
             let mut in_place_writes = Vec::new();
-            join_ranges(&mut in_place_writes, runs.iter().flat_map(|l| l.deferred().in_place_writes.iter().copied().collect::<Vec<_>>()));
-            let writes = runs.iter().flat_map(|l| l.deferred().writes.clone()).collect();
+            let mut writes = Vec::new();
+            for list in runs {
+                let deferred = list.deferred();
+                texture_back_ranges.extend(deferred.texture_backs.iter()
+                    .filter(|back| back.mirrors_title()).map(crate::texback::Back::range));
+                in_place_writes.extend(
+                    deferred.in_place_writes.iter().copied().filter(|&(from, to)| from < to),
+                );
+                writes.extend_from_slice(&deferred.writes);
+            }
+            in_place_writes.sort_unstable();
+            crate::shadow::merge_sorted_ranges(&mut in_place_writes);
             SUBMISSION_US[0].fetch_add((prepared - started).saturating_sub(settled).as_micros() as u64, Ordering::Relaxed);
             submitting(0, 0);
             #[cfg(feature = "diagnostics")]
@@ -6898,10 +6902,10 @@ impl Host {
             add(C::NothingBackUs, gpu.as_micros() as u64);
         }
         COPY_BACK[0].fetch_add(copying.elapsed().as_micros() as u64, Ordering::Relaxed);
-        for list in runs {
+        for (order, list) in runs.iter().enumerate() {
             // Read backs first: a value written at the bottom of the pipe
             // may be what tells the title that they are there.
-            read_backs(list);
+            read_backs(list, this_submission, order);
             for &(at, what, bytes) in &list.deferred().writes {
                 what.write(at as *mut u8, bytes);
             }

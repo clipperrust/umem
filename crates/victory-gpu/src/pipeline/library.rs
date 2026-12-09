@@ -827,6 +827,63 @@ pub(crate) fn note_used(key: &str) {
     }
 }
 
+const DRAWN_FILE: &str = "drawn-pipelines-victory-v1.txt";
+const DRAWN_LIMIT: usize = 2048;
+
+#[derive(Default)]
+struct DrawHistory {
+    previous: HashSet<String>,
+    drawn: Mutex<HashSet<String>>,
+}
+
+fn drawn_history() -> &'static DrawHistory {
+    static HISTORY: OnceLock<DrawHistory> = OnceLock::new();
+    HISTORY.get_or_init(|| {
+        use std::io::Read as _;
+        let mut text = String::new();
+        if let Some(file) = DIR.get().and_then(|dir| std::fs::File::open(dir.join(DRAWN_FILE)).ok()) {
+            let _ = file.take((DRAWN_LIMIT * 33) as u64).read_to_string(&mut text);
+        }
+        let previous: HashSet<_> = text.lines()
+            .filter(|key| key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+            .take(DRAWN_LIMIT)
+            .map(str::to_owned)
+            .collect();
+        tracing::info!(keys = previous.len(), "drawn graphics pipeline history loaded");
+        DrawHistory { previous, drawn: Mutex::default() }
+    })
+}
+
+pub(super) fn previously_drawn(key: &str) -> bool {
+    drawn_history().previous.contains(key)
+}
+
+pub(super) fn note_drawn(key: &str) {
+    let mut drawn = drawn_history().drawn.lock().unwrap_or_else(|e| e.into_inner());
+    if drawn.len() < DRAWN_LIMIT {
+        drawn.insert(key.to_owned());
+    }
+}
+
+pub(super) fn save_drawn() {
+    let Some(dir) = DIR.get() else { return };
+    let history = drawn_history();
+    let drawn = history.drawn.lock().unwrap_or_else(|e| e.into_inner());
+    if drawn.is_empty() {
+        return;
+    }
+    let mut keys = drawn.iter().chain(history.previous.difference(&drawn))
+        .take(DRAWN_LIMIT).cloned().collect::<Vec<_>>();
+    drop(drawn);
+    keys.sort_unstable();
+    let result = std::fs::create_dir_all(dir)
+        .and_then(|()| write_atomically(&dir.join(DRAWN_FILE), keys.join("\n").as_bytes()));
+    match result {
+        Ok(()) => tracing::info!(keys = keys.len(), "drawn graphics pipeline history saved"),
+        Err(error) => tracing::warn!(%error, "drawn graphics pipeline history could not be saved"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

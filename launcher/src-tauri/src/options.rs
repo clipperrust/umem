@@ -25,6 +25,9 @@ pub struct Options {
     pub adaptive_sweep: bool,
     pub limit_pipeline_stalls: bool,
     pub pipeline_pressure: bool,
+    pub keep_drawn_pipelines: bool,
+    pub stream_geometry: bool,
+    pub direct_readback: bool,
     pub batch_list_recycle: bool,
     pub cache_heap_bindings: bool,
     pub ready_pipelines: String,
@@ -119,6 +122,9 @@ impl Default for Options {
             adaptive_sweep: false,
             limit_pipeline_stalls: false,
             pipeline_pressure: false,
+            keep_drawn_pipelines: false,
+            stream_geometry: false,
+            direct_readback: false,
             batch_list_recycle: true,
             cache_heap_bindings: true,
             ready_pipelines: String::new(),
@@ -362,6 +368,17 @@ impl Options {
             }
             if self.pipeline_pressure {
                 environment.insert("VICTORY_PIPELINE_PRESSURE".into(), "1".into());
+            }
+            if !safe_mode {
+                for (enabled, switch) in [
+                    (self.keep_drawn_pipelines, "VICTORY_KEEP_DRAWN_PIPELINES"),
+                    (self.stream_geometry, "VICTORY_STREAM_GEOMETRY"),
+                    (self.direct_readback, "VICTORY_DIRECT_READBACK"),
+                ] {
+                    if enabled {
+                        environment.insert(switch.into(), "1".into());
+                    }
+                }
             }
         }
         for (enabled, switch, value) in [

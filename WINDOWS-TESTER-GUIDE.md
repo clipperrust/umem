@@ -231,6 +231,9 @@ Choose from **Tune stutter and streaming** if you want to isolate a change.
 | Test 6 · Up to two streaming workers | Test 2 and Test 7 | Shorter storage queues and textures arriving on time |
 | Test 7 · Up to four streaming workers | Test 2 and Test 6 | Shorter storage queues and textures arriving on time |
 | Test 8 · Allocate fresh streaming buffers | Test 2 | Storage latency and peak memory with reuse disabled |
+| Test 9 · Remember graphics pipelines | Second Test 9 vs warmed Test 2 | World-entry pause, pipeline waits and p99 frame time |
+| Test 10 · Pool streamed geometry on the GPU | Test 2 | Frame times and peak memory on a drive into new blocks and back |
+| Test 11 · Read completed GPU results directly | Test 2 on the same water and lighting route | Direct read counts, lighting transitions, trails and boat physics |
 
 ### Other frame-time comparisons
 

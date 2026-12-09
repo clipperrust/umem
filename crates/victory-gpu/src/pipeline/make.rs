@@ -46,6 +46,8 @@ pub(crate) struct Pending {
     /// whether a draw or dispatch has requested it yet.
     key: String,
     used: AtomicBool,
+    drawn: AtomicBool,
+    warm_rank: AtomicU8,
     /// A pass over the screen ([`GraphicsState::screen_pass`]) or a confirmed
     /// opening-scene / bake producer that must never sit behind cold RT shaders.
     screen: bool,
@@ -71,6 +73,24 @@ struct WarmPipeline {
 static WARM: Mutex<WarmResidency<WarmPipeline>> = Mutex::new(WarmResidency::new());
 static WARM_CLAIMED: AtomicU64 = AtomicU64::new(0);
 static WARM_RELEASED: AtomicU64 = AtomicU64::new(0);
+static DRAWN_CLAIMED: AtomicU64 = AtomicU64::new(0);
+static WORLD_CLAIMED: AtomicU64 = AtomicU64::new(0);
+
+const WORLD_WARM: u8 = 1;
+const DRAWN_WARM: u8 = 2;
+const WORLD_START_LIMIT: usize = 128;
+const DRAWN_WARM_LIMIT: usize = 128;
+static WORLD_LOAD: AtomicBool = AtomicBool::new(false);
+static WORLD_STARTED: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn keep_drawn_pipelines() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_KEEP_DRAWN_PIPELINES"))
+}
+
+pub(crate) fn set_world_pipeline_loading(open: bool) {
+    WORLD_LOAD.store(keep_drawn_pipelines() && open, Ordering::Relaxed);
+}
 
 /// The warm result has never been published to a command list. Return its
 /// owner to the idle state so a later use can reload or rebuild it.
@@ -104,6 +124,19 @@ fn reuse_mode() -> ReuseMode {
         Ok("reuse") => ReuseMode::Reuse,
         _ => ReuseMode::Off,
     })
+}
+
+fn world_pipeline_slot() -> bool {
+    if !WORLD_LOAD.load(Ordering::Relaxed) || crate::frame::current() == 0
+        || WORLD_STARTED.load(Ordering::Relaxed) >= WORLD_START_LIMIT
+    {
+        return false;
+    }
+    static FIRST: OnceLock<Instant> = OnceLock::new();
+    FIRST.get_or_init(Instant::now).elapsed() < Duration::from_secs(120)
+        && !crate::residency::defer_speculative_pipelines()
+        && WORLD_STARTED.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+            |count| (count < WORLD_START_LIMIT).then_some(count + 1)).is_ok()
 }
 
 fn ready_cache() -> &'static Mutex<super::reuse::Live<Pending>> {
@@ -199,6 +232,8 @@ impl Pending {
             needed: AtomicBool::new(false),
             key: key.finalize().to_hex()[..32].to_owned(),
             used: AtomicBool::new(false),
+            drawn: AtomicBool::new(false),
+            warm_rank: AtomicU8::new(0),
         }
     }
 
@@ -256,6 +291,11 @@ impl Pending {
         };
         if claimed {
             WARM_CLAIMED.fetch_add(1, Ordering::Relaxed);
+            match self.warm_rank.load(Ordering::Relaxed) {
+                WORLD_WARM => { WORLD_CLAIMED.fetch_add(1, Ordering::Relaxed); }
+                DRAWN_WARM => { DRAWN_CLAIMED.fetch_add(1, Ordering::Relaxed); }
+                _ => {}
+            }
             notify_ready();
         }
     }
@@ -272,7 +312,8 @@ impl Pending {
             let discard = if crate::residency::defer_speculative_pipelines() {
                 Some(entry)
             } else {
-                warm.keep(Arc::as_ptr(self) as usize, entry)
+                let limit = if keep_drawn_pipelines() { DRAWN_WARM_LIMIT } else { super::warm_residency::LIMIT };
+                warm.keep(Arc::as_ptr(self) as usize, entry, self.warm_rank.load(Ordering::Relaxed), limit)
             };
             if let Some(discard) = &discard {
                 return_to_idle(discard);
@@ -297,7 +338,9 @@ impl Pending {
                 tracing::warn!(key = self.key, shaders = ?self.shaders, "not made: the driver's compiler crashed on it before");
                 None
             } else {
-                bucket = self.ready_bucket();
+                if !can_park || self.warm_rank.load(Ordering::Relaxed) == 0 || self.needed.load(Ordering::Relaxed) {
+                    bucket = self.ready_bucket();
+                }
                 let matched = bucket.and_then(|bucket| {
                     CHECKED_REUSE.fetch_add(1, Ordering::Relaxed);
                     let previous = ready_cache()
@@ -675,7 +718,13 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             wait(p, crate::frame::current());
         }
     }
-    p.host_pipeline()
+    let host = p.host_pipeline();
+    if host.is_some() && p.graphics.is_some() && keep_drawn_pipelines()
+        && !p.drawn.load(Ordering::Relaxed) && !p.drawn.swap(true, Ordering::Relaxed)
+    {
+        super::library::note_drawn(&p.key);
+    }
+    host
 }
 
 /// Makes `p` on this thread if it is not made yet (waiting for a worker
@@ -696,7 +745,20 @@ pub(crate) fn early(p: &Arc<Pending>) {
     if p.left_out.is_some() {
         return;
     }
-    if !p.shaders.is_empty() && (p.scene_input || super::library::wanted_early(&p.key)) {
+    if p.shaders.is_empty() {
+        return;
+    }
+    let previously_requested = super::library::wanted_early(&p.key);
+    let mut rank = 0;
+    if keep_drawn_pipelines() && p.graphics.is_some() && !p.screen && !p.ray_consumer && !p.is_builder {
+        if super::library::previously_drawn(&p.key) {
+            rank = DRAWN_WARM;
+        } else if !previously_requested && world_pipeline_slot() {
+            rank = WORLD_WARM;
+        }
+    }
+    p.warm_rank.store(rank, Ordering::Relaxed);
+    if p.scene_input || previously_requested || rank != 0 {
         if !p.scene_input && crate::residency::defer_speculative_pipelines() {
             WARMUP_DEFERRED.fetch_add(1, Ordering::Relaxed);
             return;
@@ -867,6 +929,8 @@ impl Queue {
             self.requested.push_back(p.clone());
         } else if slow {
             self.slow.push_back(p.clone());
+        } else if p.warm_rank.load(Ordering::Relaxed) == DRAWN_WARM {
+            self.early.push_front(p.clone());
         } else {
             self.early.push_back(p.clone());
         }
@@ -1095,6 +1159,13 @@ pub(super) fn report_ready_reuse() {
     let warm_released = WARM_RELEASED.swap(0, Ordering::Relaxed);
     if warm_claimed != 0 || warm_released != 0 {
         tracing::info!(warm_claimed, warm_released, "speculative pipeline residency");
+    }
+    if keep_drawn_pipelines() {
+        let drawn = DRAWN_CLAIMED.swap(0, Ordering::Relaxed);
+        let world = WORLD_CLAIMED.swap(0, Ordering::Relaxed);
+        if drawn != 0 || world != 0 {
+            tracing::info!(drawn, world, "drawn and world-load pipelines claimed");
+        }
     }
     if reuse_mode() != ReuseMode::Off {
         tracing::info!(

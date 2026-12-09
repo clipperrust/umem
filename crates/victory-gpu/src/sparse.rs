@@ -1,4 +1,4 @@
-//! Reserved host buffers for RT structures and copied positions.
+//! Reserved host buffers for RT and streamed geometry.
 //!
 //! An RT range retains a span for every tile it can reach. Mapping changes
 //! run before the submission's lists on Victory's direct queue. Released
@@ -17,12 +17,13 @@ use crate::tiles::BufferTiles;
 
 const TILE: u64 = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES as u64;
 const IDLE_MS: u64 = 2000;
-const CLASSES: usize = 2;
+const CLASSES: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Class {
     Positions = 0,
     Structures = 1,
+    Geometry = 2,
 }
 
 pub(crate) struct Sparse {
@@ -78,21 +79,23 @@ fn registry() -> MutexGuard<'static, Registry> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
-fn enabled(device: &ID3D12Device) -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        if !crate::switch::on("VICTORY_RT_SPARSE") {
+fn enabled(device: &ID3D12Device, class: Class) -> bool {
+    static ENABLED: [OnceLock<bool>; 2] = [const { OnceLock::new() }; 2];
+    let geometry = class == Class::Geometry;
+    *ENABLED[usize::from(geometry)].get_or_init(|| {
+        let switch = if geometry { "VICTORY_STREAM_GEOMETRY" } else { "VICTORY_RT_SPARSE" };
+        if !crate::switch::on(switch) {
             return false;
         }
         #[cfg(feature = "diagnostics")]
         if crate::replay::record::on() {
-            tracing::info!("RT buffers use whole allocations for frame capture");
+            tracing::info!(?class, "buffers use whole allocations for frame capture");
             return false;
         }
         let tier = tiled_tier(device);
         TIER.store(tier, Ordering::Relaxed);
         let enabled = tier >= D3D12_TILED_RESOURCES_TIER_1.0;
-        tracing::info!(tier, enabled, "RT tiled buffer backing");
+        tracing::info!(tier, enabled, ?class, "tiled buffer backing");
         enabled
     })
 }
@@ -155,7 +158,7 @@ impl Sparse {
         class: Class,
     ) -> Option<Arc<Self>> {
         let host = crate::host::host()?;
-        if chunk == 0 || !chunk.is_multiple_of(TILE) || !enabled(&host.device) {
+        if chunk == 0 || !chunk.is_multiple_of(TILE) || !enabled(&host.device, class) {
             return None;
         }
         let width = size.max(1).checked_next_multiple_of(chunk)?;
@@ -164,7 +167,7 @@ impl Sparse {
             Ok(resource) => resource,
             Err(error) => {
                 static SAID: std::sync::Once = std::sync::Once::new();
-                SAID.call_once(|| tracing::warn!(%error, ?class, width, "RT reserved buffer creation failed; using a whole buffer"));
+                SAID.call_once(|| tracing::warn!(%error, ?class, width, "reserved buffer creation failed; using a whole buffer"));
                 return None;
             }
         };

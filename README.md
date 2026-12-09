@@ -42,7 +42,7 @@ Everything here is off by default or only measures, until a run says it helps.
 
 | What | Switch | State |
 |---|---|---|
-| Every shader translated ahead of time, for this PC's GPU or another's | `victory shaders --gpu`, `play.ps1 -Prepare` | All 25,889 distinct programs translate on both AMD and NVIDIA. Microsoft's DXIL validator accepts 25,818 per profile. The other 71 are mesh shaders over D3D12's 32 KiB output limit. Their outputs are trimmed per pixel-stage pairing, and all but one pixel shader's pairings then fit. NVIDIA's bounded wave64 fallback now covers decal trails and triangle clipping. The decal scans keep their group barriers, and triangle clipping keeps the full 32 KiB of title LDS by putting its wave meetings in a scratch buffer. `VICTORY_WAVE_WIDE=0` disables this fallback. These paths still need a Windows GPU run. The 195 voxelization pipelines translate to a host vertex and geometry shader. |
+| Every shader translated ahead of time, for this PC's GPU or another's | `victory shaders --gpu`, `play.ps1 -Prepare` | All 25,889 distinct programs translate on both AMD and NVIDIA. Microsoft's DXIL validator accepts 25,818 per profile. The other 71 are mesh shaders over D3D12's 32 KiB output limit. Their outputs are trimmed per pixel-stage pairing, and all but one pixel shader's pairings then fit. NVIDIA's bounded wave64 fallback covers decal trails and triangle clipping. The decal scans keep their group barriers, and triangle clipping keeps the full 32 KiB of title LDS by putting its wave meetings in a scratch buffer. `VICTORY_WAVE_WIDE=0` disables this fallback. The translator also corrects reciprocal rounding in screen-space reflection binning. The 195 voxelization pipelines translate to a host vertex and geometry shader. Windows rendering remains a tester check. |
 | A leak fixed: placed textures' filler set grew for the whole run | — | on |
 | Host lists' allocators made afresh (they held 9 GB) | `VICTORY_ALLOCATOR_TRIM` | off, in `-Memory` |
 | A commit reserve: an allocation Windows refuses at its limit is tried again instead of ending the run | `VICTORY_COMMIT_RESERVE_MB` | off, 512 in `-Memory` |
@@ -198,6 +198,25 @@ pipeline reuse off, it keeps up to 64 warmed graphics pipelines that have
 yet to be requested and releases them under pressure. Claimed pipelines and
 opening-scene producers keep their normal lifetimes. The session log reports
 warm results claimed and released.
+
+**Remember graphics pipelines** (`VICTORY_KEEP_DRAWN_PIPELINES=1`) gives
+priority to graphics pipelines reached by draws on earlier runs. It also
+prepares a bounded set during the first world load on the checked title
+build, retains up to 128 speculative results, and releases them under
+memory pressure. Test 9 records a first run and compares a repeat.
+
+**Pool streamed geometry on the GPU** (`VICTORY_STREAM_GEOMETRY=1`) uses
+reserved D3D12 buffers and a reusable tile pool for finalized, read-only
+placed buffers, when the device and memory budget allow. It caps live
+geometry allocations at 256 MiB and uses the existing upload and retirement
+fences. The pager can capture small uploads at placement within a 16 MiB
+snapshot budget. Test 10 compares the same SSD and route.
+
+**Read completed GPU results directly** (`VICTORY_DIRECT_READBACK=1`) serves
+checked read locks on compatible single-surface linear textures from a
+completed GPU readback. Mappings stay alive through Unmap. Tiled water
+textures retain their existing copy-back path. Test 11 checks the direct
+read counters and compares the same water and lighting route.
 
 **Check streaming and stutter** compares a warmed Series S drive in the
 launcher. DirectStorage reuses up to 4 MiB of idle CPU scratch by default.
@@ -728,7 +747,7 @@ processor numbers are not applied (`VICTORY_AFFINITY`).
 | `VICTORY_SKIP_EMPTY_LISTS=1` | Skip untouched host command lists while preserving deferred work and queue signals. Defaults off. Detailed GPU timing and frame capture submit every list. |
 | `VICTORY_HEAP_FIRST_LANE=0` | On AMD (on by default there): heap indices are read as one value per wave before their handle is made, against the RX 6000 "device removed" seconds into the world (from larp-amd). `1` turns it on elsewhere |
 | `VICTORY_HOST_RT=1` | Opt in to DXR 1.1 on RTX or RDNA2+. Seven shaders have translator ray-query rules. Another 57 use compiled Larp AMD replacements for shadows, GI and reflections. The session log identifies missing or refused replacements and dropped console BVH walks. Hardware results are untested. |
-| `VICTORY_SHADER_REPLACE` | Uses the compiled `shader-replace` directory beside the executable or in the build tree. The water-tile and tiled-cascade replacements also load with host RT off. Set a directory to test another build or `0` to disable replacements. |
+| `VICTORY_SHADER_REPLACE` | Uses the compiled `shader-replace` directory beside the executable or in the build tree. The session log names the folder in use. The water-tile and tiled-cascade replacements also load with host RT off. Set a directory to test another build or `0` to disable replacements. |
 | `VICTORY_NVIDIA_SHADOW_REPLACE=auto` | Selects the tiled-cascade shadow build. Automatic mode uses `-Od` for NVIDIA Blackwell driver versions 616.00–620.99 and `-O3` elsewhere. Use `1` or `o3`, `od`, or `0` to override. |
 | `victory translate <shader archive> --hash <hash> --list` | Prints the program’s runtime translation interface, including user-data dwords, root views and immediate sampler count. |
 | `VICTORY_WAVE32_RETRY=0` | On AMD: a shader refused at 64 lanes is no longer tried again with the 32-lane forms tested on NVIDIA |
@@ -749,7 +768,8 @@ In short; the reasons and the measurements are in [docs/findings.md](docs/findin
   (`VICTORY_THIN`): eight threads of ours translate them.
 - **Submissions are prepared by a thread of ours and joined**
   (`VICTORY_ASYNC_SUBMIT`, `VICTORY_JOIN_PARTS`), with what can be spread over
-  threads spread: refreshes, compares (AVX2), descriptor records, landings.
+  threads spread across refreshes, compares (AVX2), descriptor records, and landings.
+  Overlapping byte ranges and GPU comparison spans are merged in their existing allocations.
 - **What shaders wrote comes back beside the write guards**, by the dwords that
   changed, on a thread of its own (`VICTORY_RELAY`, `VICTORY_LAND`).
 - **Buffer fills that need bytes still on the card are done on the card**

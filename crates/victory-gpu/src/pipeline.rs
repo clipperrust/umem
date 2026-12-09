@@ -950,6 +950,9 @@ pub fn use_pipeline_cache(dir: std::path::PathBuf) {
 pub fn save_pipeline_cache() {
     make::report_ready_reuse();
     library::save(true);
+    if make::keep_drawn_pipelines() {
+        library::save_drawn();
+    }
     known::flush();
 }
 

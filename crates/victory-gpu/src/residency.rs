@@ -150,7 +150,8 @@ pub(crate) fn allow_staging_growth(bake: bool) -> bool {
 
 pub(crate) fn pipeline_pressure_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::switch::on("VICTORY_PIPELINE_PRESSURE"))
+    *ON.get_or_init(|| crate::switch::on("VICTORY_PIPELINE_PRESSURE")
+        || crate::pipeline::make::keep_drawn_pipelines())
 }
 
 /// Speculative pipelines share the process budget with texture staging.

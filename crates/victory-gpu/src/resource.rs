@@ -2962,6 +2962,7 @@ fn hand_out_resource(
         let at = std::ptr::from_ref::<Resource>(&resource) as usize;
         textures().insert(at);
         crate::texback::replaced(resource.data() as usize);
+        crate::texback::register(at as This);
         if !fills(&desc) {
             TARGETS_AT
                 .lock()
@@ -2975,7 +2976,11 @@ fn hand_out_resource(
     #[cfg(windows)]
     if desc.dimension == BUFFER {
         let at = std::ptr::from_ref::<Resource>(&resource) as usize;
-        crate::shadow::register(at, resource.data() as u64, desc.width);
+        // A placed or mapped streamed buffer without GPU write capability.
+        // The pager must also confirm final coverage at first binding.
+        let geometry = desc.flags & 0x7 == 0
+            && matches!(resource.backing, Backing::Placed { .. } | Backing::Address(_));
+        crate::shadow::register(at, resource.data() as u64, desc.width, geometry);
     }
     object::hand_out(RESOURCE, resource, iid, &RESOURCE_IIDS, out)
 }
@@ -3437,14 +3442,24 @@ extern "system" fn resource_release(this: This) -> u32 {
 }
 /// Memory is always mapped (subresources are not told apart yet); a null
 /// `out` only asks for residency.
-extern "system" fn map(this: This, _sub: u32, _read: *const c_void, out: *mut *mut u8) -> HRESULT {
+extern "system" fn map(this: This, sub: u32, read: *const c_void, out: *mut *mut u8) -> HRESULT {
     if !out.is_null() {
+        let data = resource(this).data();
+        #[cfg(windows)]
+        let data = crate::texback::map(this, sub, read, out).unwrap_or(data);
+        #[cfg(not(windows))]
+        let _ = (sub, read);
         // SAFETY: checked non-null; the title passes room for a pointer.
-        unsafe { out.write(resource(this).data()) };
+        unsafe { out.write(data) };
     }
     S_OK
 }
-extern "system" fn unmap(_: This, _sub: u32, _written: *const c_void) {}
+extern "system" fn unmap(this: This, sub: u32, _written: *const c_void) {
+    #[cfg(windows)]
+    crate::texback::unmap(this, sub);
+    #[cfg(not(windows))]
+    let _ = (this, sub);
+}
 extern "system" fn resource_desc(this: This, out: *mut ResourceDesc) {
     if !out.is_null() {
         // SAFETY: checked non-null; the title passes room for a description.

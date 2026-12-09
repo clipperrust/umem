@@ -195,6 +195,16 @@ pub fn wait_until_pipelines_made() {
     HOLDING_INPUT.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
+#[cfg(windows)]
+pub fn set_world_pipeline_loading(open: bool) {
+    pipeline::make::set_world_pipeline_loading(open);
+}
+
+#[cfg(windows)]
+pub fn allow_direct_readback() {
+    texback::allow_direct_readback();
+}
+
 /// The title is held until its pipelines are made: input is not given to it.
 static HOLDING_INPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

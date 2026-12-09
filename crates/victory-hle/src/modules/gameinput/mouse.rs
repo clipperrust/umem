@@ -1952,6 +1952,27 @@ fn stronger(key: f32, mouse: f32) -> f32 {
     if mouse.abs() > key.abs() { mouse } else { key }
 }
 
+/// The flight bindings own their inputs while the player is piloting.
+fn seat_trigger(keys: &[KeyState], mb: u32, vk: u8, mouse: u8, flight: Option<&FlightBinds>) -> f32 {
+    let held = |key| !flight.is_some_and(|f| f.claims(key)) && bound_vk_held(keys, mb, key);
+    if held(vk) || (!is_mouse_vk(vk) && held(mouse)) {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+fn keyboard_right_stick(keys: &[KeyState], flight: Option<&FlightBinds>) -> (f32, f32) {
+    let on = |vk| {
+        if !flight.is_some_and(|f| f.claims(vk)) && key_held(keys, vk) {
+            1.0
+        } else {
+            0.0
+        }
+    };
+    normalize_unit_circle(on(b'L') - on(b'J'), on(b'I') - on(b'K'))
+}
+
 pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let cfg = load_config();
     let on = |vk: u8| -> f32 {
@@ -2027,17 +2048,10 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
 
     // Triggers: a mouse-button bind (e.g. `rt = Mouse4`) is read from the
     // mouse buttons; the hard LMB/RMB claims only stand while that trigger
-    // is not itself bound to a mouse button, so rebinding a trigger frees
-    // the mouse button it used to own.
-    let bound_trigger = |vk: u8, hard_bit: u32| -> f32 {
-        if bound_vk_held(keys, mb, vk) || (!is_mouse_vk(vk) && mb & hard_bit != 0) {
-            1.0
-        } else {
-            0.0
-        }
-    };
-    let mut left_trigger = bound_trigger(cfg.left_trigger_vk, MB_RIGHT);
-    let mut right_trigger = bound_trigger(cfg.right_trigger_vk, MB_LEFT);
+    // is not itself bound to a mouse button and that button is free in the seat.
+    let flight = flying.then_some(&cfg.flight);
+    let mut left_trigger = seat_trigger(keys, mb, cfg.left_trigger_vk, 0x02, flight);
+    let mut right_trigger = seat_trigger(keys, mb, cfg.right_trigger_vk, 0x01, flight);
     let mut left_y = on(cfg.move_up) - on(cfg.move_down);
     let mut left_x = on(cfg.move_right) - on(cfg.move_left);
     if driving {
@@ -2132,7 +2146,7 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     // Keyboard arrow-style fallback for right stick (I/J/K/L) normalized to unit circle
     // so diagonal minigame sweeps stay circular instead of sqrt(2) corners.
     if rx == 0.0 && ry == 0.0 {
-        (rx, ry) = normalize_unit_circle(on(b'L') - on(b'J'), on(b'I') - on(b'K'));
+        (rx, ry) = keyboard_right_stick(keys, flight);
     }
 
     if walking {
@@ -2181,6 +2195,19 @@ mod tests {
             virtual_key: vk,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn flight_bindings_keep_fire_and_pitch_out_of_the_trigger_and_camera() {
+        let cfg = build_bindings(&parse_ini_text(
+            "flight_fire=Mouse1\nflight_yaw_left=X\nflight_pitch_down=I\n",
+        ));
+        let flight = Some(&cfg.flight);
+        assert_eq!(seat_trigger(&[], MB_LEFT, cfg.right_trigger_vk, 0x01, None), 1.0);
+        assert_eq!(seat_trigger(&[ks(b'X')], MB_LEFT, cfg.right_trigger_vk, 0x01, flight), 0.0);
+        assert_eq!(seat_trigger(&[], MB_RIGHT, cfg.left_trigger_vk, 0x02, flight), 1.0);
+        assert_eq!(keyboard_right_stick(&[ks(b'I'), ks(b'L')], flight), (1.0, 0.0));
+        assert_eq!(keyboard_right_stick(&[ks(b'I')], None), (0.0, 1.0));
     }
 
     #[test]

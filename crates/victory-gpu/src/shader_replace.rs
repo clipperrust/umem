@@ -153,7 +153,9 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
                     Err(why) => tracing::warn!(hash, "shader replacement unavailable: {why}"),
                 }
             }
-            tracing::info!(usable = files.len(), "shader replacements loaded");
+            if let Ok(dir) = dir {
+                tracing::info!(folder = %dir.display(), usable = files.len(), "shader replacements loaded");
+            }
             files
         })
         .get(hash)

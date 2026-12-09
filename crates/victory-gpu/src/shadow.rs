@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use windows::Win32::Graphics::Direct3D12::{D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT, ID3D12Resource};
 
-use crate::host::{HostList, host};
+use crate::host::{Host, HostList, host};
 use crate::umem::{Backing, BufferClass, Refusal};
 use crate::watch::PAGE;
 
@@ -93,6 +93,7 @@ pub(crate) struct Shadow {
     /// With [`cards`], for a big title buffer: `buffer` is in the card's
     /// own memory, and this is the rest of the copy.
     card: Option<Card>,
+    stream_geometry: Option<StreamGeometry>,
     /// A window of title memory outside buffers, not a title buffer's copy.
     window: bool,
     /// Of a copy with two sides: only the dwords the title changed go up,
@@ -374,7 +375,7 @@ pub(crate) fn card_hash_bytes(size: u64) -> u64 {
 /// [`card_limits`] and below 1 GiB (the compare counts in 32 bits), and the
 /// host has what it takes (`Host::card_ready`).
 fn card_for(size: u64, live_feed: bool) -> Option<ID3D12Resource> {
-    let there = card_room_for(size, live_feed);
+    let there = with_card_room(size, live_feed, |host| host.uav_buffer(size));
     if there.is_some() || live_feed || !card_all() || size >= 1 << 30 {
         return there;
     }
@@ -403,12 +404,12 @@ fn card_all() -> bool {
 }
 
 /// [`card_for`] in the card's own memory.
-fn card_room_for(size: u64, live_feed: bool) -> Option<ID3D12Resource> {
+fn with_card_room<T>(size: u64, small: bool, make: impl FnOnce(&Host) -> Option<T>) -> Option<T> {
     if !cards() {
         return None;
     }
     let (least, most) = card_limits();
-    if (!live_feed && size < least) || size >= 1 << 30 {
+    if (!small && size < least) || size >= 1 << 30 {
         return None;
     }
     let host = host()?;
@@ -453,11 +454,86 @@ fn card_room_for(size: u64, live_feed: bool) -> Option<ID3D12Resource> {
         CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
         return None;
     }
-    let buffer = host.uav_buffer(size);
+    let buffer = make(host);
     if buffer.is_none() {
         CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
     }
     buffer
+}
+
+// Bound the trial independently of the existing aggregate card-copy budget.
+const STREAM_GEOMETRY_BUDGET: u64 = 256 << 20;
+const STREAM_GEOMETRY_MAX_BUFFER: u64 = 16 << 20;
+static STREAM_GEOMETRY_LIVE: AtomicU64 = AtomicU64::new(0);
+static STREAM_GEOMETRY_MADE: AtomicU64 = AtomicU64::new(0);
+static STREAM_GEOMETRY_FALLBACK: AtomicU64 = AtomicU64::new(0);
+static STREAM_GEOMETRY_UPLOAD: AtomicU64 = AtomicU64::new(0);
+static STREAM_GEOMETRY_FROM_PAGER: AtomicU64 = AtomicU64::new(0);
+
+struct GeometryCharge(u64);
+
+impl Drop for GeometryCharge {
+    fn drop(&mut self) {
+        STREAM_GEOMETRY_LIVE.fetch_sub(self.0, Ordering::Relaxed);
+    }
+}
+
+struct StreamGeometry {
+    // The shadow is retained by recordings and flights. The sparse registry
+    // returns these tiles to its pool only behind the GPU's unmap fence.
+    _span: crate::sparse::Span,
+    _charge: GeometryCharge,
+}
+
+fn stream_geometry_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_STREAM_GEOMETRY"))
+}
+
+/// The title's placement notification can supply the upload when the
+/// buffer was registered before the pager published its bytes.
+pub(crate) fn stage_streamed_geometry(source: usize, from: usize, to: usize) {
+    const MAX_CHUNK: usize = 4 << 20;
+    if !stream_geometry_on() || to <= from || to - from > MAX_CHUNK {
+        return;
+    }
+    let Ok(buffers) = BUFFERS.try_read() else { return; };
+    let wanted = buffers.range((from as u64, 0)..(to as u64, 0)).take(16)
+        .any(|(_, e)| e.geometry && e.end <= to as u64);
+    drop(buffers);
+    if wanted && crate::residency::allow_staging_growth(false) {
+        crate::finals::stage_geometry(from, to, |bytes| crate::host::read_into(source as *const u8, bytes));
+    }
+}
+
+fn stream_geometry_for(size: u64) -> Option<(ID3D12Resource, StreamGeometry)> {
+    STREAM_GEOMETRY_LIVE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+        used.checked_add(size).filter(|&next| next <= STREAM_GEOMETRY_BUDGET)
+    }).ok()?;
+    let charge = GeometryCharge(size);
+    let backing = with_card_room(size, true, |_| {
+        use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COMMON;
+        let sparse = crate::sparse::Sparse::new(size, 64 << 10, D3D12_RESOURCE_STATE_COMMON, crate::sparse::Class::Geometry)?;
+        let span = sparse.span(0, size)?;
+        Some((sparse.resource().clone(), StreamGeometry { _span: span, _charge: charge }))
+    });
+    if backing.is_some() {
+        STREAM_GEOMETRY_MADE.fetch_add(1, Ordering::Relaxed);
+    }
+    backing
+}
+
+pub(crate) fn report_stream_geometry() {
+    if stream_geometry_on() {
+        tracing::info!(
+            live_bytes = STREAM_GEOMETRY_LIVE.load(Ordering::Relaxed),
+            new_buffers = STREAM_GEOMETRY_MADE.swap(0, Ordering::Relaxed),
+            fallbacks = STREAM_GEOMETRY_FALLBACK.swap(0, Ordering::Relaxed),
+            uploaded_bytes = STREAM_GEOMETRY_UPLOAD.swap(0, Ordering::Relaxed),
+            pager_bytes = STREAM_GEOMETRY_FROM_PAGER.swap(0, Ordering::Relaxed),
+            "streamed geometry backing window"
+        );
+    }
 }
 
 /// The most bytes of windows outside buffers whose copies go to the card's
@@ -629,12 +705,16 @@ impl SentRuns {
     }
 
     /// `ranges` are in order and joined.
-    fn note_joined(&mut self, number: u64, ranges: Vec<(usize, usize)>) {
+    fn note_joined(&mut self, number: u64, mut ranges: Vec<(usize, usize)>) {
         if ranges.is_empty() {
             return;
         }
         match self.0.iter_mut().find(|s| s.0 == number) {
-            Some((_, all)) => *all = joined([std::mem::take(all), ranges].concat()),
+            Some((_, all)) => {
+                all.append(&mut ranges);
+                all.sort();
+                merge_sorted_ranges(all);
+            }
             None => self.0.push((number, ranges)),
         }
     }
@@ -806,14 +886,19 @@ fn joined(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     // (The sort that finds what is in order already: they come as a few
     // stretches of tens of thousands in order, put behind one another.)
     ranges.sort();
-    let mut out: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
-    for (from, to) in ranges {
-        match out.last_mut() {
-            Some(last) if from <= last.1 => last.1 = last.1.max(to),
-            _ => out.push((from, to)),
+    merge_sorted_ranges(&mut ranges);
+    ranges
+}
+
+/// Compact sorted byte ranges in place, joining overlap and adjacency.
+pub(crate) fn merge_sorted_ranges(ranges: &mut Vec<(usize, usize)>) {
+    ranges.dedup_by(|current, previous| {
+        if current.0 > previous.1 {
+            return false;
         }
-    }
-    out
+        previous.1 = previous.1.max(current.1);
+        true
+    });
 }
 
 /// Runs of pieces to hash again (`Host::card_before`), those that overlap
@@ -823,17 +908,15 @@ fn joined(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
 /// so a piece that held several ranges was hashed once for each.
 pub(crate) fn joined_piece_runs(mut runs: Vec<CardSpan>) -> Vec<CardSpan> {
     runs.sort_unstable_by_key(|r| r.first);
-    let mut out: Vec<CardSpan> = Vec::new();
-    for run in runs {
-        match out.last_mut() {
-            Some(last) if run.first <= last.first + last.pieces => {
-                last.pieces = last.pieces.max(run.first + run.pieces - last.first);
-                last.to = last.to.max(run.to);
-            }
-            _ => out.push(run),
+    runs.dedup_by(|current, previous| {
+        if current.first > previous.first + previous.pieces {
+            return false;
         }
-    }
-    out
+        previous.pieces = previous.pieces.max(current.first + current.pieces - previous.first);
+        previous.to = previous.to.max(current.to);
+        true
+    });
+    runs
 }
 
 /// A declared range of a copy in the card's memory, as the compare on the
@@ -3421,6 +3504,7 @@ impl Shadow {
             written: Default::default(),
             id,
             card: None,
+            stream_geometry: None,
             window: false,
             changes_only: Default::default(),
             mapped: false,
@@ -4276,11 +4360,26 @@ impl Shadow {
     /// generation and then left alone with nothing asked, the rest as
     /// [`Shadow::update_plain`] does.
     fn update_free(&self, from: usize, to: usize) -> usize {
+        let geometry = self.stream_geometry.is_some();
         if crate::finals::touches(from, to)
-            && let Some((plain, copied)) = crate::finals::refresh(&self.held, from, to, |a, b| {
-                self.copy(a, b);
+            && let Some((plain, copied)) = crate::finals::refresh(&self.held, from, to, geometry && !self.written(), |a, b, staged| {
+                if let Some(bytes) = staged {
+                    let offset = a - self.start as usize;
+                    // SAFETY: the refresh owns this range of the staging
+                    // buffer, and the pager snapshot is a separate slice.
+                    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.data.add(offset), b - a) };
+                    let end = b - self.start as usize;
+                    self.changed(offset, end);
+                    self.card_changed(offset, end);
+                    STREAM_GEOMETRY_FROM_PAGER.fetch_add((b - a) as u64, Ordering::Relaxed);
+                } else {
+                    self.copy(a, b);
+                }
             })
         {
+            if geometry {
+                STREAM_GEOMETRY_UPLOAD.fetch_add(copied as u64, Ordering::Relaxed);
+            }
             return copied + plain.into_iter().map(|(a, b)| self.update_plain(a, b)).sum::<usize>();
         }
         self.update_plain(from, to)
@@ -5346,6 +5445,7 @@ struct Entry {
     end: u64,
     shadow: Option<Arc<Shadow>>,
     class: BufferClass,
+    geometry: bool,
 }
 
 /// Title buffers by (start address, resource), with their copy once made.
@@ -5422,12 +5522,12 @@ fn buffers_read() -> std::sync::RwLockReadGuard<'static, BTreeMap<(u64, usize), 
 }
 
 /// A title buffer exists at `start` (`len` bytes).
-pub(crate) fn register(resource: usize, start: u64, len: u64) {
-    register_with(resource, start, len, None, BufferClass::Buffer);
+pub(crate) fn register(resource: usize, start: u64, len: u64, geometry: bool) {
+    register_with(resource, start, len, None, BufferClass::Buffer, geometry);
 }
 
 pub(crate) fn register_upload(start: usize, len: usize) {
-    register_with(start, start as u64, len as u64, None, BufferClass::UploadArena);
+    register_with(start, start as u64, len as u64, None, BufferClass::UploadArena, false);
 }
 
 pub(crate) fn register_shared_upload(start: usize, len: usize, placed: crate::inplace::Placed) {
@@ -5435,11 +5535,11 @@ pub(crate) fn register_shared_upload(start: usize, len: usize, placed: crate::in
     crate::inplace::counted(false, bytes);
     let mut shadow = Shadow::placed(placed, at, bytes, false);
     shadow.track_backing(BufferClass::UploadArena, bytes);
-    register_with(start, at, bytes, Some(Arc::new(shadow)), BufferClass::UploadArena);
+    register_with(start, at, bytes, Some(Arc::new(shadow)), BufferClass::UploadArena, false);
 }
 
-fn register_with(resource: usize, start: u64, len: u64, shadow: Option<Arc<Shadow>>, class: BufferClass) {
-    buffers().insert((start, resource), Entry { end: start + len, shadow, class });
+fn register_with(resource: usize, start: u64, len: u64, shadow: Option<Arc<Shadow>>, class: BufferClass, geometry: bool) {
+    buffers().insert((start, resource), Entry { end: start + len, shadow, class, geometry });
 }
 
 /// The title released it; lists that still hold its copy keep it alive.
@@ -5593,6 +5693,8 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         // A selected 4 MiB arena is smaller than the ordinary card-buffer
         // minimum on 8 GiB adapters. The existing budget still applies.
         let live_feed = crate::upload_feed::is_selected(key.0 as usize, len);
+        let geometry = entry.geometry && stream_geometry_on() && size <= STREAM_GEOMETRY_MAX_BUFFER
+            && crate::finals::covers(key.0 as usize, entry.end as usize);
         let big = cards() && (live_feed || size >= card_limits().0 || card_all());
         // Renderer port 1 (`crate::port`, `VICTORY_PORT_CONSTANTS=1`): the
         // title's 32-bit graphics heap in place, big or not.
@@ -5650,7 +5752,19 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         crate::host::name(&buffer, || format!("title buffer {:#x}+{len:#x}", key.0));
         // A big one, with `cards`: shaders get a buffer in the card's own
         // memory, and the one just made is the CPU's side.
-        let (buffer, card) = match card_for(size, live_feed) {
+        let mut stream_geometry = None;
+        let on_card = if geometry {
+            stream_geometry_for(size).map(|(buffer, backing)| {
+                stream_geometry = Some(backing);
+                buffer
+            }).or_else(|| {
+                STREAM_GEOMETRY_FALLBACK.fetch_add(1, Ordering::Relaxed);
+                card_for(size, live_feed)
+            })
+        } else {
+            card_for(size, live_feed)
+        };
+        let (buffer, card) = match on_card {
             Some(on_card) => {
                 crate::host::name(&on_card, || format!("title buffer {:#x}+{len:#x} on the card", key.0));
                 tracing::info!(
@@ -5691,6 +5805,7 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         }
         let mut shadow = Shadow::new(buffer, data, gpu, key.0, len);
         shadow.card = card;
+        shadow.stream_geometry = stream_geometry;
         shadow.track_backing(entry.class, size);
         let shadow = Arc::new(shadow);
         if shadow.card.is_some() {

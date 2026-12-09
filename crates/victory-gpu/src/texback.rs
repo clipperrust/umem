@@ -26,6 +26,9 @@ use windows::Win32::Graphics::Direct3D12::*;
 
 use crate::object::This;
 
+mod direct;
+pub(crate) use direct::{map, register, unmap};
+
 /// The kinds copied back: (width, height, format).
 fn kinds() -> &'static [(u64, u32, u32)] {
     static KINDS: OnceLock<Vec<(u64, u32, u32)>> = OnceLock::new();
@@ -51,10 +54,22 @@ fn kinds() -> &'static [(u64, u32, u32)] {
 }
 
 /// Whether title texture `resource` is of a kind copied back.
-pub(crate) fn wanted(resource: This) -> bool {
+fn legacy_wanted(resource: This) -> bool {
     let kinds = kinds();
     !kinds.is_empty()
         && crate::resource::texture_kind(resource).is_some_and(|k| kinds.contains(&k))
+}
+
+pub(crate) fn wanted(resource: This) -> bool {
+    legacy_wanted(resource) || direct::generation(resource as usize).is_some()
+}
+
+pub(crate) fn allow_direct_readback() {
+    direct::allow();
+}
+
+pub(crate) fn report_direct_readback() {
+    direct::report();
 }
 
 /// An outstanding write to a specific allocation. Mapping and resource
@@ -93,6 +108,7 @@ fn invalidate(matches: impl Fn(&Ticket) -> bool) {
 
 pub(crate) fn released(owner: usize) {
     invalidate(|ticket| ticket.owner == owner);
+    direct::released(owner);
 }
 
 pub(crate) fn replaced(at: usize) {
@@ -108,6 +124,8 @@ pub(crate) struct Target {
     pub(crate) copy: Arc<crate::resource::HostTexture>,
     layout: victory_formats::texture::Layout,
     ticket: Arc<Ticket>,
+    direct_generation: Option<u64>,
+    mirror: bool,
 }
 
 impl Target {
@@ -117,8 +135,13 @@ impl Target {
         let _mapping = crate::watch::title_memory_reading();
         let (layout, at, size) = crate::resource::title_texture(resource)?;
         let end = at.checked_add(size).filter(|&end| at != 0 && end > at)?;
+        let direct_generation = direct::generation(resource as usize);
+        let mirror = legacy_wanted(resource);
+        if !mirror && direct_generation.is_none() {
+            return None;
+        }
         let ticket = track(resource as usize, at, end);
-        Some(Self { copy, layout, ticket })
+        Some(Self { copy, layout, ticket, direct_generation, mirror })
     }
 
     pub(crate) fn owner(&self) -> usize { self.ticket.owner }
@@ -126,17 +149,29 @@ impl Target {
 
 /// The readback resources and the allocation the pixels belong to.
 pub(crate) struct Back {
-    buffer: ID3D12Resource,
+    ordinary: Option<ID3D12Resource>,
+    pooled: Option<Arc<direct::Buffer>>,
     footprints: Vec<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>,
     rows: Vec<u32>,
     mips: u32,
     layout: victory_formats::texture::Layout,
     ticket: Arc<Ticket>,
+    direct_generation: Option<u64>,
+    mirror: bool,
 }
 
 impl Back {
+    fn buffer(&self) -> &ID3D12Resource {
+        self.pooled.as_ref().map(|pool| pool.resource())
+            .or(self.ordinary.as_ref()).expect("readback storage")
+    }
+
     pub(crate) fn range(&self) -> (usize, usize) {
         (self.ticket.at, self.ticket.end)
+    }
+
+    pub(crate) fn mirrors_title(&self) -> bool {
+        self.mirror
     }
 }
 
@@ -177,11 +212,31 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, target: Target) -> Option
             .checked_mul(u64::from(format.Depth))?;
         total = total.max(footprint.Offset.checked_add(pitched)?);
     }
-    let buffer = host.read_back_buffer(total)?;
-    for (i, footprint) in footprints.iter().enumerate() {
+    let direct_generation = target.direct_generation.filter(|_| {
+        n == 1 && footprints[0].Offset == 0
+            && target.layout.matches_linear_readback(footprints[0].Footprint.RowPitch, rows[0])
+            && footprints[0].Footprint.Depth == 1
+    });
+    if !target.mirror && direct_generation.is_none() {
+        return None;
+    }
+    let pooled = direct_generation.and_then(|_| direct::Buffer::take(host, total));
+    if pooled.is_none() && let Some(generation) = target.direct_generation {
+        direct::declined(target.ticket.owner, generation);
+    }
+    if !target.mirror && pooled.is_none() {
+        return None;
+    }
+    let ordinary = if pooled.is_some() { None } else { Some(host.read_back_buffer(total)?) };
+    let back = Back {
+        ordinary, pooled, footprints, rows, mips, layout: target.layout, ticket: target.ticket,
+        direct_generation, mirror: target.mirror,
+    };
+    let buffer = back.buffer();
+    for (i, footprint) in back.footprints.iter().enumerate() {
         let to = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: a borrowed pointer the location never releases.
-            pResource: unsafe { std::mem::transmute_copy(&buffer) },
+            pResource: unsafe { std::mem::transmute_copy(buffer) },
             Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
             Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: *footprint },
         };
@@ -194,13 +249,21 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, target: Target) -> Option
         // SAFETY: an open list; the texture is in the copy-source state.
         unsafe { list.CopyTextureRegion(&to, 0, 0, 0, &from, None) };
     }
-    Some(Back { buffer, footprints, rows, mips, layout: target.layout, ticket: target.ticket })
+    Some(back)
 }
 
 /// Once the list has run, tile its texels back into the same title allocation.
-pub(crate) fn land(back: &Back) {
+pub(crate) fn land(back: &Back, submission: u64, list_index: usize) {
     static COPIED: AtomicU64 = AtomicU64::new(0);
     static STALE: AtomicU64 = AtomicU64::new(0);
+    if let Some(generation) = back.direct_generation
+        && back.ticket.valid.load(Ordering::Acquire)
+    {
+        direct::land(back, generation, (submission, list_index));
+    }
+    if !back.mirror {
+        return;
+    }
     let _mapping = crate::watch::title_memory_reading();
     let _ticket_guard = TICKETS.lock().unwrap_or_else(|e| e.into_inner());
     if !back.ticket.valid.load(Ordering::Acquire) {
@@ -220,7 +283,7 @@ pub(crate) fn land(back: &Back) {
     let mut data = std::ptr::null_mut();
     // SAFETY: our read-back buffer, written by the list that has run.
     unsafe {
-        if back.buffer.Map(0, None, Some(&mut data)).is_err() || data.is_null() {
+        if back.buffer().Map(0, None, Some(&mut data)).is_err() || data.is_null() {
             return;
         }
     }
@@ -235,12 +298,12 @@ pub(crate) fn land(back: &Back) {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!(?e, mip, slice, "a texture copied back could not be tiled"));
             // SAFETY: mapped above.
-            unsafe { back.buffer.Unmap(0, None) };
+            unsafe { back.buffer().Unmap(0, None) };
             return;
         }
     }
     // SAFETY: mapped above.
-    unsafe { back.buffer.Unmap(0, None) };
+    unsafe { back.buffer().Unmap(0, None) };
     crate::host::copy_mapped(at as *mut u8, tiled.as_ptr(), size, true);
     let copied = COPIED.fetch_add(1, Ordering::Relaxed) + 1;
     if copied == 1 || copied.is_multiple_of(128) {

@@ -60,6 +60,9 @@ struct Run {
     streaming: Streaming,
     deferred_pipeline_builds: Option<f64>,
     speculative_pipeline_residency: [Option<f64>; 2],
+    prioritized_pipelines: [Option<f64>; 2],
+    streamed_geometry: [Option<f64>; 5],
+    direct_readback: [Option<f64>; 3],
     console: Option<String>,
     tester_run: Option<String>,
     result: Option<String>,
@@ -324,6 +327,24 @@ fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
                 }
             }
         }
+        if let Some((_, sample)) = line.split_once("drawn and world-load pipelines claimed ") {
+            for (total, key) in run.prioritized_pipelines.iter_mut().zip(["drawn", "world"]) {
+                record(total, field(sample, key), |a, b| a + b);
+            }
+        }
+        if let Some((_, sample)) = line.split_once("streamed geometry backing window ") {
+            let [live, buffers, fallbacks, uploaded, pager] = &mut run.streamed_geometry;
+            record(live, field(sample, "live_bytes"), f64::max);
+            record(buffers, field(sample, "new_buffers"), |a, b| a + b);
+            record(fallbacks, field(sample, "fallbacks"), |a, b| a + b);
+            record(uploaded, field(sample, "uploaded_bytes"), |a, b| a + b);
+            record(pager, field(sample, "pager_bytes"), |a, b| a + b);
+        }
+        if let Some((_, sample)) = line.split_once("direct texture readback window ") {
+            for (total, key) in run.direct_readback.iter_mut().zip(["published", "direct", "missed"]) {
+                record(total, field(sample, key), |a, b| a + b);
+            }
+        }
         if line.contains("GPU cleanup sweep timing enabled") {
             run.forced_sweep_recording = true;
         }
@@ -533,7 +554,10 @@ fn summarize(source: impl BufRead, skip_windows: usize) -> Result<Run> {
             || run.streaming.request_us.is_some()
             || run.streaming.pipeline_us.is_some()
             || run.deferred_pipeline_builds.is_some()
-            || run.speculative_pipeline_residency.iter().any(Option::is_some),
+            || run.speculative_pipeline_residency.iter().any(Option::is_some)
+            || run.prioritized_pipelines.iter().any(Option::is_some)
+            || run.streamed_geometry.iter().any(Option::is_some)
+            || run.direct_readback.iter().any(Option::is_some),
         "no frame, memory or placement measurements found"
     );
     run.intervals_ms.sort_unstable_by(f64::total_cmp);
@@ -569,7 +593,7 @@ fn percentile(sorted: &[f64], percent: usize) -> Option<f64> {
 }
 
 impl Run {
-    fn metrics(&self) -> [(&'static str, Option<f64>); 54] {
+    fn metrics(&self) -> [(&'static str, Option<f64>); 64] {
         let sweep_recorded = self.forced_sweep_recording || self.forced_sweeps != 0;
         let feed = &self.upload_feed;
         let streaming = &self.streaming;
@@ -652,6 +676,16 @@ impl Run {
             ("Deferred speculative pipeline builds", self.deferred_pipeline_builds),
             ("Claimed speculative pipelines", self.speculative_pipeline_residency[0]),
             ("Released speculative pipelines", self.speculative_pipeline_residency[1]),
+            ("Claimed pipelines from previous draws", self.prioritized_pipelines[0]),
+            ("Claimed first-world-load pipelines", self.prioritized_pipelines[1]),
+            ("Peak streamed geometry backing (MiB)", self.streamed_geometry[0].map(|bytes| bytes / 1_048_576.0)),
+            ("Pooled geometry buffers created", self.streamed_geometry[1]),
+            ("Pooled geometry allocation fallbacks", self.streamed_geometry[2]),
+            ("Finalized geometry staged (MiB)", self.streamed_geometry[3].map(|bytes| bytes / 1_048_576.0)),
+            ("Geometry staged by the pager (MiB)", self.streamed_geometry[4].map(|bytes| bytes / 1_048_576.0)),
+            ("Published texture readbacks", self.direct_readback[0]),
+            ("Direct texture read locks", self.direct_readback[1]),
+            ("Texture read locks that used the fallback", self.direct_readback[2]),
             ("UMEM large shared trial (MiB)", self.largest_shared_trial),
             ("Peak tracked host copies (MiB)", self.copy_bytes_peak),
             (
@@ -883,6 +917,17 @@ pub fn compare_play_reports(baseline_path: &Path, candidate_path: &Path) -> Resu
             ms(baseline.streaming.queue_us),
             ms(candidate.streaming.queue_us),
         ),
+        metric(
+            "Pipelines claimed from earlier draws",
+            baseline.prioritized_pipelines[0],
+            candidate.prioritized_pipelines[0],
+        ),
+        metric(
+            "Peak pooled geometry (MiB)",
+            baseline.streamed_geometry[0].map(|bytes| bytes / 1_048_576.0),
+            candidate.streamed_geometry[0].map(|bytes| bytes / 1_048_576.0),
+        ),
+        metric("Direct texture read locks", baseline.direct_readback[1], candidate.direct_readback[1]),
     ];
     metrics.retain(|row| row.baseline.is_some() || row.candidate.is_some());
     Ok(PlayComparison {
@@ -911,6 +956,11 @@ mod tests {
             "Console profile: series-s\nTester run: Reserve a compiler\nResult: Session stopped\nVICTORY_FRAMEGEN=dlss\n",
             "INFO frame intervals (us): 12000 18000 30000\n",
             "INFO dstorage streaming window peak_queue_us=10000\n",
+            "INFO drawn and world-load pipelines claimed drawn=3 world=4\n",
+            "INFO streamed geometry backing window live_bytes=2097152 new_buffers=2 fallbacks=1 uploaded_bytes=1048576\n",
+            "INFO streamed geometry backing window live_bytes=1048576 new_buffers=1 fallbacks=0 uploaded_bytes=1048576\n",
+            "INFO direct texture readback window published=4 direct=3 missed=1\n",
+            "INFO direct texture readback window published=5 direct=4 missed=1\n",
         )).unwrap();
         let comparison = compare_play_reports(&baseline, &candidate).unwrap();
         assert_eq!(comparison.baseline.intervals, 3);
@@ -922,6 +972,10 @@ mod tests {
         let row = |name| comparison.metrics.iter().find(|row| row.name == name).unwrap();
         assert_eq!((row("Slow frames, p99 (ms)").baseline, row("Slow frames, p99 (ms)").candidate), (Some(40.0), Some(30.0)));
         assert_eq!((row("Longest storage queue delay (ms)").baseline, row("Longest storage queue delay (ms)").candidate), (None, Some(10.0)));
+        assert_eq!(row("Pipelines claimed from earlier draws").candidate, Some(3.0));
+        assert_eq!(row("Peak pooled geometry (MiB)").candidate, Some(2.0));
+        assert_eq!(row("Direct texture read locks").candidate, Some(7.0));
+        assert!(comparison.details.contains("Texture read locks that used the fallback"));
         assert!(comparison.details.contains("Present interval p99 (ms)"));
         assert!(compare_play_reports(&baseline, &baseline).is_err());
     }

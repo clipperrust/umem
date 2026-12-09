@@ -25,6 +25,10 @@ mod image_watch;
 pub use victory_gpu::frame_phase;
 #[cfg(windows)]
 pub use victory_gpu::wait_until_pipelines_made;
+#[cfg(windows)]
+pub use victory_gpu::set_world_pipeline_loading;
+#[cfg(windows)]
+pub use victory_gpu::allow_direct_readback;
 pub use victory_gpu::streamed;
 #[cfg(windows)]
 pub use victory_gpu::bvh;

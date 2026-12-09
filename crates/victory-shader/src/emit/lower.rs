@@ -8,6 +8,7 @@
 
 #[path = "rayquery.rs"]
 mod rayquery;
+mod reciprocal;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::UserData;
@@ -272,6 +273,7 @@ struct Lower<'a> {
     lane_fail: HashMap<Value, Why>,
     vals: HashMap<Value, Val>,
     floats: HashMap<Value, V>,
+    rounded_reciprocals: std::cell::OnceCell<HashSet<Value>>,
     /// DXIL block per IR block (unreachable: none).
     block: Vec<Option<usize>>,
     cur: usize,
@@ -2300,6 +2302,7 @@ impl<'a> Lower<'a> {
             ray_queries: HashMap::new(),
             vals: HashMap::new(),
             floats: HashMap::new(),
+            rounded_reciprocals: std::cell::OnceCell::new(),
             block: vec![None; p.blocks.len()],
             cur: 0,
             bools: HashMap::new(),
@@ -9587,10 +9590,14 @@ impl<'a> Lower<'a> {
                 float(self, r)
             }
             "v_rcp_f32" | "v_rcp_iflag_f32" => {
-                // shortcut: the hardware reciprocal is approximate (1 ULP); this divides.
                 let a = f(self, 0)?;
                 let one = self.s.m.f32(1.0f32.to_bits());
                 let r = self.s.m.bin(c, Bin::SDiv, one, a);
+                let r = if inst.name() == "v_rcp_f32" && self.reciprocal_needs_rounding(inst) {
+                    self.round_reciprocal(a, r)
+                } else {
+                    r
+                };
                 float(self, r)
             }
             "v_rsq_f32" | "v_sqrt_f32" | "v_log_f32" | "v_exp_f32" | "v_fract_f32"

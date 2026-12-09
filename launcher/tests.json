@@ -92,6 +92,30 @@
         "settings": {
           "more": "VICTORY_DSTORAGE_REUSE_SCRATCH=0"
         }
+      },
+      {
+        "id": "keep-drawn-pipelines",
+        "title": "Test 9 · Remember graphics pipelines",
+        "instructions": "Run this twice on the same save and route, quitting normally after the first run. Compare the second run with a warmed Test 2. Note the pause when the world opens and compare pipeline waits and p99 frame time.",
+        "settings": {
+          "keepDrawnPipelines": true
+        }
+      },
+      {
+        "id": "stream-geometry",
+        "title": "Test 10 · Pool streamed geometry on the GPU",
+        "instructions": "Repeat Test 2 on the same SSD. Drive quickly into new blocks, then return to the starting area. Watch for missing or late geometry. Compare frame times and RAM and graphics memory peaks.",
+        "settings": {
+          "streamGeometry": true
+        }
+      },
+      {
+        "id": "direct-readback",
+        "title": "Test 11 · Read completed GPU results directly",
+        "instructions": "Play the same stretch of water and move between bright and dark areas. Check boat physics, lighting and trails. Compare with Test 2 and save the report so we can see which reads used the new path.",
+        "settings": {
+          "directReadback": true
+        }
       }
     ]
   },

@@ -122,6 +122,8 @@ pub fn placed(windows: Windows, chunks: &[(usize, usize)]) {
         let start = windows.bound(title);
         if let Some(end) = start.checked_add(size) {
             crate::finals::make(crate::finals::Class::Streamed, start, end);
+            #[cfg(windows)]
+            crate::shadow::stage_streamed_geometry(title, start, end);
         }
     }
 }

@@ -62,28 +62,36 @@ impl Cache {
         let output = converter
             .convert(input)
             .with_context(|| format!("converter {} v{}", converter.id(), converter.version()))?;
-        publish(&path, &output)?;
+        publish(&path, &output, true)?;
         Ok(path)
     }
 
     /// Atomically replace an entry after its caller has built or validated it.
     pub fn store(&self, key: &CacheKey, output: &[u8]) -> io::Result<()> {
-        publish(&self.path_for(key), output)
+        publish(&self.path_for(key), output, false)
     }
 }
 
-fn publish(path: &Path, output: &[u8]) -> io::Result<()> {
+fn publish(path: &Path, output: &[u8], accept_existing: bool) -> io::Result<()> {
     let dir = path.parent().expect("hashed path has a parent");
     std::fs::create_dir_all(dir)?;
     // Write-then-rename so readers never see partial output.
     let (tmp, mut file) = tempfile_in(dir)?;
     let written = file.write_all(output);
     drop(file);
-    let published = written.and_then(|()| std::fs::rename(&tmp, path));
-    if published.is_err() {
+    if let Err(error) = written {
         let _ = std::fs::remove_file(&tmp);
+        return Err(error);
     }
-    published
+    if let Err(error) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        // An overlapping conversion can publish the same content-addressed
+        // entry and keep it open while Windows denies replacement.
+        if !accept_existing || !path.is_file() {
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 fn tempfile_in(dir: &Path) -> io::Result<(PathBuf, File)> {
@@ -168,6 +176,26 @@ mod tests {
             std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
             1
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_locked_concurrent_publication_only_satisfies_conversion() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = Cache::open(tmp.path().join("cache")).unwrap();
+        let key = CacheKey::for_input("test.race", 1, b"abc");
+        let path = cache.path_for(&key);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"winner").unwrap();
+        // Allow readers of the complete entry but deny replacing it.
+        let _reader = File::options().read(true).share_mode(1).open(&path).unwrap();
+
+        publish(&path, b"converted", true).unwrap();
+        assert!(cache.store(&key, b"new result").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"winner");
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
     }
 
     #[test]

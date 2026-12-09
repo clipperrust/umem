@@ -19,9 +19,11 @@ pub fn place(blake3_hex: &str, base: usize) {
         println!("title hooks: none for this build");
         return;
     };
+    victory_hle::allow_direct_readback();
     let aligned = constant_uploads(hooks, base);
     let tables = global_tables(hooks, base);
     let phases = render_phases_create(hooks, base);
+    victory_hle::set_world_pipeline_loading(phases);
     let streamed = streamed_final(hooks, base);
     println!(
         "title hooks: {aligned} of {} constant uploads on 256 bytes, global tables {}, render phases held for pipelines {}, \
@@ -170,6 +172,7 @@ extern "system" fn phases_created() -> u64 {
     // SAFETY: the function as it was; it takes no argument.
     let original: extern "system" fn() -> u64 = unsafe { std::mem::transmute(PHASES_CREATE.load(Ordering::Acquire)) };
     let result = original();
+    victory_hle::set_world_pipeline_loading(false);
     victory_hle::wait_until_pipelines_made();
     result
 }

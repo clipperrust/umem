@@ -279,6 +279,20 @@ const BLOCK_256_3D: [[u32; 3]; 5] = [[8, 4, 8], [4, 4, 8], [4, 4, 4], [4, 2, 4],
 const BLOCK_1K_3D: [[u32; 3]; 5] = [[16, 8, 8], [8, 8, 8], [8, 8, 4], [8, 4, 4], [4, 4, 4]];
 
 impl Layout {
+    /// A single-surface linear layout that can be read from a D3D12
+    /// readback footprint with the given row pitch and row count.
+    pub fn matches_linear_readback(&self, pitch: u32, rows: u32) -> bool {
+        if self.desc.swizzle != Swizzle::LINEAR || self.desc.samples != 1 || self.desc.block != 1
+            || self.desc.dimension != Dimension::Tex2d || self.slices != 1
+        {
+            return false;
+        }
+        let [mip] = &self.mips[..] else { return false; };
+        mip.offset == 0 && mip.depth == 1 && rows == mip.height
+            && mip.pitch.checked_mul(self.desc.element_bytes) == Some(pitch)
+            && self.size <= u64::from(pitch) * u64::from(rows)
+    }
+
     pub fn new(desc: &Desc) -> Result<Layout, Error> {
         let d = *desc;
         let block_log2 = d.swizzle.block_log2().ok_or(Error::Invalid)?;
@@ -965,6 +979,22 @@ mod tests {
             })
             .unwrap();
             assert_eq!(tiled.size, single.size * u64::from(samples));
+        }
+    }
+
+    #[test]
+    fn direct_readback_requires_one_linear_surface_with_the_same_pitch() {
+        let linear = desc(256, 256, 1, 4, Swizzle::LINEAR);
+        let layout = Layout::new(&linear).unwrap();
+        assert!(layout.matches_linear_readback(1024, 256));
+        assert!(!layout.matches_linear_readback(1280, 256));
+        assert!(!layout.matches_linear_readback(1024, 255));
+        for desc in [
+            Desc { mips: 2, ..linear },
+            Desc { depth: 2, ..linear },
+            Desc { swizzle: Swizzle::SW_64KB_R_X, ..linear },
+        ] {
+            assert!(!Layout::new(&desc).unwrap().matches_linear_readback(1024, 256));
         }
     }
 

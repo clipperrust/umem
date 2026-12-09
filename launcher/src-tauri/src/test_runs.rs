@@ -254,6 +254,9 @@ mod tests {
             ("stream-workers-two", "VICTORY_DSTORAGE_WORKERS", "2"),
             ("16-streaming-workers", "VICTORY_DSTORAGE_WORKERS", "4"),
             ("stream-fresh-scratch", "VICTORY_DSTORAGE_REUSE_SCRATCH", "0"),
+            ("keep-drawn-pipelines", "VICTORY_KEEP_DRAWN_PIPELINES", "1"),
+            ("stream-geometry", "VICTORY_STREAM_GEOMETRY", "1"),
+            ("direct-readback", "VICTORY_DIRECT_READBACK", "1"),
         ] {
             let mut candidate = environment(id);
             assert_eq!(candidate.remove(switch).as_deref(), Some(value), "{id}");

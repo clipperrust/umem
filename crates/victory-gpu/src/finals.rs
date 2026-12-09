@@ -40,6 +40,23 @@ pub(crate) struct Final {
     /// No other range has had it.
     pub(crate) generation: u64,
     pub(crate) class: Class,
+    #[cfg(any(windows, test))]
+    staged: Mutex<Option<Staged>>,
+}
+
+#[cfg(any(windows, test))]
+const STAGE_LIMIT: usize = 16 << 20;
+#[cfg(any(windows, test))]
+static STAGED_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(any(windows, test))]
+struct Staged(Vec<u8>);
+
+#[cfg(any(windows, test))]
+impl Drop for Staged {
+    fn drop(&mut self) {
+        STAGED_BYTES.fetch_sub(self.0.len(), Relaxed);
+    }
 }
 
 /// Final ranges by start; they never overlap.
@@ -85,6 +102,26 @@ fn overlapping(map: &BTreeMap<usize, Arc<Final>>, from: usize, to: usize) -> Vec
     v
 }
 
+/// True when the pager has published the entire requested span. Gaps,
+/// including padding beyond the allocation, cannot be presumed immutable.
+#[cfg(any(windows, test))]
+pub(crate) fn covers(from: usize, to: usize) -> bool {
+    if !touches(from, to) {
+        return false;
+    }
+    let mut next = from;
+    for range in overlapping(&finals(), from, to) {
+        if range.start > next {
+            return false;
+        }
+        next = range.end;
+        if next >= to {
+            return true;
+        }
+    }
+    false
+}
+
 fn end_in(map: &mut BTreeMap<usize, Arc<Final>>, from: usize, to: usize) -> usize {
     let gone = overlapping(map, from, to);
     for f in &gone {
@@ -111,10 +148,54 @@ pub(crate) fn make(class: Class, start: usize, end: usize) {
     let generation = GENERATION.fetch_add(1, Relaxed);
     let mut map = finals_mut();
     end_in(&mut map, start, end);
-    map.insert(start, Arc::new(Final { start, end, generation, class }));
+    map.insert(start, Arc::new(Final {
+        start, end, generation, class,
+        #[cfg(any(windows, test))]
+        staged: Mutex::new(None),
+    }));
     SPAN[0].fetch_min(start, Relaxed);
     SPAN[1].fetch_max(end, Relaxed);
     COUNTS[0].fetch_add((end - start) as u64, Relaxed);
+}
+
+/// Take a small snapshot on the placement thread. A release or overlapping
+/// placement during capture prevents the snapshot from being published.
+#[cfg(any(windows, test))]
+pub(crate) fn stage_geometry(from: usize, to: usize, read: impl FnOnce(&mut [u8]) -> bool) {
+    let Some(range) = finals().get(&from).filter(|f| f.end == to).cloned() else { return; };
+    let len = to - from;
+    if STAGED_BYTES.fetch_update(Relaxed, Relaxed, |used| {
+        used.checked_add(len).filter(|&total| total <= STAGE_LIMIT)
+    }).is_err() {
+        return;
+    }
+    let mut bytes = Vec::new();
+    if bytes.try_reserve_exact(len).is_err() {
+        STAGED_BYTES.fetch_sub(len, Relaxed);
+        return;
+    }
+    bytes.resize(len, 0);
+    let mut staged = Staged(bytes);
+    if !read(&mut staged.0) {
+        return;
+    }
+    let current = finals();
+    if current.get(&from).is_some_and(|live| Arc::ptr_eq(live, &range)) {
+        *range.staged.lock().unwrap_or_else(|e| e.into_inner()) = Some(staged);
+    }
+}
+
+#[cfg(any(windows, test))]
+fn use_staged(range: &Arc<Final>, from: usize, to: usize, mut copy: impl FnMut(usize, usize, Option<&[u8]>)) -> bool {
+    let Some(staged) = range.staged.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+        return false;
+    };
+    let current = finals();
+    if !current.get(&range.start).is_some_and(|live| Arc::ptr_eq(live, range)) {
+        return false;
+    }
+    copy(from, to, Some(&staged.0[from - range.start..to - range.start]));
+    true
 }
 
 /// A write of ours into title memory `[at, at + len)` is about to be made
@@ -205,8 +286,11 @@ pub(crate) fn refresh(
     held: &Held,
     from: usize,
     to: usize,
-    mut copy: impl FnMut(usize, usize),
+    try_staged: bool,
+    mut copy: impl FnMut(usize, usize, Option<&[u8]>),
 ) -> Option<(Vec<(usize, usize)>, usize)> {
+    #[cfg(not(any(windows, test)))]
+    let _ = try_staged;
     if !touches(from, to) {
         return None;
     }
@@ -244,7 +328,13 @@ pub(crate) fn refresh(
     }
     let mut copied = 0;
     for &(a, b, f) in &upload {
-        copy(a, b);
+        #[cfg(any(windows, test))]
+        let staged = try_staged && use_staged(f, a, b, &mut copy);
+        #[cfg(not(any(windows, test)))]
+        let staged = false;
+        if !staged {
+            copy(a, b, None);
+        }
         copied += b - a;
         held.mark(f, a, b);
     }
@@ -273,6 +363,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn coverage_follows_publication_and_release() {
+        let start = 0x7010_0000_0000;
+        make(Class::Streamed, start, start + 64);
+        make(Class::Streamed, start + 64, start + 128);
+        assert!(covers(start + 3, start + 128));
+        assert!(!covers(start - 1, start + 128));
+        assert!(!covers(start, start + 129));
+        end(start + 64, start + 65);
+        assert!(!covers(start, start + 128));
+        assert!(covers(start, start + 64));
+        end(start, start + 128);
+    }
+
+    #[test]
     fn missing_parts_are_the_gaps() {
         assert_eq!(missing(&[], 0, 10), vec![(0, 10)]);
         assert_eq!(missing(&[(2, 4), (6, 8)], 0, 10), vec![(0, 2), (4, 6), (8, 10)]);
@@ -287,18 +391,37 @@ mod tests {
         make(Class::Streamed, a, b);
         let held = Held::default();
         let mut copies = Vec::new();
-        let (plain, copied) = refresh(&held, a - 16, b + 16, |x, y| copies.push((x, y))).unwrap();
+        let (plain, copied) = refresh(&held, a - 16, b + 16, false, |x, y, _| copies.push((x, y))).unwrap();
         assert_eq!(copied, b - a);
         assert_eq!(plain, vec![(a - 16, a), (b, b + 16)]);
         // Held: nothing copied again.
-        let (_, copied) = refresh(&held, a, b, |x, y| copies.push((x, y))).unwrap();
+        let (_, copied) = refresh(&held, a, b, false, |x, y, _| copies.push((x, y))).unwrap();
         assert_eq!(copied, 0);
         // A new generation over it: copied again.
         make(Class::Streamed, a, b);
-        let (_, copied) = refresh(&held, a, b, |_, _| {}).unwrap();
+        let (_, copied) = refresh(&held, a, b, false, |_, _, _| {}).unwrap();
         assert_eq!(copied, b - a);
         // A write of ours ends it: nothing final there any more.
         end(a, a + 1);
-        assert!(refresh(&held, a, b, |_, _| {}).is_none());
+        assert!(refresh(&held, a, b, false, |_, _, _| {}).is_none());
+    }
+
+    #[test]
+    fn staged_geometry_is_consumed_only_in_its_placement_generation() {
+        let (a, b) = (0x7030_0000_0000, 0x7030_0000_0040);
+        let held = Held::default();
+        make(Class::Streamed, a, b);
+        stage_geometry(a, b, |bytes| { bytes.fill(41); true });
+        refresh(&held, a + 1, a + 2, false, |_, _, bytes| assert!(bytes.is_none())).unwrap();
+        refresh(&held, a, a + 1, true, |_, _, bytes| assert_eq!(bytes, Some(&[41][..]))).unwrap();
+        refresh(&held, a + 2, a + 3, true, |_, _, bytes| assert!(bytes.is_none())).unwrap();
+        stage_geometry(a, b, |bytes| {
+            // The publisher was overtaken by the pager using the address again.
+            make(Class::Streamed, a, b);
+            bytes.fill(99);
+            true
+        });
+        refresh(&held, a, b, true, |_, _, bytes| assert!(bytes.is_none())).unwrap();
+        end(a, b);
     }
 }
