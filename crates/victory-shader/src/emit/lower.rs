@@ -8,6 +8,7 @@
 
 #[path = "rayquery.rs"]
 mod rayquery;
+mod first_thread;
 mod reciprocal;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -6032,6 +6033,7 @@ impl<'a> Lower<'a> {
             .collect()
     }
 
+
     /// LDS (thread-group shared memory) and `ds_swizzle`.
     fn ds(&mut self, inst: &Inst, b: usize, i: usize) -> Result<(), Why> {
         let Fields::Ds {
@@ -6283,6 +6285,19 @@ impl<'a> Lower<'a> {
             } else {
                 return Err("an LDS write of bytes or halves");
             };
+            // Constants thread 0 writes for the whole group: written by thread 0 even when its
+            // own lane has left ([`Self::first_thread_init`]).
+            if let Some((first, constants)) = self.first_thread_init(b, i, addr.as_ref(), data, &elements) {
+                let at = self.begin_guarded(Some(first));
+                for (bytes, x) in constants {
+                    let (index, x) = (self.s.m.i32(bytes / 4), self.s.m.i32(x));
+                    let lds = self.s.lds();
+                    let ptr = self.s.m.element(self.cur, lds, index);
+                    self.s.m.store(self.cur, ptr, x);
+                }
+                self.end_guarded(at, &[]);
+                return Ok(());
+            }
             let mut stores = Vec::new();
             for (e, (off, w)) in elements.into_iter().enumerate() {
                 let vals = self.vgprs(inst, data.get(e).ok_or("an LDS write")?, w as u8)?;
