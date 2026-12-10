@@ -228,7 +228,7 @@ pub fn builder_bounds() -> bool {
 /// is exact, so the switch is for telling a translator fault from a
 /// clean-up fault, and for measuring what the clean-up is worth.
 /// `VICTORY_SHADER_OPT`:
-/// - unset: every pass but the last one below (63).
+/// - unset: every pass but 64 (447).
 /// - `0`: none (the module as the lowering made it).
 /// - a number (decimal or `0x` hex): those passes; 1 dead code, 2 constants
 ///   and identities, 4 one instruction for one value, 8 what a branch taken
@@ -236,7 +236,8 @@ pub fn builder_bounds() -> bool {
 ///   32 a first-lane read of two host waves without the round that asks
 ///   which half has a lane (where every lane has one).
 ///   64 the dwords of one console load read by one call for every four
-///   (not on unless asked: `127` is every pass with it).
+///   (not on unless asked: `511` is every pass with it); 128 the control
+///   flow simplified and 256 float joins (both from LarpCity, with 2).
 ///
 /// Part of the translation: the shader cache keys on it (`victory-gpu`'s
 /// does).
@@ -325,6 +326,9 @@ pub fn translation_fingerprint() -> Vec<u8> {
     out.extend_from_slice(&loop_limit().to_le_bytes());
     out.push(group_sync());
     out.extend_from_slice(&shader_opt().to_le_bytes());
+    if keep_skips() {
+        out.push(b'k');
+    }
     out
 }
 
@@ -655,8 +659,51 @@ pub fn emit_with_retries(
     }
 }
 
-/// Emits a program whose earlier stages already ran.
+/// `VICTORY_WAVE_KEEP_SKIPS=1`: a console wave64 compute program that needs both host
+/// waves keeps its skip branches, taken wave-wide with bounded meetings, before the forms
+/// that flatten them. Off by default; part of the shader cache's key.
+pub fn keep_skips() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WAVE_KEEP_SKIPS").is_some_and(|v| v == "1"))
+}
+
+thread_local! {
+    /// This thread's translation is the [`keep_skips`] trial's second form.
+    static TRY_KEEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The form the last wave64 retry ladder on this thread ended in was approximate.
+    static APPROXIMATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Emits a program whose earlier stages already ran. With [`keep_skips`], a program that
+/// takes the wave64 retry ladder is emitted both ways, with its skips kept and as before,
+/// and the smaller is kept; the kept-skips form, which is exact, also replaces an
+/// approximate one.
 pub fn emit(
+    c: &Container,
+    native: &NativeProgram,
+    p: &ir::Program,
+    st: &structure::Structured,
+    io: &io::Io,
+    res: &resource::Resources,
+) -> Result<HostShader, ShaderError> {
+    APPROXIMATE.set(false);
+    let usual = emit_ladder(c, native, p, st, io, res);
+    let ladder = native.stage == HwStage::Cs && native.wave64 && lower::host_max_wave() == 32;
+    if !keep_skips() || !ladder {
+        return usual;
+    }
+    let approximate = APPROXIMATE.get();
+    TRY_KEEP.set(true);
+    let kept = emit_ladder(c, native, p, st, io, res);
+    TRY_KEEP.set(false);
+    match (usual, kept) {
+        (Ok(u), Ok(k)) if approximate || k.dxil.len() < u.dxil.len() => Ok(k),
+        (Ok(u), _) => Ok(u),
+        (Err(_), k) => k,
+    }
+}
+
+fn emit_ladder(
     c: &Container,
     native: &NativeProgram,
     p: &ir::Program,
@@ -683,6 +730,9 @@ pub fn emit(
     if stuck && native.stage == HwStage::Cs && native.wave64 && lower::host_max_wave() == 32 {
         let why = std::env::var_os("VICTORY_WAVE_WHY").is_some();
         let report = |what: &str, r: &Result<(HostShader, Option<u32>), ShaderError>| {
+            if matches!(r, Ok((_, wave)) if *wave != Some(64)) {
+                APPROXIMATE.set(what.contains("APPROXIMATE"));
+            }
             if why {
                 match r {
                     Ok((_, wave)) => eprintln!("WAVE64-RETRY {what}: wave {wave:?}"),
@@ -807,6 +857,18 @@ pub fn emit(
             && c.part(FourCC::ACCC).is_some()
             && matches!(&original, Err(ShaderError::Unsupported { what, .. })
                 if *what == lower::DIVERGENT_MASK_EXCHANGE);
+        // `VICTORY_WAVE_KEEP_SKIPS=1` (a trial): before the forms that leave skips out, the
+        // program as the console has it with its per-lane branches taken by the whole wave
+        // and the halves meeting through bounded waits ([`lower::with_pair_syncs`]). Exact,
+        // and the console's skips stay skips: lanes do not run what the console skips. The
+        // cost is the meetings, which only a GPU run can weigh against the flattened form.
+        if wide_safe && !exact_only && TRY_KEEP.get() {
+            let again = lower::with_pair_syncs(|| widen(c, native, p, why, false, true));
+            report("wave-wide branches, bounded meetings, skips kept", &again);
+            if done(&again) {
+                return again.map(|(shader, _)| shader);
+            }
+        }
         // exact first: each host wave on its own where that is exact (the idiom, every
         // form; no barriers), then the other exact forms; then approximate
         for exact in [true, false] {
@@ -1580,12 +1642,12 @@ mod tests {
     #[test]
     fn the_clean_up_switch_parses_or_runs_every_pass() {
         let (all, usual) = (super::bitcode::opt::ALL, super::bitcode::opt::DEFAULT);
-        assert_eq!(usual, 63, "the passes of the builds before the wide loads");
+        assert_eq!(usual, 63 | 128 | 256, "every pass but the wide loads");
         assert_eq!(parse_shader_opt(None), usual);
         assert_eq!(parse_shader_opt(Some("0")), 0);
         assert_eq!(parse_shader_opt(Some(" 1 ")), 1);
         assert_eq!(parse_shader_opt(Some("0x1")), 1);
-        assert_eq!(parse_shader_opt(Some("127")), all);
+        assert_eq!(parse_shader_opt(Some("127")), 127, "the passes before the control-flow ones");
         assert_eq!(parse_shader_opt(Some("0xffffffff")), all);
         assert_eq!(parse_shader_opt(Some("on")), usual);
     }

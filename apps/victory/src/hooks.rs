@@ -25,14 +25,135 @@ pub fn place(blake3_hex: &str, base: usize) {
     let phases = render_phases_create(hooks, base);
     victory_hle::set_world_pipeline_loading(phases);
     let streamed = streamed_final(hooks, base);
+    let fences = fence_wait(hooks, base);
     println!(
         "title hooks: {aligned} of {} constant uploads on 256 bytes, global tables {}, render phases held for pipelines {}, \
-         streamed chunks final {}",
+         streamed chunks final {}, fence waits block {}",
         hooks.constant_alignments.len(),
         if tables { "one writer" } else { "as they were" },
         if phases { "yes" } else { "no" },
         if streamed { "yes" } else { "no" },
+        if fences { "yes" } else { "no" },
     );
+}
+
+// The title's fence wait (LarpCity #4477): it spins on the fence's value,
+// a whole core per waiting thread. The detour checks the value, spins 64
+// times, then blocks on its address; `victory_gpu::fence::set` wakes every
+// thread blocked there. Anything but a plain wait goes to the original.
+// `VICTORY_FENCE_WAIT=0` leaves it as it is.
+static FENCE_WAIT: AtomicUsize = AtomicUsize::new(0);
+static DEFAULT_COMPARE: AtomicUsize = AtomicUsize::new(0);
+static FENCE_COUNTS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+const FENCE_COUNT_NAMES: [&str; 5] = ["at once", "after spinning", "woken", "after a timeout", "original"];
+
+fn fence_wait(hooks: &victory_game::hooks::Hooks, base: usize) -> bool {
+    if std::env::var("VICTORY_FENCE_WAIT").is_ok_and(|v| v.trim() == "0") {
+        return false;
+    }
+    let f = &hooks.fence_wait.wait;
+    DEFAULT_COMPARE.store(base + hooks.fence_wait.default_compare, Ordering::Relaxed);
+    // SAFETY: the table is for this exact image (its hash), mapped at
+    // `base`, and no title code runs yet.
+    match unsafe { victory_loader::detour(base + f.rva, f.entry, f.rip_relative, fence_waited as *const () as usize, &FENCE_WAIT) } {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!("hook: fence wait at title+{:#x} not placed: {e}", f.rva);
+            false
+        }
+    }
+}
+
+/// The title's descriptor of a wait: a context and its comparison.
+#[repr(C)]
+struct FenceDesc {
+    context: usize,
+    compare: usize,
+}
+
+/// The title's own test: the value is at or past `expected`, modulo wrap.
+fn fence_reached(observed: u64, expected: u64) -> bool {
+    observed.wrapping_sub(expected) & 0x0080_0000_0000_0000 == 0
+}
+
+fn fence_counted(which: usize) {
+    let n = FENCE_COUNTS[which].fetch_add(1, Ordering::Relaxed) + 1;
+    if which >= 2 && (n == 1 || n.is_power_of_two() && n >= 64 || n.is_multiple_of(4096)) {
+        let counts: Vec<String> = FENCE_COUNT_NAMES
+            .iter()
+            .zip(&FENCE_COUNTS)
+            .map(|(name, c)| format!("{name} {}", c.load(Ordering::Relaxed)))
+            .collect();
+        tracing::info!("hook: title fence waits: {}", counts.join(", "));
+    }
+}
+
+extern "system" fn fence_waited(obj: *const std::ffi::c_void, expected: u64, desc: *const FenceDesc, mode: u8) {
+    type Wait = extern "system" fn(*const std::ffi::c_void, u64, *const FenceDesc, u8);
+    let original = || {
+        fence_counted(4);
+        // SAFETY: the function as it was, with its own arguments.
+        let original: Wait = unsafe { std::mem::transmute(FENCE_WAIT.load(Ordering::Acquire)) };
+        original(obj, expected, desc, mode);
+    };
+    if obj.is_null() || desc.is_null() {
+        return original();
+    }
+    // SAFETY: the title passes a live descriptor for the call.
+    let d = unsafe { &*desc };
+    if d.context != 0 || d.compare != DEFAULT_COMPARE.load(Ordering::Relaxed) {
+        return original();
+    }
+    // SAFETY: a live fence: slot 12 (0x60) is its value's address
+    // (`victory_gpu::fence`).
+    let address = unsafe {
+        let table = *obj.cast::<*const usize>();
+        let at: extern "system" fn(*const std::ffi::c_void) -> u64 = std::mem::transmute(*table.add(12));
+        at(obj)
+    };
+    if address == 0 || address & 7 != 0 {
+        return original();
+    }
+    // SAFETY: the fence's aligned value, alive while the title waits on it.
+    let value = unsafe { &*(address as *const std::sync::atomic::AtomicU64) };
+    let mut observed = value.load(Ordering::Acquire);
+    for spin in 0..=64 {
+        if observed == u64::MAX {
+            return original();
+        }
+        if fence_reached(observed, expected) {
+            return fence_counted(usize::from(spin > 0));
+        }
+        std::hint::spin_loop();
+        observed = value.load(Ordering::Acquire);
+    }
+    loop {
+        // SAFETY: the value's address and a local of the same width.
+        let woken = unsafe {
+            windows_sys::Win32::System::Threading::WaitOnAddress(
+                address as *const std::ffi::c_void,
+                (&raw const observed).cast(),
+                8,
+                1,
+            ) != 0
+        };
+        observed = value.load(Ordering::Acquire);
+        if observed == u64::MAX {
+            return original();
+        }
+        if fence_reached(observed, expected) {
+            return fence_counted(if woken { 2 } else { 3 });
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn fence_wait_uses_the_titles_wrapping_comparison() {
+    assert!(fence_reached(42, 42));
+    assert!(!fence_reached(41, 42));
+    assert!(fence_reached(1, u64::MAX - 1));
+    assert!(!fence_reached(0x0080_0000_0000_0000, 0));
 }
 
 /// The hooks of the settings menu and of mouse and keyboard (ported from

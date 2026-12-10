@@ -135,6 +135,17 @@ pub struct Hooks {
     /// Vtable slot and expected function for DualSense effect capture.
     pub dualsense_apply: [usize; 2],
     pub bvh: BvhMemory,
+    pub fence_wait: FenceWait,
+}
+
+/// The title's fence wait, which spins on the fence's value, and the
+/// default comparison it passes in its descriptor (from LarpCity #4477).
+#[derive(Debug, Clone, Copy)]
+pub struct FenceWait {
+    /// `wait(fence, expected, desc, mode)`.
+    pub wait: Function,
+    /// Offset in the image of the comparison a plain wait names.
+    pub default_compare: usize,
 }
 
 /// The two title functions every block of ray-tracing structure memory
@@ -159,6 +170,15 @@ pub struct BvhMemory {
 }
 
 const HOOKS: Hooks = Hooks {
+    fence_wait: FenceWait {
+        // Pushes r15, r14, r13, r12, rsi, rdi, rbp, rbx; sub rsp, 58h.
+        wait: Function {
+            rva: 0x4FB_0AD0,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x58],
+            rip_relative: &[],
+        },
+        default_compare: 0x10_A330,
+    },
     dualsense_apply: [0x65f_1cf0, 0xc1_6250],
     constant_alignments: &[0x4D9_F530, 0x4EE_CCD0, 0x3_78DD, 0x4_C11D, 0x248_D6ED, 0x248_D79D],
     global_tables: GlobalTables {

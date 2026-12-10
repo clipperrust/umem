@@ -415,6 +415,10 @@ struct Lower<'a> {
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
+    /// With meetings of the host waves (`pair_sync`): the block the program's code starts
+    /// in, after the entry block, where what reads its inputs meets (the entry block cannot
+    /// be split).
+    code_start: Option<usize>,
 }
 
 /// Iterations after which a loop is left (per entry into it), unless
@@ -2443,6 +2447,7 @@ impl<'a> Lower<'a> {
             code_table: None,
             counters: HashMap::new(),
             abort: None,
+            code_start: None,
         }
     }
 
@@ -3077,6 +3082,7 @@ impl<'a> Lower<'a> {
         let start = if self.pair_counters.is_some() {
             let body = self.s.m.new_block();
             self.s.m.terminate(self.s.entry, Term::Br(body));
+            self.code_start = Some(body);
             body
         } else {
             self.s.entry
@@ -4422,7 +4428,7 @@ impl<'a> Lower<'a> {
             None => {
                 let at = match self.def_block.get(&lo) {
                     // Program inputs (EXEC on entry).
-                    None => self.s.entry,
+                    None => self.code_start.unwrap_or(self.s.entry),
                     Some(&b) if b == self.cur_ir => self.cur,
                     Some(&b) => self.tail[b].ok_or("a lane mask written after its use")?,
                 };
@@ -5345,7 +5351,7 @@ impl<'a> Lower<'a> {
         }
         let made = self.def_block.get(&scc).copied();
         let at = match made {
-            None => self.s.entry,
+            None => self.code_start.unwrap_or(self.s.entry),
             Some(b) if b == self.cur_ir => self.cur,
             Some(b) => self.tail[b].ok_or("a lane mask written after its use")?,
         };

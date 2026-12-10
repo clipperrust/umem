@@ -21,7 +21,7 @@
 //! its end (run textures-d2, the first after a new translation; Belobug
 //! 18e57db8 found the same).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -203,6 +203,12 @@ unsafe impl Send for Pending {}
 unsafe impl Sync for Pending {}
 
 impl Pending {
+    /// What the host driver compiles for it, one key per shader
+    /// ([`Queue::pop_early`]): the shared container, never freed.
+    fn stage_keys(&self) -> impl Iterator<Item = usize> + '_ {
+        self.shaders.iter().map(|s| Arc::as_ptr(s) as usize)
+    }
+
     pub(crate) fn new(shaders: Vec<Arc<Shader>>, graphics: Option<Box<GraphicsState>>) -> Pending {
         let mut key = blake3::Hasher::new();
         for s in &shaders {
@@ -598,6 +604,7 @@ fn lost(slot: usize) {
         }
     }
     let _ = p.made.set(None);
+    QUEUE.lock().unwrap_or_else(|e| e.into_inner()).done(slot);
     release_worker_slot(
         p.was_early.load(Ordering::Relaxed),
         p.was_slow.load(Ordering::Relaxed),
@@ -896,7 +903,19 @@ struct Queue {
     early_now: usize,
     general_workers: usize,
     requested: VecDeque<Arc<Pending>>,
+    /// Every shader a popped pipeline had ([`Pending::stage_keys`]): the
+    /// first pipeline with one has the driver compile it.
+    started: BTreeSet<usize>,
+    /// Of those, the ones whose first pipeline a worker is still making, by
+    /// worker slot, until it has made it ([`Queue::done`]).
+    compiling: Vec<(usize, usize)>,
 }
+
+/// How far into the early lane [`Queue::pop_early`] looks for a pipeline
+/// whose new shaders no other worker is compiling (LarpCity #4434: a
+/// material's variants run past 64 in the world's load; 4 such starts were
+/// left at 256 in a model of its 22,882 pipelines).
+const EARLY_SCAN: usize = 256;
 
 impl Queue {
     const fn new() -> Self {
@@ -908,6 +927,8 @@ impl Queue {
             early_now: 0,
             general_workers: 0,
             requested: VecDeque::new(),
+            started: BTreeSet::new(),
+            compiling: Vec::new(),
         }
     }
 
@@ -950,7 +971,44 @@ impl Queue {
         cancelled
     }
 
-    fn pop(&mut self, screens_only: bool, slow_limit: usize, reserve_worker: bool) -> Option<Arc<Pending>> {
+    /// Worker `worker` has made what it took last (or is gone).
+    fn done(&mut self, worker: usize) {
+        self.compiling.retain(|&(w, _)| w != worker);
+    }
+
+    /// The first early pipeline none of whose shaders another worker is
+    /// compiling for the first time, within [`EARLY_SCAN`] of the front;
+    /// else the front one. The host driver compiles a new shader at the
+    /// first pipeline it comes with and reuses it for every later one
+    /// (NVIDIA, cold cache: about 5 s for a new mesh and pixel pair, 37 ms
+    /// once both are compiled), and the title creates a material's variants
+    /// one after another: taken in order, the workers started the same new
+    /// shader at once and the driver compiled it once per worker (LarpCity
+    /// #4434: 5,943 such starts of 22,882, 8,354 s of process time; 7 and
+    /// 7,164 s, -14 %, with this). Only the order changes.
+    fn pop_early(&mut self) -> Option<Arc<Pending>> {
+        // An early entry can have been promoted and claimed already.
+        while self.early.front().is_some_and(|p| p.queue_state.load(Ordering::Relaxed) != EARLY) {
+            self.early.pop_front();
+        }
+        let compiling = &self.compiling;
+        let at = if compiling.is_empty() {
+            0
+        } else {
+            self.early
+                .iter()
+                .take(EARLY_SCAN)
+                .position(|p| {
+                    p.queue_state.load(Ordering::Relaxed) == EARLY
+                        && !p.stage_keys().any(|k| compiling.iter().any(|&(_, c)| c == k))
+                })
+                .unwrap_or(0)
+        };
+        self.early.remove(at)
+    }
+
+    fn pop(&mut self, worker: usize, screens_only: bool, slow_limit: usize, reserve_worker: bool) -> Option<Arc<Pending>> {
+        self.done(worker);
         // An early entry can have been promoted and claimed already.
         let unclaimed = |list: &mut VecDeque<Arc<Pending>>| {
             std::iter::from_fn(|| list.pop_front()).find(|p| p.queue_state.load(Ordering::Relaxed) == EARLY)
@@ -961,7 +1019,7 @@ impl Queue {
         if p.is_none() && !screens_only {
             p = self.requested.pop_front();
             if p.is_none() && (!reserve_worker || self.early_now < self.general_workers.saturating_sub(1).max(1)) {
-                p = unclaimed(&mut self.early);
+                p = self.pop_early();
                 if p.is_none() && self.slow_now < slow_limit {
                     p = unclaimed(&mut self.slow);
                     was_slow = p.is_some();
@@ -970,6 +1028,11 @@ impl Queue {
             }
         }
         let p = p?;
+        for key in p.stage_keys() {
+            if self.started.insert(key) {
+                self.compiling.push((worker, key));
+            }
+        }
         self.early_now += usize::from(was_early);
         self.slow_now += usize::from(was_slow);
         p.was_early.store(was_early, Ordering::Relaxed);
@@ -1026,7 +1089,7 @@ fn start(p: &Arc<Pending>, priority: u8) {
 /// Workers that make passes over the screen alone, besides the others.
 const SCREEN_WORKERS: usize = 2;
 
-fn next(screens_only: bool) -> Arc<Pending> {
+fn next(worker: usize, screens_only: bool) -> Arc<Pending> {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     loop {
         if !screens_only && crate::residency::defer_speculative_pipelines() {
@@ -1040,7 +1103,7 @@ fn next(screens_only: bool) -> Arc<Pending> {
                 }
             }
         }
-        if let Some(p) = queue.pop(screens_only, slow_limit(), reserve_worker()) {
+        if let Some(p) = queue.pop(worker, screens_only, slow_limit(), reserve_worker()) {
             return p;
         }
         queue = AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner());
@@ -1104,7 +1167,7 @@ fn spawn_worker(screens_only: bool) -> bool {
                 let _ = SetThreadPriority(GetCurrentThread(), priority);
             }
             loop {
-                let p = next(screens_only);
+                let p = next(slot, screens_only);
                 let was_early = p.was_early.load(Ordering::Relaxed);
                 let was_slow = p.was_slow.load(Ordering::Relaxed);
                 let can_park = crate::residency::pipeline_pressure_enabled()
@@ -1115,6 +1178,8 @@ fn spawn_worker(screens_only: bool) -> bool {
                     let _compile = Compile::begin(slot, &p, screens_only);
                     p.make(can_park);
                 }
+                // Its new shaders are compiled: others may take them now.
+                QUEUE.lock().unwrap_or_else(|e| e.into_inner()).done(slot);
                 release_worker_slot(was_early, was_slow);
                 if WAITING.fetch_sub(1, Ordering::Relaxed) == 1 {
                     drained();
@@ -1204,18 +1269,41 @@ mod tests {
         assert_eq!(queue.push_as(&ordinary, EARLY, false), Some(true));
         assert_eq!(queue.push_as(&promoted, EARLY, false), Some(true));
         assert_eq!(queue.push_as(&slow, EARLY, true), Some(true));
-        assert!(Arc::ptr_eq(&queue.pop(false, 1, true).unwrap(), &ordinary));
-        assert!(queue.pop(false, 1, true).is_none());
+        assert!(Arc::ptr_eq(&queue.pop(0, false, 1, true).unwrap(), &ordinary));
+        assert!(queue.pop(0, false, 1, true).is_none());
 
         assert_eq!(queue.push_as(&promoted, REQUESTED, false), Some(false));
-        assert!(Arc::ptr_eq(&queue.pop(false, 1, true).unwrap(), &promoted));
+        assert!(Arc::ptr_eq(&queue.pop(0, false, 1, true).unwrap(), &promoted));
         assert_eq!(queue.early_now, 1);
-        assert!(queue.pop(false, 1, true).is_none());
+        assert!(queue.pop(0, false, 1, true).is_none());
         queue.finish_early(false);
-        assert!(Arc::ptr_eq(&queue.pop(false, 1, true).unwrap(), &slow));
+        assert!(Arc::ptr_eq(&queue.pop(0, false, 1, true).unwrap(), &slow));
         assert_eq!(queue.slow_now, 1);
         queue.finish_early(true);
         assert_eq!((queue.early_now, queue.slow_now), (0, 0));
+    }
+
+    #[test]
+    fn the_early_lane_passes_over_a_shader_another_worker_compiles_first() {
+        let shader = |stage: &'static str, name: &str| super::super::shader(stage, name.as_bytes());
+        let [m1, m2, m3] = ["dedup m1", "dedup m2", "dedup m3"].map(|n| shader("mesh", n));
+        let [pa, pb, pc, pd] = ["dedup pa", "dedup pb", "dedup pc", "dedup pd"].map(|n| shader("pixel", n));
+        let of = |m: &Arc<Shader>, p: &Arc<Shader>| Arc::new(Pending::new(vec![m.clone(), p.clone()], None));
+        let names = |p: Arc<Pending>| p.shaders.iter().map(|s| s.hash.clone()).collect::<Vec<_>>();
+        let mut queue = Queue::new();
+        let [a1, a2, b1, c1] = [of(&m1, &pa), of(&m1, &pb), of(&m2, &pc), of(&m3, &pd)];
+        for p in [&a1, &a2, &b1, &c1] {
+            queue.push_as(p, EARLY, false);
+        }
+        let take = |queue: &mut Queue, worker| names(queue.pop(worker, false, 1, false).unwrap());
+        assert_eq!(take(&mut queue, 0), names(a1.clone()));
+        // m1 is being compiled by worker 0: a2 waits rather than compile it twice.
+        assert_eq!(take(&mut queue, 1), names(b1.clone()));
+        // Worker 0 made a1: m1 is compiled, and a2 is next again, in order.
+        queue.done(0);
+        assert_eq!(take(&mut queue, 0), names(a2.clone()));
+        assert_eq!(take(&mut queue, 1), names(c1.clone()));
+        assert!(queue.pop(2, false, 1, false).is_none());
     }
 
     #[test]
@@ -1229,10 +1317,10 @@ mod tests {
         assert_eq!(queue.push_as(&requested, EARLY, false), Some(true));
         assert_eq!(queue.push_as(&requested, REQUESTED, false), Some(false));
         assert_eq!(queue.cancel_speculation(), 2);
-        assert!(Arc::ptr_eq(&queue.pop(false, 1, false).unwrap(), &requested));
-        assert!(queue.pop(false, 1, false).is_none());
+        assert!(Arc::ptr_eq(&queue.pop(0, false, 1, false).unwrap(), &requested));
+        assert!(queue.pop(0, false, 1, false).is_none());
         assert_eq!(queue.push_as(&slow, REQUESTED, false), Some(true));
-        assert!(Arc::ptr_eq(&queue.pop(false, 1, false).unwrap(), &slow));
+        assert!(Arc::ptr_eq(&queue.pop(0, false, 1, false).unwrap(), &slow));
     }
 
     /// A first use queues the pipeline and, within the budget, gets the
@@ -1289,11 +1377,11 @@ mod tests {
         assert_eq!(queue.push(&promoted, REQUESTED), Some(false));
         assert_eq!(queue.push(&promoted, REQUESTED), None);
 
-        assert!(Arc::ptr_eq(&queue.pop(false, 1, false).unwrap(), &requested));
-        assert!(Arc::ptr_eq(&queue.pop(false, 1, false).unwrap(), &promoted));
+        assert!(Arc::ptr_eq(&queue.pop(0, false, 1, false).unwrap(), &requested));
+        assert!(Arc::ptr_eq(&queue.pop(0, false, 1, false).unwrap(), &promoted));
         assert_eq!(queue.push(&promoted, REQUESTED), None);
-        assert!(Arc::ptr_eq(&queue.pop(false, 1, false).unwrap(), &earlier));
-        assert!(queue.pop(false, 1, false).is_none());
+        assert!(Arc::ptr_eq(&queue.pop(0, false, 1, false).unwrap(), &earlier));
+        assert!(queue.pop(0, false, 1, false).is_none());
     }
 
     #[test]
@@ -1307,16 +1395,16 @@ mod tests {
         assert_eq!(queue.push_as(&quick, EARLY, false), Some(true));
         // The quick one first, then one long one at a time; one a draw asks
         // for waits for nobody.
-        assert!(Arc::ptr_eq(&queue.pop(false, 1, false).unwrap(), &quick));
-        assert!(Arc::ptr_eq(&queue.pop(false, 1, false).unwrap(), &long));
-        assert!(queue.pop(false, 1, false).is_none());
+        assert!(Arc::ptr_eq(&queue.pop(0, false, 1, false).unwrap(), &quick));
+        assert!(Arc::ptr_eq(&queue.pop(0, false, 1, false).unwrap(), &long));
+        assert!(queue.pop(0, false, 1, false).is_none());
         assert_eq!(queue.push_as(&asked, REQUESTED, true), Some(false));
-        assert!(Arc::ptr_eq(&queue.pop(false, 1, false).unwrap(), &asked));
+        assert!(Arc::ptr_eq(&queue.pop(0, false, 1, false).unwrap(), &asked));
         assert!(!asked.was_slow.load(Ordering::Relaxed));
-        assert!(queue.pop(false, 1, false).is_none());
+        assert!(queue.pop(0, false, 1, false).is_none());
         queue.slow_now -= 1;
-        assert!(Arc::ptr_eq(&queue.pop(false, 1, false).unwrap(), &longer));
-        assert!(queue.pop(false, 1, false).is_none());
+        assert!(Arc::ptr_eq(&queue.pop(0, false, 1, false).unwrap(), &longer));
+        assert!(queue.pop(0, false, 1, false).is_none());
     }
 
     /// Passes over the screen go before all others, and workers of their own
@@ -1332,8 +1420,8 @@ mod tests {
         let mut queue = Queue::new();
         assert_eq!(queue.push(&world, REQUESTED), Some(true));
         assert_eq!(queue.push(&screen, REQUESTED), Some(true));
-        assert!(Arc::ptr_eq(&queue.pop(true, 1, false).unwrap(), &screen));
-        assert!(queue.pop(true, 1, false).is_none());
-        assert!(Arc::ptr_eq(&queue.pop(false, 1, false).unwrap(), &world));
+        assert!(Arc::ptr_eq(&queue.pop(0, true, 1, false).unwrap(), &screen));
+        assert!(queue.pop(0, true, 1, false).is_none());
+        assert!(Arc::ptr_eq(&queue.pop(0, false, 1, false).unwrap(), &world));
     }
 }

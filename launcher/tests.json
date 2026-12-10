@@ -165,6 +165,14 @@
         "settings": {
           "more": "VICTORY_CARD_COMPARE_RUNS=1"
         }
+      },
+      {
+        "id": "keep-wave-skips",
+        "title": "Test 18 · Keep shadow and water skips on NVIDIA",
+        "instructions": "NVIDIA only. Prepare graphics again first, because this test translates some compute shaders differently. Repeat the warmed Test 2 route in daylight with long shadows, then near and under water. Check shadows, water, particles and lighting for flicker, missing pieces or freezes. Save both reports to compare GPU time and frame times.",
+        "settings": {
+          "more": "VICTORY_WAVE_KEEP_SKIPS=1"
+        }
       }
     ]
   },
