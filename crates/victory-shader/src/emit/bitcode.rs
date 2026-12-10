@@ -395,6 +395,56 @@ impl Module {
     /// every branch to `c` now goes to; `c` keeps its terminator, if it has one, and grows on
     /// from empty. The new block has no terminator yet: code put between it and `c` then runs
     /// after what `c` held and before what is added to it.
+    /// The pixel-input reads left in the module (`loadInput`, `attributeAtVertex`,
+    /// `evalSnapped`, `evalSampleIndex`, `evalCentroid`): the columns read of each input
+    /// element by id, relative to its first column. `None` when an element or column is
+    /// not a constant (then nothing about the inputs may be changed).
+    pub(crate) fn input_reads(&self, elements: usize) -> Option<Vec<u8>> {
+        let mut used = vec![0u8; elements];
+        for i in self.blocks.iter().flat_map(|b| b.phis.iter().chain(&b.body)) {
+            let Op::Call(f, args) = &self.insts[*i as usize].op else { continue };
+            if !self.funcs.get(*f as usize).is_some_and(|f| f.name.starts_with("dx.op.")) {
+                continue;
+            }
+            let Some((_, op)) = args.first().and_then(|&v| self.int_k(v)) else { continue };
+            if !matches!(op, 4 | 87 | 88 | 89 | 137) {
+                continue;
+            }
+            let id = args.get(1).and_then(|&v| self.int_k(v))?.1 as usize;
+            let col = args.get(3).and_then(|&v| self.int_k(v))?.1;
+            if col >= 8 {
+                return None;
+            }
+            *used.get_mut(id)? |= 1 << col;
+        }
+        Some(used)
+    }
+
+    /// Renumbers the pixel-input reads [`Self::input_reads`] found: element `id` becomes
+    /// `map[id].0` and its columns move down by `map[id].1`.
+    pub(crate) fn remap_inputs(&mut self, map: &[(u32, u8)]) {
+        for b in 0..self.blocks.len() {
+            for k in 0..self.blocks[b].body.len() {
+                let i = self.blocks[b].body[k] as usize;
+                let Op::Call(f, args) = &self.insts[i].op else { continue };
+                if !self.funcs.get(*f as usize).is_some_and(|f| f.name.starts_with("dx.op.")) {
+                    continue;
+                }
+                let Some((_, op)) = args.first().and_then(|&v| self.int_k(v)) else { continue };
+                if !matches!(op, 4 | 87 | 88 | 89 | 137) {
+                    continue;
+                }
+                let (Some((_, id)), Some((_, col))) = (self.int_k(args[1]), self.int_k(args[3])) else { continue };
+                let Some(&(to, shift)) = map.get(id as usize) else { continue };
+                let (id, col) = (self.i32(to), self.i8(col as u8 - shift));
+                if let Op::Call(_, args) = &mut self.insts[i].op {
+                    args[1] = id;
+                    args[3] = col;
+                }
+            }
+        }
+    }
+
     pub fn split_off_front(&mut self, c: usize) -> usize {
         let front = self.new_block();
         let phis = std::mem::take(&mut self.blocks[c].phis);

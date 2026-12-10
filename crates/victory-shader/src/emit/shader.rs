@@ -603,6 +603,48 @@ impl Shader {
     }
 
     /// The finished container.
+    /// See the call in [`Self::finish`]. Only arbitrary inputs with a register change: one
+    /// nothing reads is left out, and a 32-bit one is narrowed to the columns read. A 16-bit
+    /// one that is read stays whole (two of them can share the stage before's dwords);
+    /// system values and a program with a read it cannot follow stay as they are.
+    fn narrow_inputs(&mut self) {
+        let Some(used) = self.m.input_reads(self.inputs.len()) else { return };
+        let movable = |e: &SigElement, read: u8| e.kind == 0 && e.row.is_some() && (!e.half || read == 0);
+        let mut map = Vec::with_capacity(self.inputs.len());
+        let mut kept = Vec::with_capacity(self.inputs.len());
+        let mut changed = false;
+        for (e, &read) in self.inputs.iter().zip(&used) {
+            let mut e = e.clone();
+            if !movable(&e, read) || read == 0 && e.cols == 0 {
+                map.push((kept.len() as u32, 0));
+                kept.push(e);
+                continue;
+            }
+            if read == 0 {
+                map.push((u32::MAX, 0));
+                changed = true;
+                continue;
+            }
+            let (first, end) = (read.trailing_zeros() as u8, 8 - read.leading_zeros() as u8);
+            if end > e.cols {
+                // A read past what is declared: leave everything as it is.
+                return;
+            }
+            if (first, end) != (0, e.cols) {
+                e.col += first;
+                e.cols = end - first;
+                changed = true;
+            }
+            e.usage = read >> first;
+            map.push((kept.len() as u32, first));
+            kept.push(e);
+        }
+        if changed {
+            self.m.remap_inputs(&map);
+            self.inputs = kept;
+        }
+    }
+
     pub fn finish(mut self) -> Vec<u8> {
         if self.pixel {
             // Reading a per-vertex value with attributeAtVertex needs a
@@ -647,6 +689,14 @@ impl Shader {
                     self.flags &= !flag;
                 }
             }
+        }
+        // A pixel program declares only the inputs its code still reads after the clean-up,
+        // each from its first to its last column read: the stage before need not write the
+        // rest. A mesh stage at D3D12's 32 KiB of outputs is cut to what the pixel stage
+        // declares (`mesh_keep_for`); the ped fire prepass read none of TEXCOORD8 and only
+        // .w of TEXCOORD1, and its six mesh stages stayed 512 bytes over until this.
+        if self.pixel {
+            self.narrow_inputs();
         }
         // Unordered views outside pixel and compute programs (memory by
         // address), as DXC counts them: ranges declared below, not views

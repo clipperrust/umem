@@ -3346,7 +3346,7 @@ mod barycentric_tests {
     }
 
     #[test]
-    fn an_unused_packed_input_matches_its_provoking_vertex_sibling() {
+    fn an_unread_packed_input_is_left_out_and_its_sibling_narrowed() {
         let [e0, e1] = exp_mrt0(3);
         // v_interp_mov_f32 v3, p0, attr0.z followed by exp mrt0.
         let words = [0xC80E_0202, e0, e1, 0xBF81_0000];
@@ -3355,13 +3355,15 @@ mod barycentric_tests {
         let shader = pixel_with_inputs(&words, PERSP_CENTER, &[xy, zw]).unwrap();
         let c = Container::parse(&shader.dxil).unwrap();
         let psv = c.part(FourCC::PSV0).unwrap().data;
-        // NORMAL is declared from z up to what is read (z alone).
-        for columns in [0x42, 0x61] {
-            let record = [1, 0, columns, 0, 3, 1];
-            assert!(psv.windows(record.len()).any(|w| w == record));
-        }
+        // TEXCOORD, which nothing reads, is not declared; NORMAL is declared from z up to
+        // what is read (z alone).
+        let record = [1, 0, 0x61, 0, 3, 1];
+        assert!(psv.windows(record.len()).any(|w| w == record));
+        let unread = [1, 0, 0x42, 0, 3, 1];
+        assert!(!psv.windows(unread.len()).any(|w| w == unread));
         let inputs = c.part(FourCC::ISG1).unwrap().data;
-        assert_eq!((inputs[8 + 25], inputs[8 + 32 + 25]), (0, 4));
+        assert_eq!(u32::from_le_bytes(inputs[0..4].try_into().unwrap()), 1);
+        assert_eq!(inputs[8 + 25], 4);
         validate(&shader);
     }
 
@@ -3429,7 +3431,8 @@ mod barycentric_tests {
         // Only y and z (I and J) are read.
         let isg1 = Container::parse(&shader.dxil).unwrap();
         let isg1 = isg1.part(FourCC::ISG1).unwrap().data;
-        let rw: Vec<u8> = (0..2).map(|k| isg1[8 + 32 * k + 25]).collect();
+        let count = u32::from_le_bytes(isg1[0..4].try_into().unwrap()) as usize;
+        let rw: Vec<u8> = (0..count).map(|k| isg1[8 + 32 * k + 25]).collect();
         assert!(rw.contains(&0b110), "{rw:?}");
         validate(&shader);
     }
