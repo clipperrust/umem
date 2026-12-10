@@ -642,7 +642,8 @@ struct Scheduler {
 
 /// Priority weights per class (low, normal, high and real-time), as the
 /// console's: about 10x per level, counted against request sizes.
-const COST: [u64; 3] = [100, 10, 1];
+const PRIORITY_CLASSES: usize = 4;
+const COST: [u64; PRIORITY_CLASSES] = [1000, 100, 10, 1];
 /// The console's default staging buffer.
 const STAGING: u64 = 32 << 20;
 
@@ -662,9 +663,9 @@ struct Lanes {
     /// Weighted round robin: each class's virtual time (bytes × cost), and
     /// the time of the last start; within a class, the lane clock of the
     /// last start.
-    clock: [u64; 3],
+    clock: [u64; PRIORITY_CLASSES],
     now: u64,
-    lane_now: [u64; 3],
+    lane_now: [u64; PRIORITY_CLASSES],
     /// Since the last debug summary: requests, bytes written, time spent
     /// running them.
     done: (u64, u64, std::time::Duration),
@@ -704,6 +705,7 @@ struct Job {
     lane: u64,
     seq: u64,
     request: Request,
+    file: Option<FileReference>,
     note: Note,
     staging: u64,
 }
@@ -731,9 +733,9 @@ fn scheduler() -> Option<&'static Scheduler> {
                         .then(Admission::default),
                     staging_peak: 0,
                     starved: false,
-                    clock: [0; 3],
+                    clock: [0; PRIORITY_CLASSES],
                     now: 0,
-                    lane_now: [0; 3],
+                    lane_now: [0; PRIORITY_CLASSES],
                     done: Default::default(),
                     peak_request_us: 0,
                     peak_queue_us: 0,
@@ -895,7 +897,7 @@ pub(crate) mod stream_log {
 fn work(scheduler: &'static Scheduler) {
     let mut lanes = scheduler.lock();
     loop {
-        let Some(job) = lanes.start() else {
+        let Some(mut job) = lanes.start() else {
             lanes = scheduler.work.wait(lanes).unwrap_or_else(|e| e.into_inner());
             continue;
         };
@@ -910,6 +912,8 @@ fn work(scheduler: &'static Scheduler) {
         if let Some(traced) = traced {
             traced.end(&job, &result);
         }
+        // Release the file before status completion wakes the title.
+        drop(job.file.take());
         lanes = scheduler.lock();
         lanes.finish(&job, result);
         lanes.count(&job, started);
@@ -1017,7 +1021,7 @@ impl Lanes {
             return None;
         };
         let lane = self.lanes.get_mut(&id)?;
-        let (seq, Read { request, note }) = lane.reads.pop_front()?;
+        let (seq, Read { request, file, note }) = lane.reads.pop_front()?;
         let class = lane.class;
         lane.running.insert(seq);
         self.staged += staging;
@@ -1035,6 +1039,7 @@ impl Lanes {
             lane: id,
             seq,
             request,
+            file,
             note,
             staging,
         })
@@ -1091,7 +1096,7 @@ impl Lanes {
 impl Lane {
     fn new(priority: i8, capacity: u16) -> Lane {
         Lane {
-            class: priority.clamp(-1, 1).wrapping_add(1) as usize,
+            class: (priority.clamp(-1, 2) + 1) as usize,
             capacity: usize::from(capacity),
             clock: 0,
             unsubmitted: Vec::new(),
@@ -1222,6 +1227,7 @@ const ZLIB: u64 = 1;
 const BCPACK: u64 = 0xf << 1;
 const PAGE_DESTINATION: u64 = 1 << 21;
 const MEMORY_SOURCE: u64 = 1 << 22;
+const SUPPORTED_OPTIONS: u64 = ZLIB | BCPACK | PAGE_DESTINATION | MEMORY_SOURCE;
 // Bits 5-20 select a further transform, bit 23 a source in physical pages;
 // The title's packages need neither, so requests with them fail.
 
@@ -1233,10 +1239,30 @@ enum Command {
 }
 
 /// An enqueued request, and what the trace knows of it.
-#[derive(Clone, Copy)]
 struct Read {
     request: Request,
+    file: Option<FileReference>,
     note: Note,
+}
+
+/// Keeps a file source alive from enqueue to completion or cancellation.
+struct FileReference(std::ptr::NonNull<Instance<File>>);
+
+impl FileReference {
+    fn retain(request: &Request) -> Option<Self> {
+        if request.options & (!SUPPORTED_OPTIONS | MEMORY_SOURCE) != 0 {
+            return None;
+        }
+        let file = std::ptr::NonNull::new(request.source.cast_mut().cast::<Instance<File>>())?;
+        add_ref_instance(file.as_ptr());
+        Some(Self(file))
+    }
+}
+
+impl Drop for FileReference {
+    fn drop(&mut self) {
+        release(self.0.as_ptr());
+    }
 }
 
 /// The streaming trace (`VICTORY_DSTORAGE_TRACE`): 0 or unset: off; 1: a
@@ -1468,7 +1494,8 @@ extern "system" fn enqueue_request(this: QueueRef, request: *const Request) {
         return;
     };
     let note = Note::enqueued(&request);
-    queue(this, Command::Read(Read { request, note }));
+    let file = FileReference::retain(&request);
+    queue(this, Command::Read(Read { request, file, note }));
 }
 
 extern "system" fn enqueue_status(this: QueueRef, array: Array, index: u32) {
@@ -1587,7 +1614,7 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
         );
         hr
     };
-    if options & !(ZLIB | BCPACK | PAGE_DESTINATION | MEMORY_SOURCE) != 0 {
+    if options & !SUPPORTED_OPTIONS != 0 {
         return Err(fail(E_NOTIMPL, "unsupported options"));
     }
     if request.source.is_null() || request.destination.is_null() {
@@ -2195,6 +2222,40 @@ mod tests {
         (dir, file)
     }
 
+    #[test]
+    fn queued_read_keeps_file_alive_after_title_releases_it() {
+        let bytes = [1u8, 2, 3, 4];
+        let (dir, file) = file_with(&bytes);
+        let queue = new_queue(0);
+        let status = status_array(1);
+        let mut output = [0u8; 4];
+        let read = request(0, output.as_mut_ptr().cast(), output.len(), file, 0, bytes.len());
+        enqueue(queue, &read);
+        assert_eq!(release(file.cast::<Instance<File>>()), 1);
+        enqueue_status(queue, status, 0);
+        void(queue, 0x30);
+        assert_eq!(wait(status, 0), S_OK);
+        assert_eq!(output, bytes);
+        std::fs::remove_file(dir.path().join("data.bin")).unwrap();
+        release(status.cast::<Instance<StatusArray>>());
+        release(queue.cast::<Instance<Queue>>());
+    }
+
+    #[test]
+    fn closing_queue_releases_unsubmitted_scatter_file_read() {
+        let (_dir, file) = file_with(&[1, 2, 3, 4]);
+        let queue = new_queue(0);
+        let read = request(PAGE_DESTINATION, std::ptr::null_mut(), 4, file, 0, 4);
+        enqueue(queue, &read);
+        // SAFETY: the title still owns the reference returned by open.
+        let refs = &unsafe { &*file.cast::<Instance<File>>() }.refs;
+        assert_eq!(refs.load(Ordering::Relaxed), 2);
+        void(queue, 0x40);
+        assert_eq!(refs.load(Ordering::Relaxed), 1);
+        release(queue.cast::<Instance<Queue>>());
+        release(file.cast::<Instance<File>>());
+    }
+
     fn pattern(n: usize) -> Vec<u8> {
         (0..n).map(|i| (i * 7 + i / 251) as u8).collect()
     }
@@ -2524,9 +2585,9 @@ mod tests {
             admission: None,
             staging_peak: 0,
             starved: false,
-            clock: [0; 3],
+            clock: [0; PRIORITY_CLASSES],
             now: 0,
-            lane_now: [0; 3],
+            lane_now: [0; PRIORITY_CLASSES],
             done: Default::default(),
             peak_request_us: 0,
             peak_queue_us: 0,
@@ -2542,31 +2603,28 @@ mod tests {
         (r.destination_size, r.source_size) = (size, size);
         let lane = lanes.lanes.get_mut(&id).unwrap();
         let note = Note::default();
-        lane.unsubmitted.push(Command::Read(Read { request: r, note }));
+        lane.unsubmitted.push(Command::Read(Read { request: r, file: None, note }));
     }
 
     #[test]
     fn priorities_share_by_bytes_about_tenfold() {
         let mut l = lanes(STAGING);
-        l.lanes.insert(0, Lane::new(0, 4096));
-        l.lanes.insert(1, Lane::new(1, 4096));
-        l.lanes.insert(2, Lane::new(2, 4096)); // real-time: as high
-        for _ in 0..400 {
-            for id in 0..3 {
+        for priority in -1..=2 {
+            l.lanes.insert((priority + 1) as u64, Lane::new(priority, 4096));
+        }
+        for _ in 0..1100 {
+            for id in 0..4 {
                 read(&mut l, id, 0, 4096);
             }
         }
-        (0..3).for_each(|id| l.submit(id, false));
-        let mut started = [0u32; 3];
-        for _ in 0..330 {
+        (0..4).for_each(|id| l.submit(id, false));
+        let mut started = [0u32; PRIORITY_CLASSES];
+        for _ in 0..1111 {
             let job = l.start().unwrap();
             started[job.lane as usize] += 1;
             l.finish(&job, Ok(()));
         }
-        // Normal gets about a tenth of what high and real-time get together.
-        assert_eq!(started[1] + started[2], 300, "{started:?}");
-        assert_eq!(started[0], 30, "{started:?}");
-        assert!(started[1].abs_diff(started[2]) <= 1, "{started:?}");
+        assert_eq!(started, [1, 10, 100, 1000]);
     }
 
     #[test]

@@ -152,6 +152,9 @@ fn f32_to_half(v: f32) -> u16 {
     let sign = ((bits >> 16) & 0x8000) as u16;
     let exp = ((bits >> 23) & 0xff) as i32 - 127 + 15;
     let man = bits & 0x7f_ffff;
+    if (bits >> 23) & 0xff == 0xff && man != 0 {
+        return sign | 0x7e00;
+    }
     if exp >= 31 {
         return sign | 0x7c00; // too large: infinity
     }
@@ -170,15 +173,27 @@ fn f32_to_half(v: f32) -> u16 {
         let m = q + u32::from(r > halfway || (r == halfway && (q & 1) != 0));
         return sign | m as u16;
     }
-    // Rounded to nearest: a carry out of the mantissa is added into the
-    // exponent (`2 - 2^-12` is 2.0); at most it reaches infinity, 0x7c00.
+    // Round to nearest, ties to even. A carry can advance the exponent.
     let half = (exp as u32) << 10;
-    sign | (half + ((man + 0x1000) >> 13)) as u16
+    let (q, r) = (man >> 13, man & 0x1fff);
+    let up = u32::from(r > 0x1000 || (r == 0x1000 && q & 1 != 0));
+    sign | (half + q + up) as u16
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn half_conversion_rounds_ties_even_and_preserves_nan() {
+        assert_eq!(f32_to_half(1.0 + 2f32.powi(-11)), 0x3c00);
+        assert_eq!(f32_to_half(1.0 + 3.0 * 2f32.powi(-11)), 0x3c02);
+        assert_eq!(f32_to_half(1.0 + 2f32.powi(-11) + 2f32.powi(-20)), 0x3c01);
+        assert_eq!(f32_to_half(2.0 - 2f32.powi(-12)), 0x4000);
+        assert_eq!(f32_to_half(65520.0), 0x7c00);
+        assert!(half_to_f32(f32_to_half(f32::NAN)).is_nan());
+        assert_eq!(f32_to_half(f32::NEG_INFINITY), 0xfc00);
+    }
 
     /// A rectangle of float2 positions and RGBA8 colors, given as top
     /// left, bottom left, bottom right: the fourth corner completes the

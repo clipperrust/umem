@@ -810,8 +810,8 @@ struct Structure {
     /// names it. `None` in a slab or a block made whole.
     span: Option<Arc<Span>>,
     top: bool,
-    /// Built with `ALLOW_UPDATE`.
-    updatable: bool,
+    /// Build flags and input layout that an in-place update must preserve.
+    layout: BuildLayout,
     /// A top level: the bottom levels alive when it was built (what its instances may name).
     holds: Option<Arc<Holds>>,
     /// A bottom level's copy of its positions, a top level's instance
@@ -1950,6 +1950,7 @@ struct Job {
     top: bool,
     flags: u32,
     count: u32,
+    layout_signature: u64,
     /// Bottom level: the geometry descriptions (host addresses).
     geometries: Vec<D3D12_RAYTRACING_GEOMETRY_DESC>,
     /// Bottom level: packed index buffers to decode (geometry, source, triangles, corner swap).
@@ -2019,12 +2020,16 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
             // input"), not a full build's: the title updates a compacted structure in the range
             // it allocated at the compacted size. An update with no structure to update is made
             // a full build ([`record_jobs`]) and needs a full build's.
-            let standing = (job.flags & 0x20 != 0)
-                .then(|| map().as_ref().and_then(|m| m.get(&dest)).filter(|s| s.top == job.top && s.updatable).map(|s| s.size))
+            let standing = (job.flags & PERFORM_UPDATE != 0)
+                .then(|| {
+                    map().as_ref().and_then(|m| m.get(&dest))
+                        .filter(|s| s.gpu == dest && s.layout.permits_update(job.flags, job.layout_signature))
+                        .map(|s| s.size)
+                })
                 .flatten();
             let (need, what) = match standing {
                 Some(size) => (size, "an update"),
-                None if job.flags & 0x20 != 0 => (job.info.ResultDataMaxSizeInBytes, "an update with no structure, a full build"),
+                None if job.flags & PERFORM_UPDATE != 0 => (job.info.ResultDataMaxSizeInBytes, "an update without a compatible structure, a full build"),
                 None => (job.info.ResultDataMaxSizeInBytes, "a build"),
             };
             let Some((block, span)) = placed(dest, need, what) else { continue };
@@ -2140,7 +2145,7 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
         #[cfg(not(feature = "diagnostics"))]
         let _ = i;
         if let Some(mut job) = job(dest, d + 8) {
-            job.flags &= !0x20;
+            job.flags &= !PERFORM_UPDATE;
             size_job(ready, &mut job);
             #[cfg(feature = "diagnostics")]
             leaf_flags(&job, d, cpu as u64, i);
@@ -2211,9 +2216,10 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         // update needs while ALLOW_UPDATE is set, and an update's output needs its input's
         // bytes: the title updates it in place, in the range of the compacted size) and is not
         // compacted again; a clone keeps the source's flags and compacted size.
-        let (updatable, compactable, compacted, updated) = match compact {
-            Some(_) => (from.updatable, false, None, None),
-            None => (from.updatable, from.compactable, from.compacted.clone(), from.updated.clone()),
+        let layout = from.layout;
+        let (compactable, compacted, updated) = match compact {
+            Some(_) => (false, None, None),
+            None => (from.compactable, from.compacted.clone(), from.updated.clone()),
         };
         if let Some(n) = compact {
             C[C_COMPACTED].fetch_add(1, Ordering::Relaxed);
@@ -2282,7 +2288,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 lease: None,
                 span,
                 top,
-                updatable,
+                layout,
                 holds,
                 range,
                 ranges,
@@ -2328,6 +2334,7 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
         top,
         flags,
         count,
+        layout_signature: 0,
         geometries: Vec::new(),
         decodes: Vec::new(),
         positions: Vec::new(),
@@ -2417,8 +2424,9 @@ fn size_job(ready: &Ready, job: &mut Job) {
     for g in job.positions.iter().map(|p| p.0) {
         geometries[g].Anonymous.Triangles.VertexBuffer.StartAddress = stand_in;
     }
+    job.layout_signature = geometry_signature(job.top, job.count, &geometries);
     let instances = if job.top && job.count > 0 { stand_in } else { 0 };
-    let inputs = host_inputs(job.top, job.flags & !0x20, job.count, &geometries, instances);
+    let inputs = host_inputs(job.top, job.flags & !PERFORM_UPDATE, job.count, &geometries, instances);
     // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
     unsafe { ready.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut job.info) };
 }
@@ -3016,9 +3024,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     }
     // The builds.
     let mut descs = Vec::new();
-    // Each build's scratch: the title's (a host address) or a range of the layer's buffer (an
-    // offset in it, for a rehydrate).
-    let mut scratch_at: Vec<Result<u64, u64>> = Vec::new();
+    // Scratch location (title GPU address or layer buffer offset), scratch bytes and
+    // destination bytes, in build order.
+    let mut build_ranges = Vec::new();
     let mut scratch_len = 0u64;
     // The bottom levels' copies to write (job, range).
     let mut writes: Vec<(usize, Arc<Range>)> = Vec::new();
@@ -3046,25 +3054,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 map().as_mut().and_then(|m| gone(m, job.dest));
                 continue;
             }
-            // The structure mapped there now (its level, whether it takes updates, its size,
-            // buffer and address, its range of a slab): the map is not locked over the host's
-            // calls below.
-            let mapped = map()
-                .as_ref()
-                .and_then(|m| m.get(&job.dest))
-                .map(|s| (s.top, s.updatable, s.size, s.resource.clone(), s.gpu, s.lease.clone()));
-            let mut flags = job.flags;
-            let update = flags & 0x20 != 0;
-            if update && !mapped.as_ref().is_some_and(|s| s.0 == job.top && s.1) {
-                C[C_UPDATE_WITHOUT].fetch_add(1, Ordering::Relaxed);
-                flags &= !0x20;
-            }
-            // SAFETY: a live buffer.
-            let instance_descs = instances.map_or(0, |t| unsafe { t.1.GetGPUVirtualAddress() });
-            let inputs = host_inputs(job.top, flags, job.count, &job.geometries, instance_descs);
             let info = job.info;
-            let updating = flags & 0x20 != 0;
-            let compactable = flags & ALLOW_COMPACTION != 0;
             // (buffer, address, the structure's range of a slab) it is built into. One the
             // title allocated: at its destination, in its block ([`placed`]), the console's
             // structure the same bytes; an update is in place there. A rehydrate's (a prebuilt
@@ -3073,14 +3063,16 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             // a new range, and the mapped one's goes back when the new one replaces it.
             let placed = match &job.block {
                 Some(block) => Some((block.clone(), job.dest, None)),
-                None => match mapped.filter(|s| s.0 == job.top && s.2 >= info.ResultDataMaxSizeInBytes && s.5.is_some()) {
-                    Some(s) => {
+                None => {
+                    let standing = map().as_ref().and_then(|m| m.get(&job.dest))
+                        .filter(|s| s.top == job.top && s.size >= info.ResultDataMaxSizeInBytes)
+                        .and_then(|s| Some((s.resource.clone(), s.gpu, Some(s.lease.clone()?))));
+                    if standing.is_some() {
                         C[C_IN_PLACE].fetch_add(1, Ordering::Relaxed);
-                        Some((s.3, s.4, s.5))
                     }
-                    None => Lease::take(info.ResultDataMaxSizeInBytes)
-                        .map(|l| (l.resource.clone(), l.gpu, Some(Arc::new(l)))),
-                },
+                    standing.or_else(|| Lease::take(info.ResultDataMaxSizeInBytes)
+                        .map(|l| (l.resource.clone(), l.gpu, Some(Arc::new(l)))))
+                }
             };
             let mut m = map();
             let m = m.get_or_insert_with(BTreeMap::new);
@@ -3088,6 +3080,21 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 gone(m, job.dest);
                 continue;
             };
+            let mut flags = job.flags;
+            if flags & PERFORM_UPDATE != 0
+                && !m.get(&job.dest).is_some_and(|s| {
+                    s.gpu == gpu && s.resource == resource
+                        && s.layout.permits_update(flags, job.layout_signature)
+                })
+            {
+                C[C_UPDATE_WITHOUT].fetch_add(1, Ordering::Relaxed);
+                flags &= !PERFORM_UPDATE;
+            }
+            let updating = flags & PERFORM_UPDATE != 0;
+            let compactable = flags & ALLOW_COMPACTION != 0;
+            // SAFETY: a live buffer.
+            let instance_descs = instances.map_or(0, |t| unsafe { t.1.GetGPUVirtualAddress() });
+            let inputs = host_inputs(job.top, flags, job.count, &job.geometries, instance_descs);
             // In a reserved block the build writes only bytes its span was taken for at the call
             // ([`built`]): an update the structure there no longer takes is a full build here,
             // larger than the standing structure the span covers, and is refused as a structure
@@ -3102,7 +3109,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 }
             }
             let need = if updating { info.UpdateScratchDataSizeInBytes } else { info.ScratchDataSizeInBytes };
-            match job.scratch {
+            let scratch_at = match job.scratch {
                 // (an update the layer makes a full build needs the full build's scratch, more
                 // than the title gave it)
                 Some((_, range)) if need > range => {
@@ -3110,18 +3117,20 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     gone(m, job.dest);
                     continue;
                 }
-                Some((at, _)) => scratch_at.push(Ok(at)),
+                Some((at, _)) => Ok(at),
                 None => {
-                    scratch_at.push(Err(scratch_len));
+                    let offset = scratch_len;
                     scratch_len += need.max(1).next_multiple_of(256);
+                    Err(offset)
                 }
-            }
+            };
             // (a range of a slab keeps its size; an update keeps the structure's)
             let size = match &lease {
                 Some(l) => l.len,
                 None if updating => m.get(&job.dest).map_or(info.ResultDataMaxSizeInBytes, |s| s.size),
                 None => info.ResultDataMaxSizeInBytes,
             };
+            build_ranges.push((scratch_at, need, size));
             l.keep(&resource);
             let span = job.span.as_ref().map(|s| s.0.clone());
             keep_span(l, &span);
@@ -3191,7 +3200,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     lease,
                     span,
                     top: job.top,
-                    updatable: flags & 0x1 != 0,
+                    layout: BuildLayout::new(flags, job.layout_signature),
                     holds,
                     range,
                     ranges,
@@ -3226,10 +3235,10 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     builds.truncate(KEPT_BUILDS);
                 });
             } else {
-                let how = match (rehydrate, updating, job.flags & 0x20 != 0) {
+                let how = match (rehydrate, updating, job.flags & PERFORM_UPDATE != 0) {
                     (true, ..) => "rehydrated",
                     (_, true, _) => "updated",
-                    (_, false, true) => "built (an update without a structure)",
+                    (_, false, true) => "built (an update without a compatible structure)",
                     _ => "built",
                 };
                 let geometries = job
@@ -3297,11 +3306,20 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     unsafe {
         // (the post-build buffer's GPU address: a live buffer)
         let post_gpu = post.as_ref().map_or(0, |p| p.resource.GetGPUVirtualAddress());
-        for ((desc, _, slot), at) in descs.iter_mut().zip(&scratch_at) {
-            desc.ScratchAccelerationStructureData = match *at {
+        let mut writes = BuildWrites::default();
+        for ((desc, _, slot), (at, scratch_bytes, dest_bytes)) in descs.iter_mut().zip(build_ranges) {
+            let scratch = match at {
                 Ok(title) => title,
                 Err(offset) => base + offset,
             };
+            let dest = desc.DestAccelerationStructureData;
+            if writes.record(
+                scratch..scratch.saturating_add(scratch_bytes),
+                dest..dest.saturating_add(dest_bytes),
+            ) {
+                l4.ResourceBarrier(&[uav_barrier()]);
+            }
+            desc.ScratchAccelerationStructureData = scratch;
             let info = slot.map(|s| D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC {
                 DestBuffer: post_gpu + 8 * u64::from(s),
                 InfoType: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE,
@@ -3323,6 +3341,77 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
 
 /// D3D12's (and the title's build descriptions') `ALLOW_COMPACTION` build flag.
 const ALLOW_COMPACTION: u32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION.0 as u32;
+const ALLOW_UPDATE: u32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE.0 as u32;
+const PERFORM_UPDATE: u32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE.0 as u32;
+
+#[derive(Clone, Copy)]
+struct BuildLayout {
+    flags: u32,
+    signature: u64,
+}
+
+impl BuildLayout {
+    fn new(flags: u32, signature: u64) -> Self {
+        Self { flags: flags & !PERFORM_UPDATE, signature }
+    }
+
+    fn permits_update(self, flags: u32, signature: u64) -> bool {
+        self.flags & ALLOW_UPDATE != 0 && self.flags == flags & !PERFORM_UPDATE
+            && self.signature == signature
+    }
+}
+
+/// Signature of the constraints visible in the build descriptions. The title
+/// still supplies compatible index data for an update.
+fn geometry_signature(top: bool, count: u32, geometries: &[D3D12_RAYTRACING_GEOMETRY_DESC]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut signature = DefaultHasher::new();
+    top.hash(&mut signature);
+    if top {
+        count.hash(&mut signature);
+    } else {
+        geometries.len().hash(&mut signature);
+        for geometry in geometries {
+            geometry.Flags.0.hash(&mut signature);
+            // SAFETY: `geometry` builds only triangle descriptions.
+            let triangles = unsafe { geometry.Anonymous.Triangles };
+            triangles.VertexFormat.0.hash(&mut signature);
+            triangles.VertexCount.hash(&mut signature);
+            triangles.IndexFormat.0.hash(&mut signature);
+            triangles.IndexCount.hash(&mut signature);
+            (triangles.Transform3x4 != 0).hash(&mut signature);
+        }
+    }
+    signature.finish()
+}
+
+#[test]
+fn rt_updates_require_matching_build_flags_and_layout() {
+    let flags = ALLOW_UPDATE | ALLOW_COMPACTION;
+    let signature = geometry_signature(true, 4, &[]);
+    let layout = BuildLayout::new(flags, signature);
+    assert!(layout.permits_update(flags | PERFORM_UPDATE, signature));
+    assert!(!layout.permits_update(ALLOW_UPDATE | PERFORM_UPDATE, signature));
+    assert!(!layout.permits_update(flags | PERFORM_UPDATE, geometry_signature(true, 5, &[])));
+    assert!(!layout.permits_update(flags | PERFORM_UPDATE, geometry_signature(false, 4, &[])));
+    assert!(!BuildLayout::new(0, signature).permits_update(PERFORM_UPDATE, signature));
+
+    let shape = |transform, index_count| D3D12_RAYTRACING_GEOMETRY_DESC {
+        Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+        Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
+            Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
+                Transform3x4: transform,
+                IndexCount: index_count,
+                ..Default::default()
+            },
+        },
+        ..Default::default()
+    };
+    let triangle = |transform, index_count| geometry_signature(false, 1, &[shape(transform, index_count)]);
+    assert_eq!(triangle(256, 3), triangle(512, 3));
+    assert_ne!(triangle(256, 3), triangle(0, 3));
+    assert_ne!(triangle(256, 3), triangle(256, 6));
+}
 
 /// A [`PostBuild`] of `qwords` qwords, zeroed; `None` (counted: no buffer) when it cannot be
 /// made, and then the call's structures have no compacted size.
@@ -3559,6 +3648,46 @@ fn count_instances(described: &[[u32; 16]], table: &[u64], offsets: &[u32]) {
         let n = self::with(&ENDED, |e| unnamed.iter().filter(|a| e.contains_key(a)).count());
         C[C_NAMED_ENDED].fetch_add(n as u64, Ordering::Relaxed);
     }
+}
+
+/// Non-overlapping GPU address ranges written by builds since the last UAV barrier.
+#[derive(Default)]
+struct BuildWrites {
+    scratch: BTreeMap<u64, u64>,
+    dest: BTreeMap<u64, u64>,
+}
+
+impl BuildWrites {
+    fn record(&mut self, scratch: std::ops::Range<u64>, dest: std::ops::Range<u64>) -> bool {
+        let overlaps = |writes: &BTreeMap<_, _>, range: &std::ops::Range<u64>| {
+            !range.is_empty() && writes.range(..range.end).next_back().is_some_and(|(_, &end)| end > range.start)
+        };
+        let barrier = overlaps(&self.scratch, &scratch) || overlaps(&self.dest, &scratch)
+            || overlaps(&self.scratch, &dest) || overlaps(&self.dest, &dest);
+        if barrier {
+            self.scratch.clear();
+            self.dest.clear();
+        }
+        if !scratch.is_empty() {
+            self.scratch.insert(scratch.start, scratch.end);
+        }
+        if !dest.is_empty() {
+            self.dest.insert(dest.start, dest.end);
+        }
+        barrier
+    }
+}
+
+#[test]
+fn builds_barrier_on_overlapping_scratch_or_destination() {
+    let mut writes = BuildWrites::default();
+    assert!(!writes.record(0x1000..0x2000, 0x8000..0x9000));
+    assert!(!writes.record(0x2000..0x3000, 0x9000..0xa000));
+    assert!(writes.record(0x1800..0x2800, 0xa000..0xb000));
+    assert!(!writes.record(0x3000..0x4000, 0x8000..0x9000));
+    assert!(writes.record(0x4000..0x5000, 0x8800..0x9800));
+    assert!(writes.record(0x9000..0xa000, 0xb000..0xc000));
+    assert!(!writes.record(0x9000..0x9000, 0x4000..0x5000));
 }
 
 fn uav_barrier() -> D3D12_RESOURCE_BARRIER {
@@ -4640,7 +4769,7 @@ pub(crate) fn report(frames: f64) {
     tracing::debug!(
         "  host ray tracing (tier {}.{}), per frame: builds {:.2}, updates {:.2}, top-level builds \
          {:.2} (the table of the bottom levels made again {:.2} times), rehydrates {:.2}, copies {:.2}, rehydrates in the range of the structure they replace {:.2}, packed index buffers decoded {:.2}, quantised \
-         (format 16) geometries decoded {:.2} with {:.0} vertices; updates without a structure (full builds) {:.2}, \
+         (format 16) geometries decoded {:.2} with {:.0} vertices; updates without a compatible structure (full builds) {:.2}, \
          copies without a source {:.2}; refused: {}; instances naming no host structure {:.1}; structures alive \
          {alive} ({tops} top levels), {:.1} MB; the layer's scratch (rehydrates) at most {:.1} MB a call; frees {:.2} of a structure, {:.2} \
          of other memory; no buffer {:.2}, not one of our lists {:.2}; rehydrated leaves' opaque bit against \

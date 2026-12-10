@@ -13,7 +13,8 @@
 //! Names are exact: a version's `manifest` holds the container's name, its
 //! display name and the blob names (blob `i` is the file `i`), so case,
 //! characters the host forbids, reserved device names and length never
-//! reach a file name. A container's folder is its name made safe (and
+//! reach a file name. New versions also store a blob count to detect a
+//! manifest cut short at a name boundary. A container's folder is its name made safe (and
 //! shortened) plus a hash of the exact name, so names differing only in
 //! case get different folders. Offline there is no cloud copy, so nothing
 //! ever needs a sync.
@@ -65,6 +66,8 @@ const QUOTA: u64 = 256 << 20;
 /// What one update may write in all, as documented.
 const MAX_UPDATE: usize = 16 << 20;
 const MANIFEST: &str = "manifest";
+/// Blob count written before the manifest so a truncated tail is detectable.
+const BLOB_COUNT: &str = "blobs";
 /// Readable part of a container's folder name, at most.
 const READABLE: usize = 100;
 
@@ -198,6 +201,21 @@ fn load(dir: &Path) -> std::io::Result<Option<(String, String, Vec<String>)>> {
         return Ok(None);
     };
     let blobs = names.split_off(2);
+    match std::fs::read(dir.join(BLOB_COUNT)) {
+        Ok(count) if count == (blobs.len() as u32).to_le_bytes() => {}
+        Ok(_) => return Ok(None),
+        // Existing saves predate the count.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    for index in 0..blobs.len() {
+        match std::fs::metadata(dir.join(index.to_string())) {
+            Ok(file) if file.is_file() => {}
+            Ok(_) => return Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    }
     let [name, display] = <[String; 2]>::try_from(names).expect("two names, checked by the parser");
     Ok(Some((name, display, blobs)))
 }
@@ -300,6 +318,7 @@ fn commit(
         step();
     }
     let names: Vec<&str> = blobs.iter().map(|(n, _)| *n).collect();
+    write(staged.join(BLOB_COUNT), &(names.len() as u32).to_le_bytes())?;
     write(staged.join(MANIFEST), &manifest(name, display, &names))?;
     step();
     std::fs::rename(&staged, dir.join(format!("v{number}")))?;
@@ -1472,6 +1491,31 @@ mod tests {
             // Read again: the new version stays the container.
             assert_eq!(state(root), after, "{what}: second read");
         }
+    }
+
+    #[test]
+    fn incomplete_save_cannot_replace_a_complete_legacy_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let slot = container_dir(root, "Slot");
+        assert_eq!(update(root, "one", &[("a", Some("old a")), ("b", Some("old b"))]), S_OK);
+        std::fs::remove_file(slot.join("v1").join(BLOB_COUNT)).unwrap();
+
+        let newer = [("a", Source::Data(b"new a")), ("b", Source::Data(b"new b"))];
+        commit(&slot, 2, "Slot", "two", &newer).unwrap();
+        let v2 = slot.join("v2");
+        // This is a valid encoding for one blob, but v2 published two.
+        std::fs::write(v2.join(MANIFEST), manifest("Slot", "two", &["a"])).unwrap();
+        assert_eq!(state(root), old_state());
+        assert!(slot.join("v1").is_dir());
+
+        std::fs::write(v2.join(MANIFEST), manifest("Slot", "two", &["a", "b"])).unwrap();
+        std::fs::remove_file(v2.join("1")).unwrap();
+        assert_eq!(state(root), old_state());
+        assert!(slot.join("v1").is_dir());
+
+        commit(&slot, 3, "Slot", "empty", &[]).unwrap();
+        assert_eq!(state(root), Some(("empty".into(), Vec::new())));
     }
 
     /// With no readable version at all, reads and updates fail and nothing
