@@ -1606,6 +1606,11 @@ impl Staging {
                 "a sampled texture's memory is all zero (not streamed yet, or a failed BCPack read)"
             );
         }
+        static PREPARE_ARRAY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let mut prepared = (self.footprints.len() > (self.mips - self.first) as usize
+            && self.layout.desc.swizzle != victory_formats::texture::Swizzle::LINEAR
+            && *PREPARE_ARRAY.get_or_init(|| crate::switch::on("VICTORY_DETILE_ARRAY_PLAN")))
+            .then(|| self.layout.detiler());
         for (i, (footprint, &rows)) in self.footprints.iter().zip(&self.rows).enumerate() {
             let (mip, slice) = self.part(i);
             let f = footprint.Footprint;
@@ -1624,10 +1629,13 @@ impl Staging {
                 linear.fill(0);
                 continue;
             }
-            if let Err(e) =
-                self.layout
-                    .detile(tiled, mip, slice, linear, pitch, pitch * rows as usize)
-            {
+            let depth_pitch = pitch * rows as usize;
+            let result = if let Some(detiler) = &mut prepared {
+                detiler.detile(tiled, mip, slice, linear, pitch, depth_pitch)
+            } else {
+                self.layout.detile(tiled, mip, slice, linear, pitch, depth_pitch)
+            };
+            if let Err(e) = result {
                 tracing::warn!(?e, mip, slice, "texture not detiled");
                 return;
             }

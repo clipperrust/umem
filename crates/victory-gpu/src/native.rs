@@ -99,8 +99,9 @@ pub(crate) trait NativePass: Sync {
     fn name(&self) -> &'static str;
     /// The native recording of one call of the pass, whose first four
     /// integer arguments are `args` (the title's render context first): the
-    /// work, or `None` to let the title's function run as before.
-    fn record(&self, args: [u64; 4]) -> Option<Work>;
+    /// work and the live title list verified from that context, or `None`
+    /// to let the title's function run as before.
+    fn record(&self, args: [u64; 4]) -> Option<(This, Work)>;
 }
 
 /// The passes with a native recording. None yet.
@@ -123,6 +124,9 @@ thread_local! {
     /// none), and what was running before each pass began.
     static CURRENT: Cell<usize> = const { Cell::new(0) };
     static STACK: RefCell<Vec<(usize, std::time::Instant, usize)>> = const { RefCell::new(Vec::new()) };
+    // The pass that owned the current command on the title's recording thread.
+    #[cfg(feature = "diagnostics")]
+    static RECORDED: Cell<u8> = const { Cell::new(0) };
 }
 
 /// The hooks are placed on these sites, in this order (at most [`MOST`]).
@@ -149,10 +153,8 @@ pub fn enter(site: usize, back: usize, args: [u64; 4]) -> bool {
     if replaces(name)
         && let Some(pass) = PASSES.iter().find(|p| p.name() == name)
     {
-        let put = match (pass.record(args), crate::list::thin::recording_into()) {
-            (Some(work), Some(list)) => crate::list::thin::put_native(list, work),
-            _ => false,
-        };
+        let put = crate::list::thin::on()
+            && pass.record(args).is_some_and(|(list, work)| crate::list::thin::put_native(list, work));
         if put {
             counts[REPLACED].fetch_add(1, Relaxed);
             return true;
@@ -179,6 +181,36 @@ pub(crate) fn note(class: Class) {
     if at != 0 {
         COUNTS[at - 1][BY_CLASS + class as usize].fetch_add(1, Relaxed);
     }
+}
+
+/// Carries attribution across the title and translation threads. Zero is
+/// reserved for commands outside any hooked pass.
+#[cfg(feature = "diagnostics")]
+#[inline]
+pub(crate) fn recording_site(class: Class) -> u8 {
+    if matches!(class, Class::Draw | Class::Dispatch) {
+        CURRENT.get() as u8
+    } else {
+        0
+    }
+}
+
+#[cfg(feature = "diagnostics")]
+pub(crate) fn with_recorded_site<T>(site: u8, run: impl FnOnce() -> T) -> T {
+    struct Restore(u8);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RECORDED.set(self.0);
+        }
+    }
+    let _restore = Restore(RECORDED.replace(site));
+    run()
+}
+
+#[cfg(feature = "diagnostics")]
+pub(crate) fn recorded_name() -> Option<&'static str> {
+    let index = usize::from(RECORDED.get()).checked_sub(1)?;
+    NAMES.get()?.get(index).copied()
 }
 
 /// Runs native work on the layer's list `list` (`list::thin`).
@@ -236,6 +268,23 @@ mod tests {
         note(Class::Draw);
         assert!(!enter(inner, 0x2000, [0; 4]));
         note(Class::Dispatch);
+        #[cfg(feature = "diagnostics")]
+        {
+            let inner_site = recording_site(Class::Dispatch);
+            assert_eq!(usize::from(inner_site), inner + 1);
+            assert_eq!(recording_site(Class::State), 0);
+            assert!(recorded_name().is_none());
+            std::thread::spawn(move || {
+                assert_eq!(recording_site(Class::Dispatch), 0);
+                with_recorded_site(inner_site, || {
+                    assert_eq!(recorded_name(), Some("inner"));
+                    with_recorded_site((outer + 1) as u8, || assert_eq!(recorded_name(), Some("outer")));
+                    assert_eq!(recorded_name(), Some("inner"));
+                });
+                assert!(recorded_name().is_none());
+            }).join().unwrap();
+            assert!(recorded_name().is_none());
+        }
         assert_eq!(leave(inner), 0x2000);
         note(Class::Draw);
         assert_eq!(leave(outer), 0x1000);

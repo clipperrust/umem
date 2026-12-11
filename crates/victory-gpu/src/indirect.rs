@@ -533,7 +533,7 @@ fn clamp_into(
 ) -> bool {
     let before = list.indirect_state(dst);
     #[cfg(feature = "diagnostics")]
-    let pass = list.gpu_pass("bridge indirect clamp", || None);
+    let pass = list.gpu_pass("bridge indirect clamp", [0; 3], || None);
     let recorded = record_clamp_with(c, &list.list, (dst, before), budget, src, count, spec, flags);
     #[cfg(feature = "diagnostics")]
     drop(pass);
@@ -716,7 +716,7 @@ pub(crate) fn open_batch(
     #[cfg(feature = "diagnostics")]
     crate::copystat::add(crate::copystat::C::IndirectBounded, 1);
     #[cfg(feature = "diagnostics")]
-    let pass = list.gpu_pass("bridge batched indirect clamp", || None);
+    let pass = list.gpu_pass("bridge batched indirect clamp", [0; 3], || None);
     batch::record(c, &list.list, (&dst, before), budget, sources, jobs);
     #[cfg(feature = "diagnostics")]
     drop(pass);

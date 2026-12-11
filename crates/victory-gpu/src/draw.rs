@@ -3577,7 +3577,11 @@ impl State {
             None
         };
         #[cfg(feature = "diagnostics")]
-        let pass = list.gpu_pass("dispatch", || Some(&p.name));
+        let pass = list.gpu_pass("dispatch", [x, y, z], || Some(&p.name));
+        #[cfg(feature = "diagnostics")]
+        if let Some(pass) = &pass {
+            pass.describe_bindings(|| self.compute_binding_layout(p));
+        }
         // SAFETY: an open list with everything set.
         unsafe { list.list.Dispatch(x, y, z) };
         if let Some(buffer) = &scratch {
@@ -4434,7 +4438,7 @@ impl State {
                         once!(x, "a mesh dispatch of more groups than the host takes: cut");
                     }
                     #[cfg(feature = "diagnostics")]
-                    let pass = list.gpu_pass("mesh", || self.gpu_pass_shaders());
+                    let pass = list.gpu_pass("mesh", [x.min(65_535), 1, 1], || self.gpu_pass_shaders());
                     // SAFETY: an open list with everything set.
                     unsafe { l6.DispatchMesh(x.min(65_535), 1, 1) };
                     #[cfg(feature = "diagnostics")]
@@ -4912,6 +4916,37 @@ impl State {
         out
     }
 
+    /// How the title supplied each root and what the translated shader uses.
+    /// Values and addresses stay in the game process.
+    #[cfg(feature = "diagnostics")]
+    fn compute_binding_layout(&self, pipeline: &HostPipeline) -> String {
+        use std::fmt::Write as _;
+        let mut layout = String::new();
+        for (slot, root) in self.roots_ref(true).iter().enumerate() {
+            let _ = match root {
+                Root::Table(_) => write!(layout, " {slot}=table"),
+                Root::View(_) => write!(layout, " {slot}=view"),
+                Root::Constants(words) => write!(layout, " {slot}=constants[{}]", words.len()),
+                Root::None => continue,
+            };
+        }
+        for stage in &pipeline.stages {
+            let translated = stage.translated();
+            let _ = write!(layout, " {}:", stage.shader.hash);
+            for resource in translated.used.iter().take(32) {
+                let _ = write!(
+                    layout, " {:?}(slot {}, offset {}, register {}, {:?})",
+                    resource.kind, resource.slot, resource.table_offset_dwords,
+                    resource.lower_bound, resource.root,
+                );
+            }
+            if translated.used.len() > 32 {
+                let _ = write!(layout, " (+{} resources)", translated.used.len() - 32);
+            }
+        }
+        layout
+    }
+
     pub(crate) fn draw(
         &mut self,
         list: &HostList,
@@ -4938,7 +4973,7 @@ impl State {
             #[cfg(feature = "diagnostics")]
             list.note_op(|| self.op_text(format!("draw {count}x{instances}"), false));
             #[cfg(feature = "diagnostics")]
-            let pass = list.gpu_pass("draw", || self.gpu_pass_shaders());
+            let pass = list.gpu_pass("draw", [count, instances, 0], || self.gpu_pass_shaders());
             if crate::streamline::fg::capturing() && count == 3 && instances == 1 && self.depth == 0
                 && let [target] = self.targets.as_slice()
                 && let Some(pipeline) = crate::pipeline::host_pipeline(self.pipeline as This)
@@ -5077,7 +5112,7 @@ impl State {
             #[cfg(feature = "diagnostics")]
             list.note_op(|| self.op_text(format!("indexed {indices}x{instances}"), false));
             #[cfg(feature = "diagnostics")]
-            let pass = list.gpu_pass("indexed draw", || self.gpu_pass_shaders());
+            let pass = list.gpu_pass("indexed draw", [indices, instances, 0], || self.gpu_pass_shaders());
             // SAFETY: an open list with everything set.
             unsafe {
                 list.list
@@ -5405,6 +5440,7 @@ impl State {
                 MESH => "indirect mesh",
                 _ => "indirect draw",
             },
+            [max, 0, 0],
             || Some(&p.name),
         );
         if let Some(param) = wave_scratch {

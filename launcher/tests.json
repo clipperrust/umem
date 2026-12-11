@@ -372,11 +372,12 @@
       },
       {
         "id": "native-callers",
-        "title": "Record which game code draws (for the PC renderer)",
-        "instructions": "Play for ten minutes after the world has loaded: drive through the city, look at the sky and go near water. Then save the report and send it. It records which parts of the game draw what, for the PC renderer.",
+        "title": "Measure sky and water for the PC renderer",
+        "instructions": "Use the same save as the baseline. Drive through the city, look at the sky, and spend a few minutes near water. Quit and save the report. This records which shaders the sky and water use and how long their GPU commands take.",
         "settings": {
           "census": true,
-          "more": "VICTORY_NATIVE=observe"
+          "gpuPassTiming": true,
+          "more": "VICTORY_NATIVE=observe\nVICTORY_NATIVE_GPU_SAMPLE=1\nVICTORY_GPU_PASS_SAMPLE_EVERY=120"
         }
       },
       {

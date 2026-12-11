@@ -64,9 +64,21 @@ pub(crate) fn wanted() -> bool {
 pub(super) struct Front {
     recording: Option<Arc<Recording>>,
     words: Vec<u64>,
+    owned: Vec<Owned>,
     feed_uploads: Vec<(usize, usize)>,
     closed: bool,
     submitted: bool,
+}
+
+/// Upload allocations and native work move with the commands that use them.
+enum Owned {
+    Upload(Upload),
+    Native(crate::native::Work),
+}
+
+struct Chunk {
+    words: Vec<u64>,
+    owned: Vec<Owned>,
 }
 
 impl Drop for Front {
@@ -85,7 +97,21 @@ impl Front {
             recording.abandoned.store(true, Release);
         }
         self.words.clear();
+        self.owned.clear();
         self.feed_uploads.clear();
+    }
+
+    fn put_owned(&mut self, command: Owned) -> bool {
+        if self.closed || self.recording.is_none() {
+            return false;
+        }
+        let op = match &command {
+            Owned::Upload(_) => UPLOAD,
+            Owned::Native(_) => NATIVE,
+        };
+        self.owned.push(command);
+        self.put(op, &[]);
+        true
     }
 
     /// Begins a recording, with `pipeline` bound.
@@ -102,11 +128,18 @@ impl Front {
         if self.closed || self.recording.is_none() {
             return;
         }
+        let class = op_class(op);
         if op != CLOSE {
             crate::callers::note(op);
-            crate::native::note(op_class(op));
+            crate::native::note(class);
         }
-        self.words.push(op | (args.len() as u64) << 16);
+        // The low byte holds the opcode. The next byte carries the owning
+        // pass to the translation worker, without adding a word to the list.
+        #[cfg(feature = "diagnostics")]
+        let site = u64::from(crate::native::recording_site(class));
+        #[cfg(not(feature = "diagnostics"))]
+        let site = 0;
+        self.words.push(op | site << 8 | (args.len() as u64) << 16);
         self.words.extend_from_slice(args);
         if self.words.len() >= CHUNK {
             self.hand_over();
@@ -144,11 +177,14 @@ impl Front {
             return;
         }
         let fresh = held(&WORDS).pop().unwrap_or_else(|| Vec::with_capacity(CHUNK + 256));
-        let words = std::mem::replace(&mut self.words, fresh);
+        let chunk = Chunk {
+            words: std::mem::replace(&mut self.words, fresh),
+            owned: std::mem::take(&mut self.owned),
+        };
         CHUNKS.fetch_add(1, Relaxed);
         let schedule = {
             let mut inner = held(&recording.inner);
-            inner.chunks.push_back(words);
+            inner.chunks.push_back(chunk);
             !std::mem::replace(&mut inner.scheduled, true)
         };
         if schedule {
@@ -202,7 +238,7 @@ pub(crate) struct Recording {
 
 #[derive(Default)]
 struct Inner {
-    chunks: VecDeque<Vec<u64>>,
+    chunks: VecDeque<Chunk>,
     /// Streams translated (commands may name places in them until the end).
     kept: Vec<Vec<u64>>,
     /// It is among [`READY`] or being translated.
@@ -261,11 +297,12 @@ impl Recording {
                 (chunk, inner.back as This)
             };
             let began = std::time::Instant::now();
-            let (calls, closed) = translate(back, &chunk, || self.abandoned.load(Acquire));
+            let Chunk { words, owned } = chunk;
+            let (calls, closed) = translate(back, &words, owned, || self.abandoned.load(Acquire));
             STATS[0].fetch_add(calls, Relaxed);
             STATS[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
             let mut inner = held(&self.inner);
-            inner.kept.push(chunk);
+            inner.kept.push(words);
             if closed {
                 inner.closed = true;
                 let kept = std::mem::take(&mut inner.kept);
@@ -283,7 +320,9 @@ impl Recording {
 impl Drop for Recording {
     fn drop(&mut self) {
         let inner = self.inner.get_mut().unwrap_or_else(|e| e.into_inner());
-        give_back(inner.chunks.drain(..).chain(std::mem::take(&mut inner.kept)).collect());
+        let mut kept = std::mem::take(&mut inner.kept);
+        kept.extend(inner.chunks.drain(..).map(|chunk| chunk.words));
+        give_back(kept);
         if inner.back != 0 {
             if !inner.closed {
                 // Left in the middle.
@@ -379,35 +418,17 @@ pub(crate) fn line(frames: f64) {
 
 #[inline]
 fn front<'a>(this: This) -> &'a mut Front {
-    RECORDING_INTO.set(this as usize);
     // SAFETY: the title passes one of our lists; a list is recorded by one
     // thread at a time.
     unsafe { &mut (*this.cast_mut().cast::<List>()).thin }
 }
 
-thread_local! {
-    /// The title list this thread last wrote a call into (`crate::native`:
-    /// the list a pass of the title's renderer records into).
-    static RECORDING_INTO: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// The title list this thread last wrote a call into, if any.
-pub(crate) fn recording_into() -> Option<This> {
-    let at = RECORDING_INTO.get();
-    (at != 0).then_some(at as This)
-}
-
 /// Writes native work (`crate::native`) into title list `this` where its
 /// calls stand now: it runs, in order with them, on the list of ours they
-/// are made on. False (and the work is not run) if the list takes no more.
+/// are made on. The pass supplies the live list its render context holds.
+/// False (and the work is not run) if the list takes no more.
 pub(crate) fn put_native(this: This, work: crate::native::Work) -> bool {
-    let front = front(this);
-    if front.closed || front.recording.is_none() {
-        return false;
-    }
-    let boxed = Box::into_raw(Box::new(work)) as u64;
-    front.put(NATIVE, &[boxed]);
-    true
+    !this.is_null() && front(this).put_owned(Owned::Native(work))
 }
 
 /// What kind of call an operation is ([`crate::native::Class`]).
@@ -556,9 +577,9 @@ const TARGETS: u64 = after(13);
 const CLEAR_RTV: u64 = after(14);
 const CLEAR_DSV: u64 = after(15);
 const COPY_TEXTURE: u64 = after(16);
-/// Native work of a pass of the title's renderer (`crate::native`): one word,
-/// a boxed [`crate::native::Work`].
+/// Native work of a pass of the title's renderer (`crate::native`).
 const NATIVE: u64 = after(17);
+const _: () = assert!(NATIVE <= u8::MAX as u64);
 /// The names of the operations from [`RESET`] on, in order.
 const AFTER_NAMES: [&str; 18] = [
     "reset", "close", "upload", "barrier", "barrier_groups", "viewports", "scissors", "blend_factor", "heaps",
@@ -648,8 +669,7 @@ extern "system" fn allocate_upload(this: This, size: u64, alignment: u64) -> *mu
     if let Some(span) = block.feed_span() {
         front.feed_uploads.push(span);
     }
-    front.put(UPLOAD, &[Box::into_raw(Box::new(block)) as u64]);
-    place
+    if front.put_owned(Owned::Upload(block)) { place } else { std::ptr::null_mut() }
 }
 extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> u32 {
     if !barriers.is_null() {
@@ -792,11 +812,13 @@ extern "system" fn copy_texture_region_x(
 
 /// Makes the calls of a stream on `list`: how many, and whether the last one
 /// closed it. Once `left` says so only what must not be lost is done.
-fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool) {
+fn translate(list: This, stream: &[u64], owned: Vec<Owned>, left: impl Fn() -> bool) -> (u64, bool) {
     let (mut i, mut calls, mut closed) = (0, 0, false);
+    let mut owned = owned.into_iter();
     let mut skip = left();
     while i < stream.len() {
-        let (op, len) = (stream[i] & 0xffff, (stream[i] >> 16) as usize);
+        let header = stream[i];
+        let (op, len) = (header & 0xff, (header >> 16) as usize);
         let w = &stream[i + 1..i + 1 + len];
         i += 1 + len;
         calls += 1;
@@ -804,24 +826,34 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool)
             skip = left();
         }
         if op == UPLOAD {
-            // SAFETY: made by `allocate_upload`, named once.
-            let block = *unsafe { Box::from_raw(w[0] as *mut Upload) };
+            let Some(Owned::Upload(block)) = owned.next() else {
+                unreachable!("an upload command owns an upload allocation");
+            };
             // SAFETY: a list of ours.
             let uploads = unsafe { &(*list.cast::<List>()).uploads };
             held(uploads).push(block);
             continue;
         }
         if op == NATIVE {
-            // SAFETY: made by `put_native`, named once.
-            let work = *unsafe { Box::from_raw(w[0] as *mut crate::native::Work) };
-            // Taken whatever is skipped (so it is dropped); run only if not.
-            if !skip {
+            let Some(Owned::Native(work)) = owned.next() else {
+                unreachable!("a native command owns its recorded work");
+            };
+            // Native work can have its own lifetime. Recheck cancellation
+            // here instead of waiting for the next batch of ordinary calls.
+            if !skip && !left() {
                 crate::native::run(work, list);
             }
             continue;
         }
         if skip && op != CLOSE && op != RESET {
             continue;
+        }
+        #[cfg(feature = "diagnostics")]
+        {
+            let site = (header >> 8) as u8;
+            if site != 0 && crate::native::with_recorded_site(site, || run_plain(op, list, w)) {
+                continue;
+            }
         }
         if run_plain(op, list, w) {
             continue;
@@ -903,6 +935,7 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool)
             _ => {}
         }
     }
+    debug_assert!(owned.next().is_none());
     (calls, closed)
 }
 
@@ -1018,6 +1051,37 @@ mod tests {
         // SAFETY: as above.
         assert_eq!(unsafe { *at::<[u32; 3]>(&w[1..], 2, 3) }, [7, 8, 9]);
         assert!(at::<u32>(&w[1..], 2, 0).is_null());
+    }
+
+    #[test]
+    fn resetting_or_abandoning_a_list_releases_queued_native_work() {
+        struct Held(Arc<AtomicU64>);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Relaxed);
+            }
+        }
+        let drops = Arc::new(AtomicU64::new(0));
+        let queued = || {
+            let held = Held(drops.clone());
+            Owned::Native(Box::new(move |_| {
+                drop(held);
+                panic!("cancelled work executed");
+            }))
+        };
+        let mut front = Front::default();
+        front.recording = Some(Arc::new(Recording::new(0)));
+        assert!(front.put_owned(queued()));
+        assert_eq!(drops.load(Relaxed), 0);
+        front.leave();
+        assert_eq!(drops.load(Relaxed), 1);
+
+        front.recording = Some(Arc::new(Recording::new(0)));
+        assert!(front.put_owned(queued()));
+        let words = std::mem::take(&mut front.words);
+        let owned = std::mem::take(&mut front.owned);
+        assert_eq!(translate(std::ptr::null(), &words, owned, || true), (1, false));
+        assert_eq!(drops.load(Relaxed), 2);
     }
 
     /// A view's record is the one at the call, also if its slot is written

@@ -150,6 +150,17 @@ mod tests {
         }
         let baseline = find("02-baseline").unwrap().options(&saved).unwrap();
         assert!(baseline.low_memory && !baseline.fast_frames && !baseline.batch_list_recycle);
+        let native = find("native-callers").unwrap();
+        let native_env = native.options(&saved).unwrap()
+            .environment(native.action, native.safe, Path::new(".")).unwrap();
+        for (key, value) in [
+            ("VICTORY_THIN", "1"),
+            ("VICTORY_NATIVE", "observe"),
+            ("VICTORY_GPU_PASS_TIMING", "1"),
+            ("VICTORY_NATIVE_GPU_SAMPLE", "1"),
+        ] {
+            assert_eq!(native_env.get(key).map(String::as_str), Some(value), "{key}");
+        }
         assert_eq!(
             report_name(Path::new("runs/guided-03c-gpu-waits-abc123")).as_deref(),
             Some("03c-gpu-waits.txt")

@@ -1,18 +1,19 @@
 //! Sample GPU commands during play. Query storage travels with the recorded
 //! host list and is read only at the existing submission completion point.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::{D3D12_QUERY_TYPE_TIMESTAMP, ID3D12GraphicsCommandList};
 
 use super::{HostList, TimestampStorage};
-use crate::gpu_passes::{Costs, cost_class, sample_after, sample_every};
+use crate::gpu_passes::{Command, Costs, NativeCommand, cost_class, sample_after, sample_every};
 
 const MAX_LISTS: usize = 64;
 const MAX_COMMANDS: usize = 128;
 const MAX_ROWS: usize = 12;
+const MAX_ROWS_PER_NATIVE_PASS: usize = 4;
 
 static PRESENTS: AtomicU64 = AtomicU64::new(0);
 static ACTIVE: AtomicU64 = AtomicU64::new(0);
@@ -31,12 +32,18 @@ struct Sample {
     missing_results: usize,
 }
 
+fn native_only() -> bool {
+    static NATIVE_ONLY: OnceLock<bool> = OnceLock::new();
+    *NATIVE_ONLY.get_or_init(|| crate::switch::on("VICTORY_NATIVE_GPU_SAMPLE"))
+}
+
 pub(super) fn presented() {
     static ON: OnceLock<bool> = OnceLock::new();
     if !*ON.get_or_init(|| {
         crate::switch::on("VICTORY_GPU_PASS_TIMING")
             && !super::timing()
             && !crate::replay::record::on()
+            && (!native_only() || *crate::native::mode() != crate::native::Mode::Off)
     }) {
         return;
     }
@@ -95,7 +102,7 @@ pub(super) struct BridgePass {
 impl BridgePass {
     pub(super) fn begin(list: &ID3D12GraphicsCommandList, kind: &'static str) -> Option<Self> {
         let present = ACTIVE.load(Relaxed);
-        if present == 0 {
+        if present == 0 || native_only() {
             return None;
         }
         let Some(pass) = Slot::admit(present).and_then(|slot| {
@@ -125,7 +132,11 @@ impl BridgePass {
         let sample = results.entry(self.present).or_default();
         sample.lists += 1;
         if let Some(stamps) = stamps
-            && sample.costs.add(self.kind, "memory bridge", stamps[0], stamps[1])
+            && sample.costs.add(Command {
+                kind: self.kind,
+                shaders: "memory bridge".into(),
+                native: None,
+            }, stamps[0], stamps[1])
         {
             sample.timed_commands += 1;
         } else {
@@ -137,7 +148,7 @@ impl BridgePass {
 struct Recording {
     present: u64,
     storage: TimestampStorage,
-    commands: Vec<(&'static str, String)>,
+    commands: Vec<Command>,
     skipped: usize,
     collected: bool,
     _slot: Slot,
@@ -175,6 +186,27 @@ pub(crate) struct Pass<'a> {
     end: u32,
 }
 
+impl Pass<'_> {
+    /// The small sky dispatch is the first native recording candidate. Log
+    /// the binding layout once per shader group, without dumping resources.
+    pub(crate) fn describe_bindings(&self, describe: impl FnOnce() -> String) {
+        let Some(command) = self.state.recording.as_ref().and_then(|r| r.commands.last()) else {
+            return;
+        };
+        if !command.native.is_some_and(|native| native.pass == "sky-constants") {
+            return;
+        }
+        static SEEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+        let fresh = {
+            let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+            seen.len() < 8 && !seen.contains(&command.shaders) && seen.insert(command.shaders.clone())
+        };
+        if fresh {
+            tracing::info!(shaders = command.shaders, roots = %describe(), "native renderer sky bindings");
+        }
+    }
+}
+
 impl Drop for Pass<'_> {
     fn drop(&mut self) {
         if let Some(recording) = self.state.recording.as_ref() {
@@ -187,12 +219,21 @@ impl HostList {
     pub(crate) fn gpu_pass<'list, 'label>(
         &'list self,
         kind: &'static str,
+        size: [u32; 3],
         shader_group: impl FnOnce() -> Option<&'label str>,
     ) -> Option<Pass<'list>> {
         let present = ACTIVE.load(Relaxed);
         if present == 0 {
             return None;
         }
+        let native = if native_only() {
+            if cost_class(kind) != "title" {
+                return None;
+            }
+            Some(NativeCommand { pass: crate::native::recorded_name()?, size })
+        } else {
+            None
+        };
         let mut state = self
             .pass_spans
             .get_or_init(Mutex::default)
@@ -219,9 +260,11 @@ impl HostList {
             return None;
         }
         let start = (recording.commands.len() * 2) as u32;
-        recording
-            .commands
-            .push((kind, shader_group().unwrap_or("unknown shaders").to_owned()));
+        recording.commands.push(Command {
+            kind,
+            shaders: shader_group().unwrap_or("unknown shaders").to_owned(),
+            native,
+        });
         self.write_timestamp(&recording.storage.0, start);
         Some(Pass {
             list: self,
@@ -263,8 +306,8 @@ impl HostList {
             sample.missing_results += count;
             return;
         };
-        for (&(kind, ref shaders), pair) in recording.commands.iter().zip(stamps.chunks_exact(2)) {
-            if sample.costs.add(kind, shaders, pair[0], pair[1]) {
+        for (command, pair) in recording.commands.drain(..).zip(stamps.chunks_exact(2)) {
+            if sample.costs.add(command, pair[0], pair[1]) {
                 sample.timed_commands += 1;
             } else {
                 sample.missing_results += 1;
@@ -296,6 +339,7 @@ pub(super) fn report() {
             omitted_lists = sample.omitted_lists,
             omitted_commands = sample.omitted_commands,
             missing_results = sample.missing_results,
+            native_only = native_only(),
             "GPU pass sample coverage"
         );
         let Some(frequency) = frequency else {
@@ -304,10 +348,33 @@ pub(super) fn report() {
         };
         let ms = |ticks: u64| ticks as f64 * 1000.0 / frequency as f64;
         let ranked = sample.costs.ranked();
+        if native_only() {
+            let mut rows = BTreeMap::<&str, usize>::new();
+            for (command, cost) in ranked {
+                let Some(native) = command.native else { continue };
+                let rank = rows.entry(native.pass).or_default();
+                *rank += 1;
+                if *rank <= MAX_ROWS_PER_NATIVE_PASS {
+                    tracing::info!(
+                        after_present = present,
+                        pass = native.pass,
+                        rank = *rank,
+                        kind = command.kind,
+                        shaders = command.shaders,
+                        size = ?native.size,
+                        commands = cost.commands,
+                        total_gpu_ms = ms(cost.ticks),
+                        longest_gpu_ms = ms(cost.longest),
+                        "native renderer GPU command"
+                    );
+                }
+            }
+            continue;
+        }
         for class in ["bridge", "title"] {
             let mut total = 0u64;
             let mut commands = 0u64;
-            for (_, cost) in ranked.iter().filter(|((kind, _), _)| cost_class(kind) == class) {
+            for (_, cost) in ranked.iter().filter(|(command, _)| cost_class(command.kind) == class) {
                 total = total.saturating_add(cost.ticks);
                 commands += cost.commands;
             }
@@ -315,7 +382,7 @@ pub(super) fn report() {
                 tracing::info!(after_present = present, class, commands, total_gpu_ms = ms(total), "GPU pass class cost");
             }
         }
-        for (rank, ((kind, shaders), cost)) in ranked.into_iter().take(MAX_ROWS).enumerate() {
+        for (rank, (Command { kind, shaders, .. }, cost)) in ranked.into_iter().take(MAX_ROWS).enumerate() {
             tracing::info!(
                 after_present = present,
                 rank = rank + 1,

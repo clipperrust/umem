@@ -285,15 +285,25 @@ When finished, turn **Wait for GPU submissions** and **Share memory without wait
 
 ### Optional runs
 
+#### Compare texture array uploads
+
+Repeat the warmed Test 2 route with `VICTORY_DETILE_ARRAY_PLAN=1` in **Extra
+engine switches** and keep the same game settings. Pass through areas with
+visible sky and reflections. Compare the texture-preparation time and frame
+intervals. Report any missing faces, changed reflections, or texture seams.
+
 #### Map graphics calls for the native port
 
-After Test 2 succeeds, return to its settings and turn on **Settings →
-Diagnostics → Graphics and allocator census**. Use **Record a play test**
-from the same warmed save and play for at least two minutes in the open world.
-Quit through the game menu and use **Save report** to save `native-callers.txt`.
-Turn the census back off afterward and use the plain baseline for timing.
-Send the full report so the developer has both the title build hash and the
-caller samples. The report is sufficient for this test.
+After Test 2 succeeds, choose **Measure sky and water for the PC renderer**
+under **Tester runs → Only if the developer asks**. Use the same warmed save,
+look at the sky in the city and spend a few minutes near water. Quit through
+the game menu and use **Save report** to save `native-callers.txt`. Send the
+full report. The `native renderer, pass` lines show CPU work and command
+counts. The `native renderer GPU command` lines give the shader group,
+command size and GPU time. The `native renderer sky bindings` line records
+how the sky constants dispatch receives its inputs and outputs. The coverage
+lines show when the sampler hit its limits. Use the plain Test 2 run for
+gameplay timing.
 
 Each optional run is one change from the Test 2 baseline:
 
