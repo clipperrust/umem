@@ -4193,6 +4193,49 @@ pub(crate) fn buffer_copy(view: &View) -> Option<(std::sync::Arc<crate::shadow::
     Some((view_home(shadow, address, len, view_elements(view)?), address, len))
 }
 
+/// The native meshlet initializer can replace the shader's element-zero
+/// store only for a whole, counter-free float4 UAV of a writable buffer.
+pub(crate) fn pc_counter_target(view: &View) -> Option<(std::sync::Arc<crate::shadow::Shadow>, u64)> {
+    use crate::native::counter_clear::BYTES;
+    let words = match view {
+        View::Unordered(_, 0, Some(desc)) => desc,
+        View::Placed(true, resource, desc) if resource[0] == 1 => desc[..10].try_into().ok()?,
+        _ => return None,
+    };
+    let desc = uav_desc(words);
+    if desc.Format != DXGI_FORMAT_R32G32B32A32_FLOAT
+        || desc.ViewDimension != D3D12_UAV_DIMENSION_BUFFER
+    {
+        return None;
+    }
+    // SAFETY: checked the buffer view's union discriminator.
+    let buffer = unsafe { desc.Anonymous.Buffer };
+    if buffer.StructureByteStride != 0 || buffer.Flags != D3D12_BUFFER_UAV_FLAG_NONE
+        || buffer.CounterOffsetInBytes != 0 || buffer.NumElements == 0
+    {
+        return None;
+    }
+    let (base, size) = buffer_extent(view)?;
+    let offset = buffer.FirstElement.checked_mul(BYTES)?;
+    let view_bytes = u64::from(buffer.NumElements) * BYTES;
+    if base == 0 || offset.checked_add(view_bytes)? > size {
+        return None;
+    }
+    let start = base.checked_add(offset)?;
+    start.checked_add(view_bytes)?;
+    let (shadow, address, length) = buffer_copy(view)?;
+    let host_offset = shadow.offset_in(address)?;
+    // SAFETY: the shadow holds a live host buffer.
+    let flags = unsafe { shadow.buffer.GetDesc() }.Flags;
+    if address != start || length != view_bytes || !host_offset.is_multiple_of(BYTES)
+        || length > shadow.left(address) || host_offset.checked_add(length)? > shadow.width()
+        || !flags.contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+    {
+        return None;
+    }
+    Some((shadow, address))
+}
+
 /// [`buffer_range`] of an unordered access view of memory at `base`.
 fn unordered_range(base: u64, words: &[u32; 10]) -> Option<(u64, u64)> {
     let desc = uav_desc(words);

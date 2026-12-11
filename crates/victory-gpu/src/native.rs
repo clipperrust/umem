@@ -23,17 +23,18 @@
 //!   translated one for anything it does not handle.
 //! - Unset or `off`: no hook is placed.
 //!
-//! Native work needs the written-down list calls (`VICTORY_THIN=1`, on in the
-//! launcher's presets); without them no pass is replaced.
-//!
-//! No pass has a native recording yet: what each binds and draws comes from
-//! a caller census (`VICTORY_CALLERS`) and this module's observation on a PC.
+//! Hook-based replacement needs the written-down list calls (`VICTORY_THIN=1`).
+//! The hook table awaits the caller census and binding observations on a PC.
+//! The meshlet counter initializer runs separately at the dispatch boundary
+//! under `VICTORY_PC_COUNTER_CLEAR=1`.
 
 use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use crate::object::This;
+
+pub(crate) mod counter_clear;
 
 /// Pass sites at most.
 pub const MOST: usize = 16;

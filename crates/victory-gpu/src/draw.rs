@@ -3482,6 +3482,9 @@ impl State {
             }
             return;
         }
+        if self.pc_counter_clear(list, [x, y, z], flags) {
+            return;
+        }
         let generation = builder.then(crate::pipeline::builder_generation).flatten();
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
             once!(
@@ -3619,6 +3622,37 @@ impl State {
         if p.stages.first().is_some_and(|s| s.shader.probe.is_some()) {
             self.light_probe(list, p, true);
         }
+    }
+
+    fn pc_counter_clear(&mut self, list: &HostList, groups: [u32; 3], flags: u32) -> bool {
+        use crate::native::counter_clear as pc;
+        if !pc::enabled() || groups != [1, 1, 1] || flags != 0
+            || !crate::pipeline::is_compute_shader(self.pipeline as This, pc::SHADER)
+            || crate::shader_replace::digest(pc::SHADER, "compute").is_some()
+        {
+            return false;
+        }
+        #[cfg(feature = "diagnostics")]
+        if crate::replay::record::on() {
+            return false;
+        }
+        // The checked shader's only binding is the first view of compute
+        // root table 0. Read that view without building a mirrored heap slot.
+        let view = self.compute.first().and_then(|root| {
+            let Root::Table(handle) = *root else { return None };
+            let heap = self.heap_of(handle)?;
+            if heap.samplers() || heap.index(handle).and_then(|index| heap.handle(index)) != Some(handle) {
+                return None;
+            }
+            crate::descriptor::view(handle)
+        });
+        if !pc::try_record(list, view) {
+            return false;
+        }
+        self.host_compute_lost();
+        self.buffers_written();
+        DISPATCHED.fetch_add(1, Ordering::Relaxed);
+        true
     }
 
     /// The stand-in for the indirect light after a dispatch of `p`

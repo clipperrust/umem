@@ -381,6 +381,14 @@
         }
       },
       {
+        "id": "pc-counter-clear",
+        "title": "Try the PC meshlet counter",
+        "instructions": "Repeat the Test 2 route using the same save and settings. Watch for buildings, trees or grass disappearing or flickering. Quit and save the report, even if everything looks the same.",
+        "settings": {
+          "more": "VICTORY_PC_COUNTER_CLEAR=1"
+        }
+      },
+      {
         "id": "colour-troubleshoot",
         "title": "If colours look wrong or flicker",
         "instructions": "Use this only if Test 2 shows wrong colours or flicker. Go to the same place, save the report and describe what you saw.",

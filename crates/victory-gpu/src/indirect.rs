@@ -773,8 +773,8 @@ void main() {
         fence: ID3D12Fence,
         submitted: u64,
         event: HANDLE,
-        clamp: Clamp,
-        worker: Clamp,
+        clamp: std::cell::OnceCell<Clamp>,
+        worker: std::cell::OnceCell<Clamp>,
         /// Last, so given up last.
         _turn: std::sync::MutexGuard<'static, ()>,
     }
@@ -828,8 +828,6 @@ void main() {
                     .ok()?;
                 let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).ok()?;
                 let event = CreateEventW(None, false, false, None).ok()?;
-                let clamp = make_for(&device).expect("clamp shader must compile on WARP");
-                let worker = compile_cs(&device, WORKER_CS).expect("worker shader must compile");
                 Some(Self {
                     device,
                     queue,
@@ -838,11 +836,19 @@ void main() {
                     fence,
                     submitted: 0,
                     event,
-                    clamp,
-                    worker,
+                    clamp: Default::default(),
+                    worker: Default::default(),
                     _turn: turn,
                 })
             }
+        }
+
+        fn clamp(&self) -> &Clamp {
+            self.clamp.get_or_init(|| make_for(&self.device).expect("clamp shader must compile"))
+        }
+
+        fn worker(&self) -> &Clamp {
+            self.worker.get_or_init(|| compile_cs(&self.device, WORKER_CS).expect("worker shader must compile"))
         }
 
         /// CPU-mapped L0 write-back buffer matching `Shadow`'s heap type.
@@ -983,6 +989,29 @@ void main() {
     }
 
     #[test]
+    fn native_counter_clear_preserves_neighbouring_words() {
+        let require_device = std::env::var_os("VICTORY_REQUIRE_PC_COUNTER_DEVICE").is_some();
+        let Some(mut warp) = WarpHarness::new().or_else(|| require_device.then(|| WarpHarness::on(false)).flatten()) else {
+            assert!(!require_device, "no D3D12 test device");
+            return;
+        };
+        let pipeline = crate::native::counter_clear::Pipeline::new(&warp.device).unwrap();
+        let (_buffer, data, gpu) = warp.shared_buffer(64);
+        let initial: [u32; 16] = std::array::from_fn(|i| i as u32 + 1);
+        // SAFETY: a live 64-byte mapping. The GPU has never used the buffer.
+        unsafe { data.cast::<[u32; 16]>().write(initial) };
+        pipeline.record(&warp.list, gpu + 16);
+        warp.submit_and_wait();
+        // SAFETY: the D3D12 test device is still live.
+        unsafe { warp.device.GetDeviceRemovedReason().unwrap() };
+        // SAFETY: the fence completed and the buffer is still mapped.
+        let actual = unsafe { data.cast::<[u32; 16]>().read() };
+        let mut expected = initial;
+        expected[4..8].fill(0);
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
     fn warp_small_readback_follows_shader_writes_with_one_fence() {
         let Some(mut warp) = WarpHarness::new() else { return };
         let (source, initial, source_gpu) = warp.shared_buffer(64);
@@ -1003,8 +1032,8 @@ void main() {
                 .expect("record small GPU readback");
             // SAFETY: open list, worker root layout and a live UAV buffer.
             unsafe {
-                warp.list.SetComputeRootSignature(&warp.worker.root);
-                warp.list.SetPipelineState(&warp.worker.pso);
+                warp.list.SetComputeRootSignature(&warp.worker().root);
+                warp.list.SetPipelineState(&warp.worker().pso);
                 warp.list.SetComputeRootUnorderedAccessView(0, source_gpu);
                 warp.list.Dispatch(1, 1, 1);
             }
@@ -2389,7 +2418,7 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
         // 5 records of `dst_buf` out for inspection, then record Call #2
         // (`eff_count = 2` out of `MAX = 4096`) reusing `dst_buf` in the same list!
         assert!(record_clamp_as(
-            &warp.clamp,
+            warp.clamp(),
             &warp.list,
             (&dst_buf, D3D12_RESOURCE_STATE_COMMON),
             budget_gpu,
@@ -2400,8 +2429,8 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
         ));
         // SAFETY: open command list, valid worker PSO/root and buffers.
         unsafe {
-            warp.list.SetComputeRootSignature(&warp.worker.root);
-            warp.list.SetPipelineState(&warp.worker.pso);
+            warp.list.SetComputeRootSignature(&warp.worker().root);
+            warp.list.SetPipelineState(&warp.worker().pso);
             warp.list.SetComputeRootUnorderedAccessView(0, hits_gpu);
             warp.list.ExecuteIndirect(
                 &sig,
@@ -2436,7 +2465,7 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
         // The scratch buffer goes straight from arguments back to unordered
         // access.
         assert!(record_clamp_as(
-            &warp.clamp,
+            warp.clamp(),
             &warp.list,
             (&dst_buf, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT),
             budget_gpu,
@@ -2447,8 +2476,8 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
         ));
         // SAFETY: open command list, valid worker PSO/root and buffers.
         unsafe {
-            warp.list.SetComputeRootSignature(&warp.worker.root);
-            warp.list.SetPipelineState(&warp.worker.pso);
+            warp.list.SetComputeRootSignature(&warp.worker().root);
+            warp.list.SetPipelineState(&warp.worker().pso);
             warp.list.SetComputeRootUnorderedAccessView(0, hits_gpu);
             warp.list.ExecuteIndirect(
                 &sig,
@@ -2553,7 +2582,7 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
                 std::ptr::write_bytes(readback_ptr, 0, total);
             }
             assert!(record_clamp_as(
-                &warp.clamp,
+                warp.clamp(),
                 &warp.list,
                 (&dst_buf, D3D12_RESOURCE_STATE_COMMON),
                 budget_gpu,
@@ -2637,7 +2666,7 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
         }
 
         assert!(record_clamp_as(
-            &warp.clamp,
+            warp.clamp(),
             &warp.list,
             (&dst_buf, D3D12_RESOURCE_STATE_COMMON),
             budget_gpu,
@@ -3027,7 +3056,7 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
         let mut state = D3D12_RESOURCE_STATE_COMMON;
         for (groups, src) in windows.iter().zip(&sources) {
             assert!(record_clamp_as(
-                &warp.clamp,
+                warp.clamp(),
                 &warp.list,
                 (&dst_buf, state),
                 budget_gpu,
@@ -3040,8 +3069,8 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
             // SAFETY: an open list; the worker's root signature and
             // pipeline; the scratch buffer is readable as arguments.
             unsafe {
-                warp.list.SetComputeRootSignature(&warp.worker.root);
-                warp.list.SetPipelineState(&warp.worker.pso);
+                warp.list.SetComputeRootSignature(&warp.worker().root);
+                warp.list.SetPipelineState(&warp.worker().pso);
                 warp.list.SetComputeRootUnorderedAccessView(0, hits_gpu);
                 for i in 0..groups.len() as u64 {
                     warp.list.ExecuteIndirect(&sig, 1, &dst_buf, i * u64::from(STEP), None, 0);
@@ -3225,7 +3254,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_DispatchThreadID) {
                         assert_eq!(batch::Table::new(table_ptr, 0, [1, 0, 0, 0]).place(1, 0, 2), Some(0));
                     } else {
                         let to = (&dst, D3D12_RESOURCE_STATE_COMMON);
-                        assert!(record_clamp_as(&gpu.clamp, &gpu.list, to, budget_gpu, (&src, 0), None, (2, 12, 1), false));
+                        assert!(record_clamp_as(gpu.clamp(), &gpu.list, to, budget_gpu, (&src, 0), None, (2, 12, 1), false));
                     }
                     gpu.list.SetComputeRootSignature(&worker.root);
                     gpu.list.SetPipelineState(&worker.pso);
@@ -3337,7 +3366,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_DispatchThreadID) {
                     assert_eq!(table.place(1 + i as u64 % 2, offset, *kind), Some(0));
                 } else {
                     assert!(record_clamp_as(
-                        &warp.clamp,
+                        warp.clamp(),
                         &warp.list,
                         (&dst, D3D12_RESOURCE_STATE_COMMON),
                         budget_gpu,
@@ -3524,7 +3553,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_DispatchThreadID) {
                 let mut table = batch::Table::default();
                 for i in 0..EXECUTIONS {
                     if run == 0 {
-                        assert!(record_clamp_as(&gpu.clamp, &gpu.list, (&dst, state), budget_gpu, (&src, u64::from(i % 2048) * 32), None, (2, 12, 1), false));
+                        assert!(record_clamp_as(gpu.clamp(), &gpu.list, (&dst, state), budget_gpu, (&src, u64::from(i % 2048) * 32), None, (2, 12, 1), false));
                     } else if i % run == 0 {
                         let k = u64::from(i / run) * batch::TABLE;
                         batch::record(&pass, &gpu.list, (&dst, state), budget_gpu, [src_gpu; 4], tables_gpu + k);
@@ -3536,8 +3565,8 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_DispatchThreadID) {
                     // SAFETY: an open list; live buffers.
                     unsafe {
                         if run == 0 || i % run == 0 {
-                            gpu.list.SetComputeRootSignature(&gpu.worker.root);
-                            gpu.list.SetPipelineState(&gpu.worker.pso);
+                            gpu.list.SetComputeRootSignature(&gpu.worker().root);
+                            gpu.list.SetPipelineState(&gpu.worker().pso);
                             gpu.list.SetComputeRootUnorderedAccessView(0, hits_gpu);
                         }
                         gpu.list.ExecuteIndirect(&sig, 1, &dst, at, None, 0);

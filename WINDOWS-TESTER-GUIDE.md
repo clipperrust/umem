@@ -305,6 +305,16 @@ how the sky constants dispatch receives its inputs and outputs. The coverage
 lines show when the sampler hit its limits. Use the plain Test 2 run for
 gameplay timing.
 
+#### Try the PC meshlet counter
+
+After a warmed Test 2, choose **Try the PC meshlet counter** under **Tester
+runs → Only if the developer asks**. Repeat the same route with the same save
+and settings. Watch for buildings, trees or grass disappearing or flickering.
+Save `pc-counter-clear.txt` and send it with the baseline report. The
+`PC meshlet counter clear` line gives `recorded` for native dispatches and
+`fallback` for matching attempts that used the ordinary path. A nonzero
+`recorded` count is needed to compare the two paths.
+
 Each optional run is one change from the Test 2 baseline:
 
 | Test | Change from the baseline | Report |

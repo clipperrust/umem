@@ -44,6 +44,10 @@ jobs:
         env:
           VICTORY_REQUIRE_WARP: '1'
         run: cargo test -p victory-gpu --lib --locked upload_feed::runtime::tests::warp_live_upload_feed_preserves_submission_bytes -- --exact
+      - name: Check the PC meshlet counter through D3D12
+        env:
+          VICTORY_REQUIRE_PC_COUNTER_DEVICE: '1'
+        run: cargo test -p victory-gpu --lib --locked indirect::tests::native_counter_clear_preserves_neighbouring_words -- --exact
       # Includes xtask's repository_passes_policy, the asset-policy check.
       - run: cargo test --workspace --locked
 

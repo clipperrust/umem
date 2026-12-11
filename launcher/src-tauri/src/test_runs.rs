@@ -161,6 +161,10 @@ mod tests {
         ] {
             assert_eq!(native_env.get(key).map(String::as_str), Some(value), "{key}");
         }
+        let counter = find("pc-counter-clear").unwrap();
+        let counter_env = counter.options(&saved).unwrap()
+            .environment(counter.action, counter.safe, Path::new(".")).unwrap();
+        assert_eq!(counter_env.get("VICTORY_PC_COUNTER_CLEAR").map(String::as_str), Some("1"));
         assert_eq!(
             report_name(Path::new("runs/guided-03c-gpu-waits-abc123")).as_deref(),
             Some("03c-gpu-waits.txt")
