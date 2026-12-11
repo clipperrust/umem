@@ -12,6 +12,8 @@ mod census;
 mod host_name;
 #[cfg(windows)]
 mod hooks;
+#[cfg(windows)]
+mod native_hooks;
 mod inspect;
 #[cfg(windows)]
 mod memory_test;

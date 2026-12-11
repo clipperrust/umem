@@ -7,6 +7,7 @@ pub mod alloc_hook;
 pub mod allocators;
 pub mod hooks;
 pub mod lifetimes;
+pub mod native;
 pub mod pipeline_list;
 pub mod prompts;
 pub mod rds5;

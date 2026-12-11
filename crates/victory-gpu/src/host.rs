@@ -10416,6 +10416,7 @@ impl Meter {
             rec::line(frames);
             sendprep::line(frames);
             crate::gpuwrites::line(frames);
+            crate::native::line(frames);
             #[cfg(feature = "diagnostics")]
             spans::line(frames);
             #[cfg(feature = "diagnostics")]

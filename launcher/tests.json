@@ -373,9 +373,10 @@
       {
         "id": "native-callers",
         "title": "Record which game code draws (for the PC renderer)",
-        "instructions": "Play for two minutes after the world has loaded, then save the report and send it.",
+        "instructions": "Play for ten minutes after the world has loaded: drive through the city, look at the sky and go near water. Then save the report and send it. It records which parts of the game draw what, for the PC renderer.",
         "settings": {
-          "census": true
+          "census": true,
+          "more": "VICTORY_NATIVE=observe"
         }
       },
       {

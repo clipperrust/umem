@@ -34,6 +34,8 @@ pub use victory_gpu::streamed;
 pub use victory_gpu::bvh;
 #[cfg(windows)]
 pub use victory_gpu::nvprofile;
+#[cfg(windows)]
+pub use victory_gpu::native;
 pub use victory_gpu::frames_begun;
 pub use victory_gpu::dxgi::use_display_mode;
 

@@ -57,6 +57,8 @@ mod drivercache;
 #[cfg(windows)]
 mod gpuwrites;
 #[cfg(windows)]
+pub mod native;
+#[cfg(windows)]
 mod draw;
 pub mod dxgi;
 #[cfg(windows)]

@@ -277,6 +277,7 @@ pub fn run(
         prompts(&image, &hash);
         victory_hle::settings::load(settings_file.clone());
         crate::hooks::place(&hash, image.base());
+        crate::native_hooks::place(&hash, image.base());
         crate::hooks::input(&hash, image.base());
         victory_core::checkpoint::reach(victory_core::checkpoint::Checkpoint::HooksPlaced);
         // Hardware ray tracing (`VICTORY_HOST_RT=1`, from Larp): the title's

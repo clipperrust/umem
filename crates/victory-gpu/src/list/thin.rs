@@ -104,6 +104,7 @@ impl Front {
         }
         if op != CLOSE {
             crate::callers::note(op);
+            crate::native::note(op_class(op));
         }
         self.words.push(op | (args.len() as u64) << 16);
         self.words.extend_from_slice(args);
@@ -118,6 +119,7 @@ impl Front {
             return;
         }
         crate::callers::note(op);
+        crate::native::note(op_class(op));
         let at = self.words.len();
         self.words.push(0);
         self.words.extend_from_slice(args);
@@ -377,9 +379,51 @@ pub(crate) fn line(frames: f64) {
 
 #[inline]
 fn front<'a>(this: This) -> &'a mut Front {
+    RECORDING_INTO.set(this as usize);
     // SAFETY: the title passes one of our lists; a list is recorded by one
     // thread at a time.
     unsafe { &mut (*this.cast_mut().cast::<List>()).thin }
+}
+
+thread_local! {
+    /// The title list this thread last wrote a call into (`crate::native`:
+    /// the list a pass of the title's renderer records into).
+    static RECORDING_INTO: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The title list this thread last wrote a call into, if any.
+pub(crate) fn recording_into() -> Option<This> {
+    let at = RECORDING_INTO.get();
+    (at != 0).then_some(at as This)
+}
+
+/// Writes native work (`crate::native`) into title list `this` where its
+/// calls stand now: it runs, in order with them, on the list of ours they
+/// are made on. False (and the work is not run) if the list takes no more.
+pub(crate) fn put_native(this: This, work: crate::native::Work) -> bool {
+    let front = front(this);
+    if front.closed || front.recording.is_none() {
+        return false;
+    }
+    let boxed = Box::into_raw(Box::new(work)) as u64;
+    front.put(NATIVE, &[boxed]);
+    true
+}
+
+/// What kind of call an operation is ([`crate::native::Class`]).
+fn op_class(op: u64) -> crate::native::Class {
+    use crate::native::Class;
+    match op {
+        n if n == Plain::DRAW as u64 || n == Plain::DRAW_INDEXED as u64 => Class::Draw,
+        n if n == Plain::DISPATCH_MESH as u64 || n == Plain::DISPATCH_MESH_X as u64 => Class::Draw,
+        n if n == Plain::EXECUTE_INDIRECT as u64 => Class::Draw,
+        n if n == Plain::DISPATCH as u64 || n == Plain::DISPATCH_X as u64 => Class::Dispatch,
+        n if n == Plain::SET_PIPELINE as u64 => Class::Pipeline,
+        n if n == Plain::COPY_BUFFER as u64 || n == Plain::COPY_RESOURCE as u64 || n == Plain::COPY_RESOURCE_X as u64 => Class::Copy,
+        n if n == Plain::COPY_MEMORY as u64 || n == COPY_TEXTURE => Class::Copy,
+        n if n == BARRIER || n == BARRIER_GROUPS => Class::Barrier,
+        _ => Class::State,
+    }
 }
 
 /// Lets a host API record at the current position of the title's open list.
@@ -512,11 +556,14 @@ const TARGETS: u64 = after(13);
 const CLEAR_RTV: u64 = after(14);
 const CLEAR_DSV: u64 = after(15);
 const COPY_TEXTURE: u64 = after(16);
+/// Native work of a pass of the title's renderer (`crate::native`): one word,
+/// a boxed [`crate::native::Work`].
+const NATIVE: u64 = after(17);
 /// The names of the operations from [`RESET`] on, in order.
-const AFTER_NAMES: [&str; 17] = [
+const AFTER_NAMES: [&str; 18] = [
     "reset", "close", "upload", "barrier", "barrier_groups", "viewports", "scissors", "blend_factor", "heaps",
     "compute_constants", "graphics_constants", "index_buffer", "vertex_buffers", "targets", "clear_rtv", "clear_dsv",
-    "copy_texture",
+    "copy_texture", "native",
 ];
 
 /// An operation's name, for the caller census (`crate::callers`).
@@ -762,6 +809,15 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool)
             // SAFETY: a list of ours.
             let uploads = unsafe { &(*list.cast::<List>()).uploads };
             held(uploads).push(block);
+            continue;
+        }
+        if op == NATIVE {
+            // SAFETY: made by `put_native`, named once.
+            let work = *unsafe { Box::from_raw(w[0] as *mut crate::native::Work) };
+            // Taken whatever is skipped (so it is dropped); run only if not.
+            if !skip {
+                crate::native::run(work, list);
+            }
             continue;
         }
         if skip && op != CLOSE && op != RESET {
