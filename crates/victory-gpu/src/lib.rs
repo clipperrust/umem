@@ -48,8 +48,12 @@ static HEAP: victory_core::reserve::Heap = victory_core::reserve::Heap;
 mod faultbook;
 #[cfg(windows)]
 mod cores;
+#[cfg(windows)]
+mod cullfirst;
 pub mod descriptor;
 pub mod device;
+#[cfg(windows)]
+mod drivercache;
 #[cfg(windows)]
 mod draw;
 pub mod dxgi;

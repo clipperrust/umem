@@ -9,6 +9,7 @@
 #[path = "rayquery.rs"]
 mod rayquery;
 mod first_thread;
+mod mesh;
 mod reciprocal;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -333,6 +334,10 @@ struct Lower<'a> {
     console_lanes: bool,
     /// Mesh: the thread index in the group (made in the entry block).
     flat: Option<V>,
+    /// Mesh: where the program's own counts are ([`mesh::Plan`]), and those
+    /// counts once made.
+    mesh_plan: Option<mesh::Plan>,
+    mesh_counts: Option<(V, V)>,
     /// Mesh: IR blocks whose `s_barrier` is left out.
     no_barrier: HashSet<usize>,
     /// IR blocks whose `s_barrier` not every lane is sure to reach (a lane
@@ -2418,6 +2423,8 @@ impl<'a> Lower<'a> {
             scratch_base: None,
             scratch,
             flat: None,
+            mesh_plan: None,
+            mesh_counts: None,
             no_barrier,
             fence_only,
             half_outputs: half_outputs(&x.native.io, &x.outputs),
@@ -3156,6 +3163,7 @@ impl<'a> Lower<'a> {
                 }
                 i += 1;
             }
+            self.mesh_counts_at(b).map_err(|w| unsupported(0, w))?;
             self.mask_ok = self.mask_data == MaskData::Console;
             if self.lds_meet.as_ref().is_some_and(|(_, meet)| meet[b].1) {
                 self.lds_meeting().map_err(|why| unsupported(p.blocks[b].offset, why))?;
@@ -5738,82 +5746,6 @@ impl<'a> Lower<'a> {
             }
             _ => self.s.m.bin(e, Bin::UDiv, f, xy),
         })
-    }
-
-    /// Mesh: the counts and the primitives no lane exports. The console's
-    /// counts come from one lane's allocation request, which DXIL cannot
-    /// express (one call, dominating every output write).
-    // shortcut: the counts are the declared maxima and each lane first culls
-    // its primitive (all indices 0, zero area), so primitives past the
-    // program's count are culled and vertices past it unused; this costs
-    // the host the unused vertex and primitive slots. Pass the program's own
-    // counts if that shows in frame time.
-    fn mesh_prologue(&mut self, mut mesh: super::shader::Mesh) -> Result<(), Why> {
-        let threads = self.s.threads.expect("mesh")[0];
-        if mesh.topology != 2 {
-            return Err("a mesh shader not drawing triangles");
-        }
-        if threads > 128 || mesh.max_vertices > 256 || mesh.max_primitives > 256 {
-            return Err("a mesh shader beyond the host's limits");
-        }
-        // D3D12 caps the outputs of the declared maxima at 32 KiB. Lane n
-        // writes only vertex n and primitive n, so maxima past the lanes are
-        // never reached: they come down to the lane count when the outputs
-        // do not fit.
-        use super::container::{MESH_OUTPUT_LIMIT, mesh_output_bytes};
-        let (outputs, prims) = (&self.s.outputs, &self.s.prims);
-        let fits = |m: super::shader::Mesh| {
-            mesh_output_bytes(outputs, prims, m.max_vertices, m.max_primitives) <= MESH_OUTPUT_LIMIT
-        };
-        if !fits(mesh) {
-            mesh.max_vertices = mesh.max_vertices.min(threads);
-            mesh.max_primitives = mesh.max_primitives.min(threads);
-            // shortcut: outputs past the cap even at the lane count are
-            // still emitted with the lower maxima (drivers take them);
-            // refuse them here if one hangs.
-            // Experiment (`VICTORY_MESH_OUTPUT_STRICT=1`): they are refused.
-            if !fits(mesh) && std::env::var_os("VICTORY_MESH_OUTPUT_STRICT").is_some() {
-                return Err("a mesh shader whose outputs pass the host's 32 KiB");
-            }
-            self.s.mesh = Some(mesh);
-        }
-        let e = self.s.entry;
-        let void = self.s.t.void;
-        let (v, p) = (
-            self.s.m.i32(mesh.max_vertices),
-            self.s.m.i32(mesh.max_primitives),
-        );
-        self.s
-            .op(e, "setMeshOutputCounts", Attr::NoUnwind, void, 168, &[v, p]);
-        let flat = self.mesh_thread();
-        let z = self.s.m.i32(0);
-        // Every primitive of the declared count starts culled, also those
-        // past the lanes (a count of 256 with 128 lanes): lane n culls
-        // primitives n, n + lanes, ... The host draws all it was promised,
-        // and one never written has whatever indices its memory held: long
-        // triangles over the whole target, each pixel of them shaded.
-        let passes = mesh.max_primitives.div_ceil(threads.max(1));
-        for pass in 0..passes {
-            let index = if pass == 0 {
-                flat
-            } else {
-                let past = self.s.m.i32(pass * threads);
-                self.s.m.bin(self.cur, Bin::Add, flat, past)
-            };
-            let guard = ((pass + 1) * threads > mesh.max_primitives)
-                .then(|| self.s.m.cmp(self.cur, pred::IULT, index, p));
-            let at = self.begin_guarded(guard);
-            self.s.op(
-                self.cur,
-                "emitIndices",
-                Attr::NoUnwind,
-                void,
-                169,
-                &[index, z, z, z],
-            );
-            self.end_guarded(at, &[]);
-        }
-        Ok(())
     }
 
     /// Mesh: the thread's index in the group, which is its vertex and
@@ -13723,6 +13655,7 @@ impl<'a> Lower<'a> {
             } else {
                 guard
             };
+            let mesh_guard = self.mesh_count_guard(mesh_guard, flat, primitive);
             self.begin_guarded(mesh_guard)
         } else {
             None
@@ -13807,6 +13740,7 @@ impl<'a> Lower<'a> {
         } else {
             guard
         };
+        let guard = self.mesh_count_guard(guard, flat, true);
         let at = self.begin_guarded(guard);
         let c = self.cur;
         let z = self.s.m.i32(0);
@@ -13830,6 +13764,8 @@ impl<'a> Lower<'a> {
             }
             *slot = i;
         }
+        let culled = self.mesh_cull_past(culled, indices);
+        let c = self.cur;
         let mut args = vec![flat];
         for i in indices {
             args.push(self.s.m.select(c, culled, z, i));

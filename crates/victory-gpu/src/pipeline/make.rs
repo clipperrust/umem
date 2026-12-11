@@ -57,6 +57,9 @@ pub(crate) struct Pending {
     left_out: Option<&'static str>,
     ray_consumer: bool,
     pub(super) is_builder: bool,
+    /// Of the title's culling chain ([`crate::cullfirst`]): a first use
+    /// waits for it past the frame's budget.
+    cull: bool,
 }
 
 enum Made {
@@ -229,6 +232,8 @@ impl Pending {
             left_out,
             ray_consumer: resolve || activate,
             is_builder: false,
+            cull: crate::cullfirst::on()
+                && shaders.iter().any(|s| crate::cullfirst::of_container(s.stage, &s.container)),
             shaders,
             graphics,
             queue_state: AtomicU8::new(NOT_QUEUED),
@@ -722,7 +727,11 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         p.claim_warm();
         if p.made.get().is_none() {
             start(p, REQUESTED);
-            wait(p, crate::frame::current());
+            if p.cull {
+                wait_made(p, crate::cullfirst::LONGEST);
+            } else {
+                wait(p, crate::frame::current());
+            }
         }
     }
     let host = p.host_pipeline();
@@ -793,6 +802,22 @@ static STREAM_WAITS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 pub(crate) fn report_stream_waits() {
     let [total_us, peak_us] = STREAM_WAITS.each_ref().map(|value| value.swap(0, Ordering::Relaxed));
     tracing::info!(total_us, peak_us, "pipeline wait window");
+}
+
+/// Waits for `p` until it is made, at most `longest`, whatever the
+/// frame's budget ([`crate::cullfirst`]).
+fn wait_made(p: &Pending, longest: Duration) {
+    let started = Instant::now();
+    let (lock, done) = &DONE;
+    let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    while p.made.get().is_none() {
+        let rest = longest.saturating_sub(started.elapsed());
+        if rest.is_zero() {
+            tracing::warn!(shaders = ?p.shaders, "culling: a pipeline of the culling chain is still not made after 10 s");
+            break;
+        }
+        held = done.wait_timeout(held, rest).unwrap_or_else(|e| e.into_inner()).0;
+    }
 }
 
 /// Waits for `p` while frame `frame` has budget left.
@@ -1125,17 +1150,109 @@ fn worker_count_for(asked: Option<usize>, processors: usize, limited_ram: bool) 
     }
 }
 
+/// `VICTORY_COMPILE_RAM_GUARD=1` (off by default until a run measures it;
+/// from VODKA 0.5.3/0.5.4, LarpCity #129 / #239 / PR #209): the pipeline
+/// workers follow the PC's memory. Each driver compile holds a few hundred
+/// MB while it runs; a cold cache on a 16 GB PC with eight of them at once
+/// pushes the title's own memory to the paging file.
+/// - Unless `VICTORY_PIPELINE_WORKERS` says otherwise, at most
+///   [`ram_worker_cap`] workers for the RAM installed.
+/// - A worker other than the first [`THROTTLED_WORKERS`] waits before it
+///   takes a pipeline while free commit or free RAM is under 2 GiB, until
+///   both are over 3 GiB again ([`wait_for_memory_headroom`]). It holds
+///   nothing while it waits, so whatever the title waits for is still made
+///   by the first ones.
+fn compile_ram_guard() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("VICTORY_COMPILE_RAM_GUARD");
+        if on {
+            tracing::info!("pipeline workers follow free memory (VICTORY_COMPILE_RAM_GUARD)");
+        }
+        on
+    })
+}
+
+/// Workers that never wait for memory ([`wait_for_memory_headroom`]).
+const THROTTLED_WORKERS: usize = 2;
+const MEMORY_LOW_BYTES: u64 = 2 << 30;
+const MEMORY_RESUME_BYTES: u64 = 3 << 30;
+
+/// The most workers for `total_ram` bytes installed (a 16 GB PC reports a
+/// little under 16 GiB): 4 to 16 GB, 6 to 24 GB, 8 to 32 GB, no cap over.
+fn ram_worker_cap(total_ram: u64) -> Option<usize> {
+    const GIB: u64 = 1 << 30;
+    match total_ram {
+        0 => None,
+        t if t <= 17 * GIB => Some(4),
+        t if t <= 25 * GIB => Some(6),
+        t if t <= 33 * GIB => Some(8),
+        _ => None,
+    }
+}
+
+/// Free commit and free RAM, in bytes.
+fn memory_headroom() -> Option<(u64, u64)> {
+    crate::residency::memory_status().map(|s| (s.ullAvailPageFile, s.ullAvailPhys))
+}
+
+/// Whether a worker that waits for memory may go on: both over the resume
+/// line once it waits, both over the low line before.
+fn headroom_enough(waiting: bool, (commit, physical): (u64, u64)) -> bool {
+    let line = if waiting { MEMORY_RESUME_BYTES } else { MEMORY_LOW_BYTES };
+    commit >= line && physical >= line
+}
+
+/// Before worker `slot` takes a pipeline ([`compile_ram_guard`]).
+fn wait_for_memory_headroom(slot: usize) {
+    static CHECKS: AtomicU64 = AtomicU64::new(0);
+    static WAITING: AtomicU64 = AtomicU64::new(0);
+    static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if slot < THROTTLED_WORKERS || !compile_ram_guard() {
+        return;
+    }
+    // A sample every eighth pipeline while nobody waits.
+    if WAITING.load(Ordering::Relaxed) == 0 && !CHECKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(8) {
+        return;
+    }
+    let Some(mut headroom) = memory_headroom() else { return };
+    if headroom_enough(false, headroom) {
+        return;
+    }
+    WAITING.fetch_add(1, Ordering::Relaxed);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            free_commit_mib = headroom.0 >> 20,
+            free_ram_mib = headroom.1 >> 20,
+            "pipeline workers: memory low, all but {THROTTLED_WORKERS} wait until 3 GiB of RAM and commit are free"
+        );
+    }
+    while !headroom_enough(true, headroom) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        match memory_headroom() {
+            Some(h) => headroom = h,
+            None => break,
+        }
+    }
+    WAITING.fetch_sub(1, Ordering::Relaxed);
+}
+
 /// Starts the workers ([`worker_count`]) on first use.
 fn workers() -> bool {
     static RUNNING: OnceLock<bool> = OnceLock::new();
     *RUNNING.get_or_init(|| {
-        let workers = worker_count_for(
-            std::env::var("VICTORY_PIPELINE_WORKERS")
-                .ok()
-                .and_then(|v| v.trim().parse().ok()),
+        let asked = std::env::var("VICTORY_PIPELINE_WORKERS").ok().and_then(|v| v.trim().parse().ok());
+        let mut workers = worker_count_for(
+            asked,
             std::thread::available_parallelism().map_or(2, |n| n.get()),
             crate::residency::limited_host_ram(),
         );
+        if asked.is_none()
+            && compile_ram_guard()
+            && let Some(cap) = crate::residency::memory_status().and_then(|s| ram_worker_cap(s.ullTotalPhys))
+        {
+            workers = workers.min(cap);
+        }
         tracing::info!(workers, "pipeline workers");
         let screens = if screens_first() { SCREEN_WORKERS } else { 0 };
         guard_start();
@@ -1167,6 +1284,9 @@ fn spawn_worker(screens_only: bool) -> bool {
                 let _ = SetThreadPriority(GetCurrentThread(), priority);
             }
             loop {
+                if !screens_only {
+                    wait_for_memory_headroom(slot);
+                }
                 let p = next(slot, screens_only);
                 let was_early = p.was_early.load(Ordering::Relaxed);
                 let was_slow = p.was_slow.load(Ordering::Relaxed);
@@ -1257,6 +1377,19 @@ mod tests {
         assert_eq!(worker_count_for(None, 16, true), 8);
         assert_eq!(worker_count_for(None, 24, true), 8);
         assert_eq!(worker_count_for(Some(12), 8, true), 12);
+    }
+
+    #[test]
+    fn the_ram_guard_caps_workers_and_waits_between_its_two_lines() {
+        const GIB: u64 = 1 << 30;
+        assert_eq!(ram_worker_cap(15 * GIB + GIB / 2), Some(4));
+        assert_eq!(ram_worker_cap(24 * GIB), Some(6));
+        assert_eq!(ram_worker_cap(32 * GIB - 1), Some(8));
+        assert_eq!(ram_worker_cap(64 * GIB), None);
+        assert!(headroom_enough(false, (2 * GIB, 2 * GIB)));
+        assert!(!headroom_enough(false, (4 * GIB, 2 * GIB - 1)));
+        assert!(!headroom_enough(true, (2 * GIB + 1, 8 * GIB)));
+        assert!(headroom_enough(true, (3 * GIB, 3 * GIB)));
     }
 
     #[test]

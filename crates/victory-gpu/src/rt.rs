@@ -2572,6 +2572,36 @@ fn describe(g: u64, stand_in: u64) -> Result<Described, Refusal> {
     Ok(Described { desc, index_format, vertex_format, transform, indices, vertices, ib, vb, stride, swap })
 }
 
+/// `VICTORY_RT_FAST_TRACE` (from VODKA / GIMZZY's `LARP_RT_FAST_TRACE`; off
+/// by default until a run measures it): `1` builds top levels with
+/// `PREFER_FAST_TRACE` instead of `PREFER_FAST_BUILD` (the title rebuilds
+/// them every frame; a faster walk for every ray, a slower build of one
+/// structure); `all` also bottom levels that are never updated, which VODKA
+/// found makes them about 1.47 times larger on NVIDIA, too large for the
+/// title's own slots for their compacted copies. Every inputs of a structure
+/// (sizing, build, update) are made here, so they agree.
+fn fast_trace_flags(top: bool, flags: u32) -> u32 {
+    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    let mode = *MODE.get_or_init(|| match std::env::var("VICTORY_RT_FAST_TRACE").as_deref().map(str::trim) {
+        Ok("all") => 2,
+        Ok("0") | Ok("off") | Err(_) => 0,
+        Ok(_) => 1,
+    });
+    let allow_update = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE.0 as u32;
+    let promote = match mode {
+        0 => false,
+        1 => top,
+        _ => top || flags & allow_update == 0,
+    };
+    if promote {
+        let fast_build = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD.0 as u32;
+        let fast_trace = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE.0 as u32;
+        (flags & !fast_build) | fast_trace
+    } else {
+        flags
+    }
+}
+
 /// D3D12 inputs of a structure: `count` instances at `instances` for a top level, `geometries`
 /// for a bottom level. The prebuild and the build make theirs here.
 fn host_inputs(
@@ -2587,7 +2617,7 @@ fn host_inputs(
         } else {
             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL
         },
-        Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS(flags as i32),
+        Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS(fast_trace_flags(top, flags) as i32),
         NumDescs: if top { count } else { geometries.len() as u32 },
         DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
         Anonymous: if top {

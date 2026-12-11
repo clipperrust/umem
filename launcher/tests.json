@@ -173,6 +173,38 @@
         "settings": {
           "more": "VICTORY_WAVE_KEEP_SKIPS=1"
         }
+      },
+      {
+        "id": "sixteen-gb-memory",
+        "title": "Test 19 · 16 GB memory guards",
+        "instructions": "Best on a PC with 16 GB of RAM. Start with a cold pipeline cache (Prepare graphics not run since the last update) and play the warmed Test 2 route for 10 minutes. Watch for stutter from the paging file while pipelines compile. Save the report: it logs the driver shader cache trims and whether pipeline workers waited for memory.",
+        "settings": {
+          "more": "VICTORY_DRIVER_CACHE_TRIM=1\nVICTORY_COMPILE_RAM_GUARD=1"
+        }
+      },
+      {
+        "id": "send-as-prepared",
+        "title": "Test 20 · Send large submissions as they are prepared",
+        "instructions": "Repeat the warmed Test 2 route twice, first with this test and then with Test 2 itself, and save both reports. Check for flicker, missing objects or freezes. The report's 'submissions sent as prepared' line says how many were cut.",
+        "settings": {
+          "more": "VICTORY_SEND_AS_PREPARED=1"
+        }
+      },
+      {
+        "id": "mesh-exact",
+        "title": "Test 21 · Mesh programs' own counts",
+        "instructions": "Prepare graphics again first, because this test translates mesh shaders differently. Repeat the warmed Test 2 route through the city, trees and grass. Check for missing or flickering geometry, holes or long stretched triangles. Save the report to compare GPU time.",
+        "settings": {
+          "more": "VICTORY_MESH_EXACT=1"
+        }
+      },
+      {
+        "id": "cull-first",
+        "title": "Test 22 · Culling waits for its pipelines, faster ray tracing walks",
+        "instructions": "Start with a cold pipeline cache. Load into the world and look at trees and buildings while pipelines compile: they should not flicker in and out. Then play the warmed Test 2 route with ray tracing on and save the report to compare GPU time.",
+        "settings": {
+          "more": "VICTORY_CULL_FIRST=1\nVICTORY_RT_FAST_TRACE=1"
+        }
       }
     ]
   },

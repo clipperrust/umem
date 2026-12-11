@@ -569,6 +569,7 @@ fn sweep(host: &Host) {
     #[cfg(feature = "diagnostics")]
     crate::book::check();
     crate::residency::refresh();
+    crate::drivercache::start();
     let low_memory = crate::residency::low_memory_policy();
     // (Both asked: taking the shed flag clears it.)
     let shed = crate::residency::take_shed();
@@ -4454,6 +4455,7 @@ mod place;
 pub(crate) mod rec;
 mod budget_event;
 mod send;
+mod sendprep;
 mod upq;
 pub(crate) use send::{goes_as_words, words_under};
 #[cfg(feature = "diagnostics")]
@@ -6104,6 +6106,34 @@ impl Host {
     /// [`Host::execute_late`] of parts of submissions in one: another begins
     /// at each place of `order` in `parts` ([`joins`]).
     pub(crate) fn execute_parts(&self, lists: Vec<crate::list::Detached>, order: Vec<usize>, parts: &[usize], kind: Option<u32>) {
+        // A large submission in groups as they are prepared (`sendprep`):
+        // each group is prepared and sent before the next is prepared.
+        let cuts = if parts.is_empty() && !order.is_empty() {
+            let runs: Vec<&HostList> = order.iter().map(|&i| lists[i].host()).collect();
+            sendprep::cuts(&runs)
+        } else {
+            Vec::new()
+        };
+        let (mut lists, mut order, mut done) = (lists, order, 0);
+        for cut in cuts {
+            match split(lists, order, cut - done) {
+                Ok([(first, first_order), rest]) => {
+                    self.execute_cut_parts(first, first_order, &[], kind);
+                    (lists, order) = rest;
+                    done = cut;
+                }
+                Err(whole) => {
+                    (lists, order) = whole;
+                    break;
+                }
+            }
+        }
+        self.execute_cut_parts(lists, order, parts, kind);
+    }
+
+    /// [`Host::execute_parts`] after `sendprep`'s cuts: cut again where a
+    /// copy done on the card must be behind what reads it (`card_steps`).
+    fn execute_cut_parts(&self, lists: Vec<crate::list::Detached>, order: Vec<usize>, parts: &[usize], kind: Option<u32>) {
         if order.is_empty() {
             crate::list::recycle(lists, &order);
             return;
@@ -6117,8 +6147,8 @@ impl Host {
                 Ok([(lists, order), (more, behind)]) => {
                     let first: Vec<usize> = parts.iter().copied().filter(|&p| p < cut).collect();
                     let second: Vec<usize> = parts.iter().filter(|&&p| p > cut).map(|p| p - cut).collect();
-                    self.execute_parts(lists, order, &first, kind);
-                    self.execute_parts(more, behind, &second, kind);
+                    self.execute_cut_parts(lists, order, &first, kind);
+                    self.execute_cut_parts(more, behind, &second, kind);
                 }
                 Err((lists, order)) => self.send_late(lists, order, parts, kind),
             }
@@ -10384,6 +10414,7 @@ impl Meter {
             crate::overlay::perf::second(card_clock_line(frames, ms), copy_mb);
             upq::line(frames);
             rec::line(frames);
+            sendprep::line(frames);
             #[cfg(feature = "diagnostics")]
             spans::line(frames);
             #[cfg(feature = "diagnostics")]

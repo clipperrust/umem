@@ -76,6 +76,15 @@ debug = "line-tables-only"
 lto = "thin"
 codegen-units = 1
 
+# The release build with whole-program optimisation across every crate
+# (from VODKA, whose figures for it are its own: CPU frame preparation
+# 6.2 -> 3.0 ms with PGO on top, unmeasured here): `cargo build --profile
+# fast -p victory`, with `RUSTFLAGS=-C target-cpu=x86-64-v3` on a CPU with
+# AVX2 (2013 on); a build for an older CPU leaves that out.
+[profile.fast]
+inherits = "release"
+lto = "fat"
+
 # The development build: release code generation plus the `diagnostics`
 # feature (`cargo build --profile diag -p victory --features diagnostics`),
 # kept in its own folder so it does not evict the plain release build.
