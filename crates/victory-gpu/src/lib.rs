@@ -57,6 +57,8 @@ mod drivercache;
 #[cfg(windows)]
 mod gpuwrites;
 #[cfg(windows)]
+mod gpusensors;
+#[cfg(windows)]
 pub mod native;
 #[cfg(windows)]
 mod draw;

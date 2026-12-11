@@ -14,6 +14,7 @@
 //! shown, the present reads one flag and nothing else is done; nothing runs
 //! on the recording threads.
 
+mod canvas;
 mod font;
 pub mod perf;
 
@@ -52,6 +53,10 @@ pub enum Band {
     /// the right margin: each bar's height (255 the row's) and colour.
     /// Its spans are not drawn.
     Bars(Vec<(u8, Tone)>),
+    /// [`Band::Bars`] with lines across at heights of the same scale (a
+    /// frame rate's time), dashed in their colours over the bars; three
+    /// lines' height.
+    Graph { bars: Vec<(u8, Tone)>, lines: Vec<(u8, [u8; 3])> },
     /// A row of two lines' height whose first span is drawn at twice the
     /// size (each of its characters takes two columns); the other spans
     /// stand on its baseline.
@@ -98,6 +103,15 @@ enum Place {
 }
 
 const PLACES: [Place; 3] = [Place::Middle, Place::Corner, Place::Top];
+
+/// The output's size the panels were last drawn for (width << 32 | height).
+static OUTPUT_SIZE: AtomicU64 = AtomicU64::new(0);
+
+/// The output's size the panels were last drawn for, if any.
+pub(crate) fn output_size() -> Option<(u32, u32)> {
+    let v = OUTPUT_SIZE.load(Ordering::Relaxed);
+    (v != 0).then_some(((v >> 32) as u32, v as u32))
+}
 
 /// A place's panel: whether it shows, and the panel with its number (one
 /// more at each show, over all places).
@@ -162,10 +176,10 @@ pub fn hide() {
     take_away(Place::Middle);
 }
 
-/// Shows `panel` in the top left corner from the next present on, in place
-/// of the one shown there.
-pub(crate) fn show_in_corner(panel: Panel) {
-    put(Place::Corner, panel);
+/// Shows in the top left corner, from the next present on, the picture
+/// `painter` paints (blended over the frame by its alpha).
+pub(crate) fn show_painted_in_corner(painter: Painter) {
+    put_content(Place::Corner, Content::Painted(painter));
 }
 
 /// Shows no panel in the corner from the next present on.
@@ -262,6 +276,7 @@ fn row_height(band: &Band, look: &Look) -> u32 {
         Band::Title => TITLE_H,
         Band::Rule => RULE_H,
         Band::Bars(_) | Band::Head => 2 * look.row,
+        Band::Graph { .. } => 3 * look.row,
         Band::Meter { thick, .. } => u32::from(*thick) + 3,
         Band::Plain | Band::Selected => look.row,
     }
@@ -353,6 +368,28 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                     let bar = (u32::from(tall) * (rh - 2) / 255).max(u32::from(tall > 0));
                     fill(px(x), px(base - bar), px(x + 2), px(base), tone(tone_of));
                     x += 3;
+                }
+                y += rh;
+                continue;
+            }
+            Band::Graph { bars, lines } => {
+                let (left, right) = (look.margin, w - look.margin);
+                let base = y + rh - 1;
+                fill(px(left), px(base), px(right), y1, RULE);
+                let shown = bars.len().min(((right - left) / 3) as usize);
+                let mut x = right - shown as u32 * 3;
+                for &(tall, tone_of) in &bars[bars.len() - shown..] {
+                    let bar = (u32::from(tall) * (rh - 2) / 255).max(u32::from(tall > 0));
+                    fill(px(x), px(base - bar), px(x + 2), px(base), tone(tone_of));
+                    x += 3;
+                }
+                for &(at, colour) in lines {
+                    let line = base - u32::from(at) * (rh - 2) / 255;
+                    let mut x = left;
+                    while x < right {
+                        fill(px(x), px(line), px((x + 4).min(right)), px(line) + one, colour);
+                        x += 7;
+                    }
                 }
                 y += rh;
                 continue;
@@ -579,11 +616,23 @@ fn picture(
             if width == 0 || height == 0 || pixels.len() != (width * height) as usize {
                 return None;
             }
-            let rgb = pixels.iter().map(|&[r, g, b, _]| [r, g, b]).collect();
-            let picture = Picture { width, height, pixels: rgb, rgba: Some(pixels) };
+            // The solid pixels are made only where the picture cannot be blended (`solid`).
+            let picture = Picture { width, height, pixels: Vec::new(), rgba: Some(pixels) };
             Some((number, squeeze(picture, squeeze_by.0, squeeze_by.1), 0))
         }
     }
+}
+
+/// A painted picture's pixels laid solid over the panels' ground, for an
+/// output it cannot be blended over.
+fn solid(rgba: &[[u8; 4]]) -> Vec<[u8; 3]> {
+    rgba.iter()
+        .map(|&[r, g, b, a]| {
+            let a = u32::from(a);
+            let mix = |c: u8, under: u8| ((u32::from(c) * a + u32::from(under) * (255 - a)) / 255) as u8;
+            [mix(r, BACKGROUND[0]), mix(g, BACKGROUND[1]), mix(b, BACKGROUND[2])]
+        })
+        .collect()
 }
 
 /// `picture` made `fx` as wide and `fy` as high, each pixel the mean of what it covers:
@@ -644,7 +693,7 @@ fn squeeze(picture: Picture, fx: f32, fy: f32) -> Picture {
     }
     let rgba = picture.rgba.as_deref().map(|p| resample(p, (w, h), (nw, nh)));
     let pixels = match &rgba {
-        Some(rgba) => rgba.iter().map(|&[r, g, b, _]| [r, g, b]).collect(),
+        Some(_) => Vec::new(),
         None => resample(&picture.pixels, (w, h), (nw, nh)),
     };
     Picture { width: nw as u32, height: nh as u32, pixels, rgba }
@@ -938,6 +987,7 @@ mod copy {
         height: u32,
         place: Place,
     ) -> Option<ID3D12Resource> {
+        super::OUTPUT_SIZE.store(u64::from(width) << 32 | u64::from(height), std::sync::atomic::Ordering::Relaxed);
         let mut drawn = DRAWN[place as usize].lock().unwrap_or_else(|e| e.into_inner());
         let sq = squeeze_of(width, height);
         let output = (width, height, format.0, sq);
@@ -963,6 +1013,12 @@ mod copy {
             Some((squeeze(picture, fx, fy), inset))
         };
         if let Some((number, picture, inset)) = picture(place, d.number, (width, height), (fx, fy), draw) {
+            // A painted picture in the corner stands in by as much as a panel there.
+            let inset = if picture.rgba.is_some() && place != Place::Middle {
+                (height as f32 / 1080.0 * CORNER_INSET as f32).round() as u32
+            } else {
+                inset
+            };
             if let Some(rgba) = picture.rgba.as_ref().filter(|_| super::blend::ready(host, format)) {
                 let pitch = u64::from(picture.width) * 4;
                 let (resource, data) = host.upload_buffer(pitch * u64::from(picture.height))?;
@@ -980,11 +1036,17 @@ mod copy {
                 };
                 d.buffer = Some((resource, footprint));
                 d.number = number;
-                d.inset = 0;
+                d.inset = inset;
                 d.blend = true;
-                return blended(host, list, back, format, width, height, d);
+                return blended(host, list, back, format, width, height, d, place);
             }
             d.blend = false;
+            let picture = match picture.rgba.as_deref() {
+                Some(rgba) if picture.pixels.is_empty() => {
+                    super::Picture { pixels: super::solid(rgba), rgba: None, width: picture.width, height: picture.height }
+                }
+                _ => picture,
+            };
             let pitch = (picture.width as u64 * texel.bytes() as u64)
                 .next_multiple_of(u64::from(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT));
             let (resource, data) = host.upload_buffer(pitch * u64::from(picture.height))?;
@@ -1006,7 +1068,7 @@ mod copy {
             d.inset = inset;
         }
         if d.blend {
-            return blended(host, list, back, format, width, height, d);
+            return blended(host, list, back, format, width, height, d, place);
         }
         let (buffer, footprint) = d.buffer.as_ref()?;
         let f = footprint.Footprint;
@@ -1038,7 +1100,8 @@ mod copy {
         Some(buffer.clone())
     }
 
-    /// The painted picture in `d`, blended over the middle of the output.
+    /// The painted picture in `d`, blended over the output at `place`.
+    #[allow(clippy::too_many_arguments)]
     fn blended(
         host: &crate::host::Host,
         list: &ID3D12GraphicsCommandList,
@@ -1047,13 +1110,18 @@ mod copy {
         width: u32,
         height: u32,
         d: &Drawn,
+        place: Place,
     ) -> Option<ID3D12Resource> {
         let (buffer, footprint) = d.buffer.as_ref()?;
         let f = footprint.Footprint;
-        if f.Width > width || f.Height > height {
+        if f.Width + d.inset > width || f.Height + d.inset > height {
             return None;
         }
-        let at = ((width - f.Width) / 2, (height - f.Height) / 2);
+        let at = match place {
+            Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
+            Place::Corner => (d.inset, d.inset),
+            Place::Top => ((width - f.Width) / 2, d.inset),
+        };
         super::blend::draw(host, list, back, format, (width, height), buffer, f.RowPitch, at, (f.Width, f.Height))
             .then(|| buffer.clone())
     }

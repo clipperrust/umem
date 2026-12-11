@@ -919,7 +919,7 @@ fn card_clock_watch(clock: &'static CardClock) {
 /// For the frame-rate line: [`CARD_CLOCK_US`] per frame, `ms` being the
 /// frame's time.
 /// Returns the card's busy share in percent.
-fn card_clock_line(frames: f64, ms: f64) -> f64 {
+fn card_clock_line(frames: f64, ms: f64) -> [f64; 3] {
     let [idle, behind, stood] = [0, 1, 2].map(|i| CARD_CLOCK_US[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
     let busy = if ms > 0.0 { (100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0) } else { 0.0 };
     tracing::info!(
@@ -928,7 +928,7 @@ fn card_clock_line(frames: f64, ms: f64) -> f64 {
          had not submitted; the submitting thread stood waiting for the card {stood:.1} ms",
         busy
     );
-    busy
+    [busy, behind, stood]
 }
 
 /// Of the preparing: title memory copies (microseconds, bytes) and texture
@@ -1336,6 +1336,43 @@ impl Host {
         adapter.map_or(0, |a| unsafe { a.CheckInterfaceSupport(&IDXGIDevice::IID) }.unwrap_or(0))
     }
 
+    /// The adapter's name and vendor id, and the driver's version.
+    pub(crate) fn adapter_identity(&self) -> Option<(String, u32, i64)> {
+        // SAFETY: the adapter is live and DXGI returns a descriptor by value.
+        let desc = unsafe { self.adapter.as_ref()?.GetDesc1() }.ok()?;
+        let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+        Some((String::from_utf16_lossy(&desc.Description[..end]), desc.VendorId, self.driver()))
+    }
+
+    /// What the performance panel says of the card: name, vendor id, the
+    /// driver, its own memory, the highest shader model
+    /// (0x66 for 6.6), the ray tracing tier (10 for 1.0, 11 for 1.1), mesh
+    /// shaders, and card memory the CPU maps (resizable BAR).
+    pub(crate) fn card_details(&self) -> Option<CardDetails> {
+        // SAFETY: the adapter is live and DXGI returns a descriptor by value.
+        let desc = unsafe { self.adapter.as_ref()?.GetDesc1() }.ok()?;
+        let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+        let mut model = D3D12_FEATURE_DATA_SHADER_MODEL { HighestShaderModel: D3D_SHADER_MODEL_6_7 };
+        let mut options7 = D3D12_FEATURE_DATA_D3D12_OPTIONS7::default();
+        // SAFETY: each query writes into its matching output structure.
+        let (model_ok, mesh_ok) = unsafe {
+            (
+                self.device.CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, (&raw mut model).cast(), size_of_val(&model) as u32).is_ok(),
+                self.device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS7, (&raw mut options7).cast(), size_of_val(&options7) as u32).is_ok(),
+            )
+        };
+        Some(CardDetails {
+            name: String::from_utf16_lossy(&desc.Description[..end]),
+            vendor: desc.VendorId,
+            driver: self.driver(),
+            dedicated: desc.DedicatedVideoMemory as u64,
+            shader_model: if model_ok { model.HighestShaderModel.0 as u32 } else { 0 },
+            rt_tier: crate::rt::raytracing_tier(&self.device).map_or(0, |t| t.0 as u32),
+            mesh: mesh_ok && options7.MeshShaderTier != D3D12_MESH_SHADER_TIER_NOT_SUPPORTED,
+            mapped_card_memory: self.mapped_card_memory(),
+        })
+    }
+
     pub(crate) fn nvidia_identity(&self) -> Option<(String, i64)> {
         // SAFETY: the adapter is live and DXGI returns a descriptor by value.
         let desc = unsafe { self.adapter.as_ref()?.GetDesc1() }.ok()?;
@@ -1345,6 +1382,19 @@ impl Host {
         let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
         Some((String::from_utf16_lossy(&desc.Description[..end]), self.driver()))
     }
+}
+
+/// See [`Host::card_details`].
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CardDetails {
+    pub name: String,
+    pub vendor: u32,
+    pub driver: i64,
+    pub dedicated: u64,
+    pub shader_model: u32,
+    pub rt_tier: u32,
+    pub mesh: bool,
+    pub mapped_card_memory: bool,
 }
 
 /// DXGI may return hardware for `EnumWarpAdapter` (notably under Proton).
@@ -10411,7 +10461,18 @@ impl Meter {
             crate::framegen::fsr::report();
             crate::streamline::fg::report();
             crate::queue::behind_line(frames);
-            crate::overlay::perf::second(card_clock_line(frames, ms), copy_mb);
+            let [busy, behind, stood] = card_clock_line(frames, ms);
+            crate::overlay::perf::second(crate::overlay::perf::Second {
+                busy_percent: busy,
+                frame_ms: ms,
+                prep_ms: cpu,
+                wait_ms: gpu,
+                behind_ms: behind,
+                stood_ms: stood,
+                copied_mb: copy_mb,
+                landed_mb: back_mb,
+                draws,
+            });
             upq::line(frames);
             rec::line(frames);
             sendprep::line(frames);

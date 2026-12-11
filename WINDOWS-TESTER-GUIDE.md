@@ -68,7 +68,7 @@ Click **Play**. The first start takes a few minutes, and controls stay locked un
 | Key | What it does |
 | --- | --- |
 | **F10** | Settings menu: resolution, frame-rate cap, language, controls, button prompts |
-| **F9** | Performance panel: FPS, frame time, memory |
+| **F9** | Performance panel. Press once for the short view, again for the full one (what slows the game, the graphics card with its temperature, clocks and power on NVIDIA, memory, setup), again to hide. If something is wrong, take a photo of the full view and send it |
 | **F4** | Upscaler menu (DLSS/FSR) when PC upscaling is on |
 | **F7** | First-person view |
 | **Alt+Enter** | Borderless full screen and back |

@@ -108,6 +108,11 @@ pub(crate) extern "system" fn schedule(
     S_OK
 }
 
+/// The frame interval in force (the title's, or ours), milliseconds.
+pub(crate) fn interval_ms() -> Option<f32> {
+    clock().as_ref().map(|c| c.interval.as_secs_f32() * 1000.0)
+}
+
 /// Frames begun so far (frame waits that ended).
 pub fn current() -> u64 {
     FRAME.load(Ordering::Relaxed)

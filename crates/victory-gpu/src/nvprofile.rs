@@ -198,6 +198,18 @@ impl Drop for Session<'_> {
     }
 }
 
+/// The shader heap this program had at its start, MiB ([`NOT_NVIDIA`]: no
+/// NVIDIA driver settings here; 0: not read yet).
+static HEAP_MB: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+const NOT_NVIDIA: u32 = u32::MAX;
+
+/// The shader heap this program started with, MiB: `None` without NVIDIA's
+/// driver settings (or not read yet).
+pub(crate) fn heap_at_start() -> Option<u32> {
+    let mb = HEAP_MB.load(std::sync::atomic::Ordering::Relaxed);
+    (mb != 0 && mb != NOT_NVIDIA).then_some(mb)
+}
+
 /// What [`write`] found or did for one program.
 pub struct Done {
     /// The program's file name.
@@ -529,6 +541,11 @@ fn mib(bytes: u32) -> String {
 /// Before the host device is made ([`Want::Start`]). What was found or done
 /// is said in one line; a refusal says how to do it once.
 pub(crate) fn apply() {
+    // What the overlay says (`crate::overlay::perf`): read whatever is done next.
+    match read_mb() {
+        Ok(mb) => HEAP_MB.store(mb.unwrap_or(512), std::sync::atomic::Ordering::Relaxed),
+        Err(_) => HEAP_MB.store(NOT_NVIDIA, std::sync::atomic::Ordering::Relaxed),
+    }
     if std::env::var("VICTORY_NVPROFILE").is_ok_and(|v| v.trim() == "0") {
         return;
     }

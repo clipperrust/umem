@@ -174,6 +174,76 @@ pub(crate) fn glyph(c: char) -> [[bool; 2 * WIDTH]; 2 * HEIGHT] {
     out
 }
 
+/// A line of text drawn as coverage: `width` x `height` pixels (0..=255,
+/// rows top to bottom), its baseline `ascent` pixels below the top.
+pub(crate) struct Mask {
+    pub width: u32,
+    pub height: u32,
+    pub ascent: u32,
+    pub data: Vec<u8>,
+}
+
+/// The typeface a line is drawn in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Face {
+    /// Labels: the system's interface face.
+    Ui,
+    /// Figures: a face with even, upright digits.
+    Figures,
+}
+
+/// `text` drawn `px` pixels high (the face's em) in `face`, `bold` or not:
+/// with the system's fonts (GDI, smoothed by drawing three times larger and
+/// averaging), else in the panel's own glyphs. Kept for the next asks of
+/// the same line.
+pub(crate) fn text_mask(text: &str, px: u32, bold: bool, face: Face) -> Option<std::sync::Arc<Mask>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    type Key = (String, u32, bool, Face);
+    static CACHE: Mutex<Option<HashMap<Key, Arc<Mask>>>> = Mutex::new(None);
+    if text.is_empty() || px == 0 {
+        return None;
+    }
+    let key = (text.to_owned(), px, bold, face);
+    if let Some(hit) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|c| c.get(&key)) {
+        return Some(hit.clone());
+    }
+    #[cfg(windows)]
+    let mask = windows_gdi::line(text, px, bold, face).or_else(|| own_line(text, px));
+    #[cfg(not(windows))]
+    let mask = own_line(text, px);
+    let mask = Arc::new(mask?);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = cache.get_or_insert_with(HashMap::new);
+    if cache.len() > 1024 {
+        cache.clear();
+    }
+    cache.insert(key, mask.clone());
+    Some(mask)
+}
+
+/// `text` in the panel's own glyphs, `px` high (the glyph's 18 rows).
+fn own_line(text: &str, px: u32) -> Option<Mask> {
+    let k = px as f32 / 18.0;
+    let cell = 12.0 * k;
+    let width = ((text.chars().count() as f32 * cell).ceil() as u32).max(1);
+    let height = ((22.0 * k).ceil() as u32).max(1);
+    let mut data = vec![0u8; (width * height) as usize];
+    for (n, c) in text.chars().enumerate() {
+        let g = glyph(if c.is_ascii() { c } else { '?' });
+        let left = n as f32 * cell + k;
+        for y in 0..height {
+            for x in (left.floor() as u32)..((left + 10.0 * k).ceil() as u32).min(width) {
+                let (gx, gy) = (((x as f32 + 0.5 - left) / k) as isize, ((y as f32 + 0.5) / k) as isize);
+                if gx >= 0 && (gy as usize) < g.len() && (gx as usize) < g[0].len() && g[gy as usize][gx as usize] {
+                    data[(y * width + x) as usize] = 255;
+                }
+            }
+        }
+    }
+    Some(Mask { width, height, ascent: (14.0 * k).round() as u32, data })
+}
+
 /// Rasterises a non-ASCII Unicode character into a `width_px` x `height_px`
 /// greyscale coverage mask (0..=255) using Windows GDI, cached per character
 /// and size. Returns `None` on non-Windows targets or if GDI setup fails.
@@ -315,6 +385,105 @@ mod windows_gdi {
             }
         } else {
             LATIN.get_or_init(|| installed(&["Consolas", "Segoe UI", "Tahoma"]))
+        }
+    }
+
+    #[repr(C)]
+    struct TextMetric {
+        height: i32,
+        ascent: i32,
+        _rest: [i32; 9],
+        _chars: [u8; 16],
+    }
+
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn GetTextMetricsW(hdc: *mut c_void, metric: *mut TextMetric) -> i32;
+    }
+
+    /// Drawn this much larger, then averaged down.
+    const OVER: u32 = 3;
+
+    /// A line of text in a system face (see [`super::text_mask`]).
+    pub(super) fn line(text: &str, px: u32, bold: bool, face: super::Face) -> Option<super::Mask> {
+        static UI: OnceLock<Vec<u16>> = OnceLock::new();
+        static FIGURES: OnceLock<Vec<u16>> = OnceLock::new();
+        let family = match face {
+            super::Face::Ui => UI.get_or_init(|| installed(&["Segoe UI Variable Text", "Segoe UI", "Tahoma", "Arial"])),
+            super::Face::Figures => FIGURES.get_or_init(|| installed(&["Bahnschrift", "Segoe UI", "Tahoma", "Arial"])),
+        };
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let big = (px * OVER) as i32;
+        // SAFETY: DC, DIB section and font are owned by this call and released before return.
+        unsafe {
+            let dc = CreateCompatibleDC(std::ptr::null_mut());
+            if dc.is_null() {
+                return None;
+            }
+            let weight = if bold { 600 } else { FW_NORMAL };
+            let font = CreateFontW(-big, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY, 0, family.as_ptr());
+            if font.is_null() {
+                DeleteDC(dc);
+                return None;
+            }
+            let old_font = SelectObject(dc, font);
+            let mut extent = GdiSize { cx: 0, cy: 0 };
+            GetTextExtentPoint32W(dc, units.as_ptr(), units.len() as i32, &mut extent);
+            let mut metric: TextMetric = std::mem::zeroed();
+            GetTextMetricsW(dc, &mut metric);
+            // A little room either side for overhangs, rounded up to whole cells.
+            let pad = OVER as i32;
+            let (bw, bh) = (((extent.cx + 2 * pad).max(1) as u32).next_multiple_of(OVER), (extent.cy.max(1) as u32).next_multiple_of(OVER));
+            let info = BitmapInfo {
+                header: BitmapInfoHeader {
+                    size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                    width: bw as i32,
+                    height: -(bh as i32),
+                    planes: 1,
+                    bit_count: 32,
+                    compression: 0,
+                    size_image: 0,
+                    x_pels_per_meter: 0,
+                    y_pels_per_meter: 0,
+                    clr_used: 0,
+                    clr_important: 0,
+                },
+                colors: [0],
+            };
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let bmp = CreateDIBSection(dc, &info, 0, &mut bits, std::ptr::null_mut(), 0);
+            let done = if bmp.is_null() || bits.is_null() {
+                None
+            } else {
+                let old_bmp = SelectObject(dc, bmp);
+                std::ptr::write_bytes(bits.cast::<u32>(), 0, (bw * bh) as usize);
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, 0x00FF_FFFF);
+                TextOutW(dc, pad, 0, units.as_ptr(), units.len() as i32);
+                GdiFlush();
+                let raw = std::slice::from_raw_parts(bits.cast::<u32>(), (bw * bh) as usize);
+                let (w, h) = (bw / OVER, bh / OVER);
+                let mut data = vec![0u8; (w * h) as usize];
+                for y in 0..h {
+                    for x in 0..w {
+                        let mut sum = 0u32;
+                        for dy in 0..OVER {
+                            for dx in 0..OVER {
+                                let p = raw[((y * OVER + dy) * bw + x * OVER + dx) as usize];
+                                sum += ((p >> 16 & 0xFF) + 2 * (p >> 8 & 0xFF) + (p & 0xFF)) / 4;
+                            }
+                        }
+                        data[(y * w + x) as usize] = (sum / (OVER * OVER)) as u8;
+                    }
+                }
+                SelectObject(dc, old_bmp);
+                DeleteObject(bmp);
+                Some(super::Mask { width: w, height: h, ascent: (metric.ascent.max(0) as u32 + OVER / 2) / OVER, data })
+            };
+            SelectObject(dc, old_font);
+            DeleteObject(font);
+            DeleteDC(dc);
+            done
         }
     }
 
