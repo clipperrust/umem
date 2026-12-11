@@ -126,7 +126,7 @@ The reports can contain folder paths from your PC, such as your Windows user nam
 
 ### Long-session memory, audio, and pipeline checks
 
-1. In **Tester runs**, choose **Record long-session memory and stutter**. Repeat the same open-world route for 60–70 minutes. Note the times of audio crackle, slow frames, or missing textures. Quit normally and save the report.
+1. In **Tester runs**, choose **Long play session (about an hour)**. Repeat the same open-world route for 60–70 minutes. Note the times of audio crackle, slow frames, or missing textures. Quit normally and save the report.
 2. In the session log, check for **ownerless fallback entries**. If the table fills, the kept count should level off while the recycled count rises. Include the log and peak memory in your report.
 3. To isolate startup or first-use hitches, record the same shorter route twice with **Record a detailed test**. Use **Prepare graphics** between runs. Keep other settings the same and compare the `ms waiting for pipelines` figures. Note which hitches, if any, repeat at the same locations.
 4. If sound crackles under paging pressure, repeat the affected route through **Play** with **Keep audio pages in RAM (test only)** enabled. Save both reports and check for `audio heap pages locked` in the second session log.
@@ -152,8 +152,8 @@ Rules for every comparison:
 4. Send both session logs, both screenshots, your GPU model and driver version. The RT log should include `shader replacements loaded` and `shader replaced` as effects appear. Include any `shader replacement unavailable`, `shader replacement refused`, `host pipeline refused`, or dropped-dispatch lines. If the game closes early, send that session log too.
 5. Turn **Hardware ray tracing (tester build)** off after the comparison.
 
-After the hardware RT run succeeds, use **Test hardware ray tracing with
-lower VRAM use** on the same route. Send both reports and note any differences
+After the hardware RT run succeeds, use **Ray tracing with less graphics
+memory** on the same route. Send both reports and note any differences
 in lighting or geometry. Measure peak local VRAM and look for `RT tiled buffer
 backing` with `enabled=true` and any refused spans.
 
@@ -196,72 +196,42 @@ The first time you see a new effect or area, the game can still pause briefly wh
 This run is the reference for every comparison that follows.
 
 In **Tools → Tester runs**, the numbered shortcuts are **Test 1 · Startup**,
-**Test 2 · Baseline**, and **Test 3 · Streaming**. They apply their own
+**Test 2 · Baseline**, and **Test 3 · Smoother loading**. They apply their own
 Series S settings for one run. The home screen's Play preset is for regular
 play. Select **Custom settings** before using the manual settings above.
 
 1. Restart Windows and confirm **Use less memory** is on.
-2. Select **Tools → Tester runs → Test 2 · Baseline → Start test**.
+2. Select **Tools → Tester runs → Test 2 · Normal run → Start test**.
 3. Load your save. Once you can control the character in the open world, start a timer and play for **10 minutes**. Use a route you can repeat, and write down where it starts and ends.
 4. Quit through the game menu, click **Save report**, and save `02-baseline.txt`.
 
 **If it crashes or freezes,** save whatever report you can get and note where it happened and how long you had been playing. If the game stays frozen, use **Stop session** in the launcher.
 
-#### Check streaming and stutter
+#### Tests 3 to 6
 
-After the baseline, choose **Tools → Tester runs → Check streaming and
-stutter**. Repeat the same ten-minute drive from the same save. Use the same
-external SSD and leave frame generation off. Drive the route once before
-recording either run so both benefit from a warmed cache. Note any short
-freeze, late textures, or missing scenery. Quit from the game menu and wait
-until the launcher returns before saving the report. Send it with the baseline.
+Each of these turns on a group of changes. Play the same 10-minute route as
+Test 2, from the same save and with the same settings, then save the report.
+Play the route once before you record either run, so both start with the
+game's graphics already built. Send each report with your Test 2 report.
 
-Compare p95 and p99 frame times, the longest sampled pipeline wait, and
-storage request and queue delays. The report also shows scratch allocations
-and reuses. Use **Tools → Tester runs → Compare reports** and choose the
-two saved text reports. It works on the Mac launcher preview with reports
-copied from Windows.
-
-Choose from **Tune stutter and streaming** if you want to isolate a change.
-
-| Run | Compare against | What to look for |
+| Test | What it should improve | What to watch for |
 | --- | --- | --- |
-| Test 4 · Reserve a compiler for gameplay | Test 2 | Shorter pipeline waits and p99 frame intervals |
-| Test 5 · Save the graphics cache on exit | Test 2 | Fewer pauses while driving and how long quitting takes |
-| Test 6 · Up to two streaming workers | Test 2 and Test 7 | Shorter storage queues and textures arriving on time |
-| Test 7 · Up to four streaming workers | Test 2 and Test 6 | Shorter storage queues and textures arriving on time |
-| Test 8 · Allocate fresh streaming buffers | Test 2 | Storage latency and peak memory with reuse disabled |
-| Test 9 · Remember graphics pipelines | Second Test 9 vs warmed Test 2 | World-entry pause, pipeline waits and p99 frame time |
-| Test 10 · Pool streamed geometry on the GPU | Test 2 | Frame times and peak memory on a drive into new blocks and back |
-| Test 11 · Read completed GPU results directly | Test 2 on the same water and lighting route | Direct read counts, lighting transitions, trails and boat physics |
-| Test 12 · Detect the game drive | Test 2 on the same drive | Archive I/O selected by Windows, storage queue delay and late textures |
-| Test 13 · Check NVIDIA object flicker | Warmed Test 2 on the same NVIDIA PC | Black or flickering objects, missing geometry and frame times |
-| Test 14 · Skip repeated graphics settings | Warmed Test 2 on the same route | Root constant binds skipped, shader cache reuse, frame times and any missing geometry |
-| Test 15 · Prepare memory ranges before GPU submission | Warmed Test 2 on the same route | Submission preparation time, total CPU time summarizing ranges, p95/p99 and late textures |
-| Test 16 · Skip unused GPU draw statistics | Keep draw counters on the GPU | Frame times and identical geometry, effects, and characters |
-| Test 17 · Share overlapping GPU memory checks | Warmed Test 2 on the same route | Compare passes and pieces per frame, p95/p99, and stale textures or missing objects |
+| 3 · Smoother loading | Fewer freezes while the world loads, less memory used on 16 GB PCs | Freezes, late textures, trees and buildings popping in and out |
+| 4 · Lighter on the processor | Higher frame rate where the processor is the limit | Flicker, missing objects, freezes |
+| 5 · Lighter on the graphics card (NVIDIA) | Higher frame rate where the graphics card is the limit. Play it twice and keep the second report | Shadows, water, trees and grass: flicker, holes, black objects, stretched shapes |
+| 6 · Ray tracing | Ray-traced lighting, a little faster than before | Flicker, missing shadows or reflections, crashes |
 
-To check shader cache reuse, run **Prepare graphics** twice with the same
-settings. Save the second report and compare the `shader cache` summary.
-Then record Test 2 and Test 14 on the same warmed route and use **Compare
-reports** to see the cached translations and skipped binds during play.
+If one of them looks wrong, say what and where. The developer splits that
+test into its parts to find the cause.
 
-### Other frame-time comparisons
+Use **Tools → Tester runs → Compare reports** and choose two saved reports
+to see the difference yourself.
 
-Each row is one recorded run of the Test 2 route with **one** change from the baseline. Start with the first three rows; they are the most likely to help.
+### Only if the developer asks
 
-| # | Change from the baseline | Report |
-| --- | --- | --- |
-| 3a | **Game threads → Spread across CPU cores** | `03a-threads-spread.txt` |
-| 3b | **Game threads → Let Windows place threads** | `03b-threads-free.txt` |
-| 3c | **Reduce GPU waits (experimental)** on | `03c-gpu-waits.txt` |
-| 3d | **Renderer patches** on. Repeat Test 1's **Prepare graphics** first | `03d-renderer-patches.txt` |
-| 3e | **Read-only GPU memory → Verify (first test)** | `03e-readonly-verify.txt` |
-| 3f | Only if 3e's report shows no mismatches: **Read-only GPU memory → Optimize (experimental)** | `03f-readonly-optimize.txt` |
-| 3g | **Keep draw counters on the GPU** on. Check that geometry and characters look the same | `03g-gpu-draw-counters.txt` |
-| 3h | **Extra engine switches:** `VICTORY_INDEX_HEAP_SPANS=0`. This turns *off* a CPU saving that is normally on, so the two runs can be compared | `03h-heap-spans-off.txt` |
-
-Note any visual difference from the baseline, even a small one.
+The last group in **Tester runs** holds runs the developer may ask for by
+name. Each one says what to run first. Use the Test 2 route unless it says
+otherwise.
 
 ### Upscaling and frame generation
 

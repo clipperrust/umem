@@ -149,8 +149,8 @@ mod tests {
         let baseline = find("02-baseline").unwrap().options(&saved).unwrap();
         assert!(baseline.low_memory && !baseline.fast_frames && !baseline.batch_list_recycle);
         assert_eq!(
-            report_name(Path::new("runs/guided-03h-heap-spans-off-abc123")).as_deref(),
-            Some("03h-heap-spans-off.txt")
+            report_name(Path::new("runs/guided-03c-gpu-waits-abc123")).as_deref(),
+            Some("03c-gpu-waits.txt")
         );
     }
 
@@ -206,9 +206,11 @@ mod tests {
             ("05c-umem-apply", "VICTORY_UMEM", "place"),
             ("05f-share-async", "VICTORY_UMEM_ASYNC", "1"),
             ("21-upload-feed-live", "VICTORY_UPLOAD_FEED", "1"),
-            ("22-pipeline-pressure", "VICTORY_PIPELINE_PRESSURE", "1"),
-            ("23-upload-feed-four", "VICTORY_UPLOAD_FEED", "1"),
-            ("23-upload-feed-four", "VICTORY_UPLOAD_FEED_ARENAS", "4"),
+            ("streaming-route", "VICTORY_PIPELINE_PRESSURE", "1"),
+            ("streaming-route", "VICTORY_COMPILE_RAM_GUARD", "1"),
+            ("less-cpu-work", "VICTORY_SEND_AS_PREPARED", "1"),
+            ("less-gpu-work", "VICTORY_MESH_EXACT", "1"),
+            ("rt-hardware", "VICTORY_RT_FAST_TRACE", "1"),
             ("streaming-route", "VICTORY_PIPELINE_RESERVE_WORKER", "1"),
             ("streaming-route", "VICTORY_PIPELINE_SAVE_ON_EXIT", "1"),
             ("streaming-route", "VICTORY_FRAME_SAMPLES", "1"),
@@ -227,7 +229,7 @@ mod tests {
     }
 
     #[test]
-    fn numbered_tests_use_the_same_series_s_settings_with_only_streaming_switches_added() {
+    fn numbered_tests_use_the_same_series_s_settings_with_only_their_switches_added() {
         let saved = Options {
             play_profile: crate::play_profiles::PlayProfile::Automatic,
             console: "series-x".into(),
@@ -239,36 +241,52 @@ mod tests {
             let options = test.options(&saved).unwrap();
             assert_eq!(options.console, "series-s");
             assert_eq!(options.play_profile, crate::play_profiles::PlayProfile::Custom);
-            assert!(!options.hardware_ray_tracing && options.low_memory);
+            assert!(options.low_memory);
             options.environment(test.action, test.safe, Path::new(".")).unwrap()
         };
         assert_eq!(environment("01-startup")["VICTORY_LOW_MEMORY"], "1");
         let baseline = environment("02-baseline");
-        let mut streaming = environment("streaming-route");
-        assert_eq!(streaming.remove("VICTORY_PIPELINE_RESERVE_WORKER").as_deref(), Some("1"));
-        assert_eq!(streaming.remove("VICTORY_PIPELINE_SAVE_ON_EXIT").as_deref(), Some("1"));
-        assert_eq!(baseline, streaming);
-        let mut lean = environment("lean-indirect-budget");
-        assert_eq!(lean.remove("VICTORY_LEAN_INDIRECT_BUDGET").as_deref(), Some("1"));
-        assert_eq!(lean, environment("03g-gpu-draw-counters"));
-        for (id, switch, value) in [
-            ("stream-reserve-worker", "VICTORY_PIPELINE_RESERVE_WORKER", "1"),
-            ("stream-save-on-exit", "VICTORY_PIPELINE_SAVE_ON_EXIT", "1"),
-            ("stream-workers-two", "VICTORY_DSTORAGE_WORKERS", "2"),
-            ("16-streaming-workers", "VICTORY_DSTORAGE_WORKERS", "4"),
-            ("stream-fresh-scratch", "VICTORY_DSTORAGE_REUSE_SCRATCH", "0"),
-            ("keep-drawn-pipelines", "VICTORY_KEEP_DRAWN_PIPELINES", "1"),
-            ("stream-geometry", "VICTORY_STREAM_GEOMETRY", "1"),
-            ("direct-readback", "VICTORY_DIRECT_READBACK", "1"),
-            ("storage-auto-handles", "VICTORY_DSTORAGE_IO", "auto"),
-            ("nvidia-dynamic-user-data", "VICTORY_NVIDIA_DYNAMIC_USER_DATA", "1"),
-            ("cache-root-constants", "VICTORY_CACHE_ROOT_CONSTANTS", "1"),
-            ("record-refresh-spans", "VICTORY_RECORD_REFRESH_SPANS", "1"),
-            ("share-gpu-comparisons", "VICTORY_CARD_COMPARE_RUNS", "1"),
+        for (id, switches) in [
+            (
+                "less-cpu-work",
+                &[
+                    "VICTORY_SEND_AS_PREPARED",
+                    "VICTORY_CACHE_ROOT_CONSTANTS",
+                    "VICTORY_RECORD_REFRESH_SPANS",
+                    "VICTORY_LEAN_INDIRECT_BUDGET",
+                    "VICTORY_CARD_COMPARE_RUNS",
+                ][..],
+            ),
+            ("less-gpu-work", &["VICTORY_WAVE_KEEP_SKIPS", "VICTORY_MESH_EXACT", "VICTORY_NVIDIA_DYNAMIC_USER_DATA"][..]),
         ] {
             let mut candidate = environment(id);
-            assert_eq!(candidate.remove(switch).as_deref(), Some(value), "{id}");
+            for switch in switches {
+                assert_eq!(candidate.remove(*switch).as_deref(), Some("1"), "{id} {switch}");
+            }
+            if id == "less-cpu-work" {
+                // Its two launcher options.
+                candidate.retain(|k, _| baseline.contains_key(k));
+            }
             assert_eq!(baseline, candidate, "{id} changed other settings");
         }
+        let streaming = environment("streaming-route");
+        for switch in [
+            "VICTORY_PIPELINE_RESERVE_WORKER",
+            "VICTORY_PIPELINE_SAVE_ON_EXIT",
+            "VICTORY_CULL_FIRST",
+            "VICTORY_DRIVER_CACHE_TRIM",
+            "VICTORY_COMPILE_RAM_GUARD",
+        ] {
+            assert_eq!(streaming.get(switch).map(String::as_str), Some("1"), "{switch}");
+        }
+        assert_eq!(streaming["VICTORY_DSTORAGE_IO"], "auto");
     }
+
+    #[test]
+    fn the_tester_list_stays_short() {
+        let groups = catalog().unwrap();
+        let shown: usize = groups.iter().filter(|g| !g.title.starts_with("Only if")).map(|g| g.cases.len()).sum();
+        assert!(shown <= 20, "{shown} tests outside the developer's group");
+    }
+
 }

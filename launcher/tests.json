@@ -1,38 +1,30 @@
 [
   {
-    "title": "Startup and baseline",
+    "title": "Start here",
     "cases": [
       {
         "id": "01-graphics-preparation",
-        "title": "Prepare Series S graphics",
-        "instructions": "Wait for Shaders are ready. Repeat this after the first successful play session to prepare the pipelines that run used.",
+        "title": "Prepare graphics",
+        "instructions": "Wait until it says Shaders are ready. Run it again after your first full play session: it then prepares what that session used.",
         "action": "prepare"
       },
       {
         "id": "01-startup",
-        "title": "Test 1 · Check the game opens",
+        "title": "Test 1 · Does the game open?",
         "instructions": "Load your test save. Move about in the open world for a few minutes, then quit from the game menu. Save the report if the game closes early.",
         "action": "play"
       },
       {
         "id": "01-safer-settings",
-        "title": "Retry with safer settings",
+        "title": "If Test 1 crashes · Try safer settings",
         "instructions": "Use this after a crash or black screen. Try loading the same save once and send the report even if the game opens.",
         "action": "play",
         "safe": true
       },
       {
         "id": "02-baseline",
-        "title": "Test 2 · Record the Series S baseline",
+        "title": "Test 2 · Normal run (compare everything with this)",
         "instructions": "Restart Windows before the test. Load your save and play the same open-world route for 10 minutes. Note the start and end points."
-      },
-      {
-        "id": "streaming-route",
-        "title": "Test 3 · Check streaming and stutter",
-        "instructions": "After recording the baseline, drive the same open-world route for 10 minutes. Keep the same save, graphics settings and storage drive. Note any brief freezes or late textures. Quit from the game menu and save the report.",
-        "settings": {
-          "more": "VICTORY_PIPELINE_RESERVE_WORKER=1\nVICTORY_PIPELINE_SAVE_ON_EXIT=1"
-        }
       },
       {
         "id": "controller-check",
@@ -45,165 +37,51 @@
       },
       {
         "id": "long-session-memory",
-        "title": "Record long-session memory and stutter",
+        "title": "Long play session (about an hour)",
         "instructions": "Play for 60 to 70 minutes in the open world. Repeat the same route and note when stutter, audio crackle, or missing textures appear. Quit normally and save the report."
       }
     ]
   },
   {
-    "title": "Tune stutter and streaming",
+    "title": "Try these (compare each with Test 2)",
     "cases": [
       {
-        "id": "stream-reserve-worker",
-        "title": "Test 4 · Reserve a compiler for gameplay",
-        "instructions": "Repeat Test 2 on the same warmed route. This applies only the compiler reservation from Test 3. Compare the longest pipeline wait and p99 frame time.",
+        "id": "streaming-route",
+        "title": "Test 3 · Smoother loading",
+        "instructions": "Less stutter while the game loads the world and builds its graphics, and less memory use on PCs with 16 GB of RAM. Play the same route as Test 2 for 10 minutes, with the same save and settings, then save the report. Note any freezes, late textures, or trees and buildings popping in and out.",
         "settings": {
-          "more": "VICTORY_PIPELINE_RESERVE_WORKER=1"
+          "keepDrawnPipelines": true,
+          "storageWorkers": "4",
+          "streamGeometry": true,
+          "more": "VICTORY_PIPELINE_RESERVE_WORKER=1\nVICTORY_PIPELINE_SAVE_ON_EXIT=1\nVICTORY_DSTORAGE_IO=auto\nVICTORY_CULL_FIRST=1\nVICTORY_DRIVER_CACHE_TRIM=1\nVICTORY_COMPILE_RAM_GUARD=1",
+          "pipelinePressure": true
         }
       },
       {
-        "id": "stream-save-on-exit",
-        "title": "Test 5 · Save the graphics cache on exit",
-        "instructions": "Repeat Test 2. This applies only the cache write change from Test 3. Note stutters while driving and how long it takes the game to close normally.",
-        "settings": {
-          "more": "VICTORY_PIPELINE_SAVE_ON_EXIT=1"
-        }
-      },
-      {
-        "id": "stream-workers-two",
-        "title": "Test 6 · Up to two streaming workers",
-        "instructions": "Use the same SSD and route as Test 2. Compare with Test 7. Watch for late textures and check storage queue delays and p99 frame time.",
-        "settings": {
-          "storageWorkers": "2"
-        }
-      },
-      {
-        "id": "16-streaming-workers",
-        "title": "Test 7 · Up to four streaming workers",
-        "instructions": "Repeat Test 6 on the same SSD. Compare both with Test 2 to see whether either limit reduces stutter without delaying textures.",
-        "settings": {
-          "storageWorkers": "4"
-        }
-      },
-      {
-        "id": "stream-fresh-scratch",
-        "title": "Test 8 · Allocate fresh streaming buffers",
-        "instructions": "Repeat Test 2 with streaming buffer reuse turned off. Compare storage delays and peak memory. Test 2 uses the normal bounded buffer pool.",
-        "settings": {
-          "more": "VICTORY_DSTORAGE_REUSE_SCRATCH=0"
-        }
-      },
-      {
-        "id": "keep-drawn-pipelines",
-        "title": "Test 9 · Remember graphics pipelines",
-        "instructions": "Run this twice on the same save and route, quitting normally after the first run. Compare the second run with a warmed Test 2. Note the pause when the world opens and compare pipeline waits and p99 frame time.",
-        "settings": {
-          "keepDrawnPipelines": true
-        }
-      },
-      {
-        "id": "stream-geometry",
-        "title": "Test 10 · Pool streamed geometry on the GPU",
-        "instructions": "Repeat Test 2 on the same SSD. Drive quickly into new blocks, then return to the starting area. Watch for missing or late geometry. Compare frame times and RAM and graphics memory peaks.",
-        "settings": {
-          "streamGeometry": true
-        }
-      },
-      {
-        "id": "direct-readback",
-        "title": "Test 11 · Read completed GPU results directly",
-        "instructions": "Play the same stretch of water and move between bright and dark areas. Check boat physics, lighting and trails. Compare with Test 2 and save the report so we can see which reads used the new path.",
-        "settings": {
-          "directReadback": true
-        }
-      },
-      {
-        "id": "storage-auto-handles",
-        "title": "Test 12 · Detect the game drive",
-        "instructions": "Repeat Test 2 on the same drive. The engine uses parallel archive reads when Windows confirms the drive has no seek penalty. Compare storage queue delays and note late textures.",
-        "settings": {
-          "more": "VICTORY_DSTORAGE_IO=auto"
-        }
-      },
-      {
-        "id": "nvidia-dynamic-user-data",
-        "title": "Test 13 · Check NVIDIA object flicker",
-        "instructions": "Use this on NVIDIA. Load the same save and look for black or flickering objects. Warm the same route once, then compare a second run against Test 2. Save the report if objects vanish or the game closes early.",
-        "settings": {
-          "more": "VICTORY_NVIDIA_DYNAMIC_USER_DATA=1"
-        }
-      },
-      {
-        "id": "cache-root-constants",
-        "title": "Test 14 · Skip repeated graphics settings",
-        "instructions": "Prepare graphics first. Repeat the warmed Test 2 route. Look for missing or flickering objects and save the report so we can compare frame times and see how many graphics calls were skipped.",
-        "settings": {
-          "more": "VICTORY_CACHE_ROOT_CONSTANTS=1"
-        }
-      },
-      {
-        "id": "record-refresh-spans",
-        "title": "Test 15 · Prepare memory ranges before GPU submission",
-        "instructions": "Repeat the warmed Test 2 route. Drive into several new areas and check for stale textures or missing objects. Compare the reports for CPU preparation time and slow frames.",
-        "settings": {
-          "more": "VICTORY_RECORD_REFRESH_SPANS=1"
-        }
-      },
-      {
-        "id": "lean-indirect-budget",
-        "title": "Test 16 · Skip unused GPU draw statistics",
-        "instructions": "Run Keep draw counters on the GPU on the same warmed route first. Repeat with this test. Check that geometry, effects and characters look the same. Save both reports.",
+        "id": "less-cpu-work",
+        "title": "Test 4 · Lighter on the processor",
+        "instructions": "The game's graphics take less processor time each frame. Play the same route as Test 2 for 10 minutes, with the same save and settings, then save the report. Note any flicker, missing objects or freezes.",
         "settings": {
           "gpuOnlyIndirectBudget": true,
-          "more": "VICTORY_LEAN_INDIRECT_BUDGET=1"
+          "directReadback": true,
+          "more": "VICTORY_SEND_AS_PREPARED=1\nVICTORY_CACHE_ROOT_CONSTANTS=1\nVICTORY_RECORD_REFRESH_SPANS=1\nVICTORY_LEAN_INDIRECT_BUDGET=1\nVICTORY_CARD_COMPARE_RUNS=1"
         }
       },
       {
-        "id": "share-gpu-comparisons",
-        "title": "Test 17 · Share overlapping GPU memory checks",
-        "instructions": "Repeat the warmed Test 2 route. Look for stale textures, missing objects, or pauses. Save both reports so we can compare frame times and the number of GPU memory checks.",
+        "id": "less-gpu-work",
+        "title": "Test 5 · Lighter on the graphics card (NVIDIA)",
+        "instructions": "NVIDIA cards only. Shadows, water and scenery take less graphics card time. The first time, the game builds new graphics while you play, so play this test twice and keep the second report. Play the same route as Test 2 for 10 minutes, with the same save and settings, then save the report. Look closely at shadows, water, trees and grass for flicker, holes, black objects or stretched shapes.",
         "settings": {
-          "more": "VICTORY_CARD_COMPARE_RUNS=1"
+          "more": "VICTORY_WAVE_KEEP_SKIPS=1\nVICTORY_MESH_EXACT=1\nVICTORY_NVIDIA_DYNAMIC_USER_DATA=1"
         }
       },
       {
-        "id": "keep-wave-skips",
-        "title": "Test 18 · Keep shadow and water skips on NVIDIA",
-        "instructions": "NVIDIA only. Prepare graphics again first, because this test translates some compute shaders differently. Repeat the warmed Test 2 route in daylight with long shadows, then near and under water. Check shadows, water, particles and lighting for flicker, missing pieces or freezes. Save both reports to compare GPU time and frame times.",
+        "id": "rt-hardware",
+        "title": "Test 6 · Ray tracing",
+        "instructions": "Needs an RTX card or another card with hardware ray tracing. Play the same route as Test 2 for 10 minutes, with the same save and settings, then save the report. Look at shadows, reflections and lighting, and note any flicker, missing effects or crashes.",
         "settings": {
-          "more": "VICTORY_WAVE_KEEP_SKIPS=1"
-        }
-      },
-      {
-        "id": "sixteen-gb-memory",
-        "title": "Test 19 · 16 GB memory guards",
-        "instructions": "Best on a PC with 16 GB of RAM. Start with a cold pipeline cache (Prepare graphics not run since the last update) and play the warmed Test 2 route for 10 minutes. Watch for stutter from the paging file while pipelines compile. Save the report: it logs the driver shader cache trims and whether pipeline workers waited for memory.",
-        "settings": {
-          "more": "VICTORY_DRIVER_CACHE_TRIM=1\nVICTORY_COMPILE_RAM_GUARD=1"
-        }
-      },
-      {
-        "id": "send-as-prepared",
-        "title": "Test 20 · Send large submissions as they are prepared",
-        "instructions": "Repeat the warmed Test 2 route twice, first with this test and then with Test 2 itself, and save both reports. Check for flicker, missing objects or freezes. The report's 'submissions sent as prepared' line says how many were cut.",
-        "settings": {
-          "more": "VICTORY_SEND_AS_PREPARED=1"
-        }
-      },
-      {
-        "id": "mesh-exact",
-        "title": "Test 21 · Mesh programs' own counts",
-        "instructions": "Prepare graphics again first, because this test translates mesh shaders differently. Repeat the warmed Test 2 route through the city, trees and grass. Check for missing or flickering geometry, holes or long stretched triangles. Save the report to compare GPU time.",
-        "settings": {
-          "more": "VICTORY_MESH_EXACT=1"
-        }
-      },
-      {
-        "id": "cull-first",
-        "title": "Test 22 · Culling waits for its pipelines, faster ray tracing walks",
-        "instructions": "Start with a cold pipeline cache. Load into the world and look at trees and buildings while pipelines compile: they should not flicker in and out. Then play the warmed Test 2 route with ray tracing on and save the report to compare GPU time.",
-        "settings": {
-          "more": "VICTORY_CULL_FIRST=1\nVICTORY_RT_FAST_TRACE=1"
+          "hardwareRayTracing": true,
+          "more": "VICTORY_RT_FAST_TRACE=1"
         }
       }
     ]
@@ -221,7 +99,7 @@
       },
       {
         "id": "stability-2-threads",
-        "title": "Stability 2: + eight recording threads",
+        "title": "Stability 2: + more graphics threads",
         "instructions": "Load your test save and stay in the open world (drive or walk the same route each step if you can). umemVI closes the game when the step's time is up and starts the next one. If the game crashes, the next step starts by itself. This step leaves out the F10 menu and mouse hooks: use a controller, or let the game idle in the world.",
         "action": "play",
         "safe": true,
@@ -231,7 +109,7 @@
       },
       {
         "id": "stability-3-title-hooks",
-        "title": "Stability 3: + hooks in the game's code",
+        "title": "Stability 3: + fixes inside the game's code",
         "instructions": "Load your test save and stay in the open world (drive or walk the same route each step if you can). umemVI closes the game when the step's time is up and starts the next one. If the game crashes, the next step starts by itself. This step leaves out the F10 menu and mouse hooks: use a controller, or let the game idle in the world.",
         "action": "play",
         "safe": true,
@@ -274,12 +152,12 @@
     ]
   },
   {
-    "title": "Frame-time comparisons",
+    "title": "Only if the developer asks",
     "cases": [
       {
         "id": "03a-threads-spread",
-        "title": "Spread game threads",
-        "instructions": "Repeat the baseline route and compare frame times.",
+        "title": "Spread game threads across the processor",
+        "instructions": "Repeat the Test 2 route and compare frame times.",
         "settings": {
           "affinity": "spread"
         }
@@ -287,23 +165,31 @@
       {
         "id": "03b-threads-free",
         "title": "Let Windows place game threads",
-        "instructions": "Repeat the baseline route and compare frame times.",
+        "instructions": "Repeat the Test 2 route and compare frame times.",
         "settings": {
           "affinity": "free"
         }
       },
       {
         "id": "03c-gpu-waits",
-        "title": "Reduce GPU waits",
-        "instructions": "Repeat the baseline route. Watch for missing or flickering effects.",
+        "title": "Reduce graphics card waits",
+        "instructions": "Repeat the Test 2 route. Watch for missing or flickering effects.",
         "settings": {
           "preciseBarriers": true
         }
       },
       {
+        "id": "03i-60-fps",
+        "title": "Allow up to 60 FPS",
+        "instructions": "Repeat the Test 2 route and check game speed, frame timing and cutscenes.",
+        "settings": {
+          "fastFrames": true
+        }
+      },
+      {
         "id": "03d-prepare-renderer",
-        "title": "Prepare graphics with renderer patches",
-        "instructions": "Wait for Shaders are ready, then run Renderer patches.",
+        "title": "Renderer patches 1 · Prepare graphics",
+        "instructions": "Wait until it says Shaders are ready, then run Renderer patches 2.",
         "action": "prepare",
         "settings": {
           "renderer": true
@@ -311,61 +197,32 @@
       },
       {
         "id": "03d-renderer-patches",
-        "title": "Renderer patches",
-        "instructions": "Prepare graphics with renderer patches first. Watch for changes in geometry, colour or lighting.",
+        "title": "Renderer patches 2 · Play",
+        "instructions": "Run Renderer patches 1 first. Play the Test 2 route and watch for changes in shapes, colour or lighting.",
         "settings": {
           "renderer": true
         }
       },
       {
         "id": "03e-readonly-verify",
-        "title": "Verify read-only GPU memory",
-        "instructions": "Check the report for mismatches. Use the verification run before trying optimization.",
+        "title": "Read-only graphics memory 1 · Check",
+        "instructions": "Play the Test 2 route and save the report. The developer checks it before you try step 2.",
         "settings": {
           "gpuReadOnly": "verify"
         }
       },
       {
         "id": "03f-readonly-optimize",
-        "title": "Optimize read-only GPU memory",
-        "instructions": "Start only after the verification report shows no mismatches. Watch for any visual changes.",
+        "title": "Read-only graphics memory 2 · Use",
+        "instructions": "Only after the developer says step 1 looked fine. Play the Test 2 route and watch for anything that looks different.",
         "settings": {
           "gpuReadOnly": "optimize"
         }
       },
       {
-        "id": "03g-gpu-draw-counters",
-        "title": "Keep draw counters on the GPU",
-        "instructions": "Check that geometry and characters match the baseline.",
-        "settings": {
-          "gpuOnlyIndirectBudget": true
-        }
-      },
-      {
-        "id": "03h-heap-spans-off",
-        "title": "Disable heap-span indexing",
-        "instructions": "Repeat the Series S baseline route to compare CPU frame times.",
-        "settings": {
-          "more": "VICTORY_INDEX_HEAP_SPANS=0"
-        }
-      },
-      {
-        "id": "03i-60-fps",
-        "title": "Allow up to 60 FPS",
-        "instructions": "Repeat the baseline route and check game speed, frame timing and cutscenes.",
-        "settings": {
-          "fastFrames": true
-        }
-      }
-    ]
-  },
-  {
-    "title": "Series X upscaling and frame generation",
-    "cases": [
-      {
         "id": "04-prepare-seriesx",
-        "title": "Prepare Series X graphics at 1080p",
-        "instructions": "Wait for Shaders are ready before recording the Series X baseline.",
+        "title": "Series X 1 · Prepare graphics at 1080p",
+        "instructions": "Wait until it says Shaders are ready, then run Series X 2.",
         "action": "prepare",
         "settings": {
           "console": "series-x",
@@ -374,8 +231,8 @@
       },
       {
         "id": "04a-seriesx-1080p",
-        "title": "Record the Series X baseline at 1080p",
-        "instructions": "Use this as the reference for the other Series X runs.",
+        "title": "Series X 2 · Normal run at 1080p",
+        "instructions": "Play the Test 2 route. Compare the other Series X runs with this one.",
         "settings": {
           "console": "series-x",
           "output": "1920x1080"
@@ -383,8 +240,8 @@
       },
       {
         "id": "04b-dlss-quality",
-        "title": "DLSS Quality at 1080p",
-        "instructions": "Use a supported NVIDIA GPU. Compare with the Series X baseline and watch for ghosting or a blurry HUD.",
+        "title": "Series X 3 · DLSS Quality",
+        "instructions": "NVIDIA RTX cards only. Play the Test 2 route and compare with Series X 2. Watch for ghosting or a blurry HUD.",
         "settings": {
           "console": "series-x",
           "output": "1920x1080",
@@ -394,8 +251,8 @@
       },
       {
         "id": "04c-fsr-quality",
-        "title": "FSR Quality at 1080p",
-        "instructions": "Compare with the Series X baseline and check fine detail while moving.",
+        "title": "Series X 3 · FSR Quality",
+        "instructions": "Play the Test 2 route and compare with Series X 2. Check fine detail while moving.",
         "settings": {
           "console": "series-x",
           "output": "1920x1080",
@@ -404,20 +261,9 @@
         }
       },
       {
-        "id": "04d-fsr-1440p",
-        "title": "FSR Quality at 1440p",
-        "instructions": "Repeat the 1080p FSR run at 1440p.",
-        "settings": {
-          "console": "series-x",
-          "output": "2560x1440",
-          "fsr": "quality",
-          "upscaler": "fsr"
-        }
-      },
-      {
         "id": "04e-fsr-frame-generation",
-        "title": "FSR frame generation",
-        "instructions": "Open and close the map and pause menu. Watch for flicker, smearing or missing frames.",
+        "title": "Series X 4 · FSR frame generation",
+        "instructions": "Play the Test 2 route. Open and close the map and pause menu. Watch for flicker, smearing or missing frames.",
         "settings": {
           "console": "series-x",
           "output": "1920x1080",
@@ -428,8 +274,8 @@
       },
       {
         "id": "04f-dlss-frame-generation",
-        "title": "Test NVIDIA DLSS frame generation",
-        "instructions": "On a supported RTX card, replay the same route. Open and close the map, minimize and restore the window, then save the report. Watch for HUD ghosting, flicker, or a crash.",
+        "title": "Series X 4 · DLSS frame generation",
+        "instructions": "NVIDIA RTX cards only. Play the Test 2 route. Open and close the map, minimize and restore the window, then save the report. Watch for HUD ghosting, flicker or a crash.",
         "settings": {
           "console": "series-x",
           "output": "1920x1080",
@@ -437,24 +283,19 @@
           "upscaler": "dlss",
           "frameGeneration": "dlss"
         }
-      }
-    ]
-  },
-  {
-    "title": "Memory sharing",
-    "cases": [
+      },
       {
         "id": "05a-wait-reference",
-        "title": "Record the GPU-wait reference",
-        "instructions": "Repeat the Series S route. Compare the next memory runs with this report.",
+        "title": "Memory sharing 1 · Reference run",
+        "instructions": "Play the Test 2 route. The next memory sharing runs are compared with this one.",
         "settings": {
           "waitForGpu": true
         }
       },
       {
         "id": "05b-umem-learn",
-        "title": "Learn a memory plan",
-        "instructions": "Play the same route, then save the report. Use Start apply run in the session panel next.",
+        "title": "Memory sharing 2 · Learn",
+        "instructions": "Play the same route, then save the report. Then click Start apply run in the session panel.",
         "action": "memoryLearn",
         "settings": {
           "waitForGpu": true
@@ -462,70 +303,23 @@
       },
       {
         "id": "05c-umem-apply",
-        "title": "Apply the learned memory plan",
-        "instructions": "Finish the guided learning run first. Load the same save and repeat the same route.",
+        "title": "Memory sharing 3 · Apply",
+        "instructions": "Run step 2 first. Load the same save and play the same route.",
         "action": "memoryApply"
       },
       {
-        "id": "05d-large-buffer",
-        "title": "Share a large graphics buffer",
-        "instructions": "Complete learning and applying first. Compare with the GPU-wait reference.",
-        "settings": {
-          "waitForGpu": true,
-          "memoryPlan": "place",
-          "umemLargeBuffers": true
-        }
-      },
-      {
-        "id": "05e-small-readbacks",
-        "title": "Test faster small GPU readbacks",
-        "instructions": "Complete learning and applying first. Compare with the GPU-wait reference.",
-        "settings": {
-          "waitForGpu": true,
-          "memoryPlan": "place",
-          "inlineGpuReadback": true
-        }
-      },
-      {
         "id": "05f-share-async",
-        "title": "Share memory without waiting",
-        "instructions": "Complete learning and applying first. Compare this with the plain Series S baseline. Note any visual changes.",
+        "title": "Memory sharing 4 · Without waiting",
+        "instructions": "Run steps 2 and 3 first. Play the Test 2 route and note anything that looks different.",
         "settings": {
           "memoryPlan": "place",
           "asyncSharing": true
         }
       },
       {
-        "id": "05g-five-threads",
-        "title": "Use five recording threads",
-        "instructions": "Compare with the plain Series S baseline. Send the log if the engine refuses the thread setting.",
-        "settings": {
-          "affinity": "title",
-          "more": "VICTORY_SUBRENDER_WORKERS=5"
-        }
-      }
-    ]
-  },
-  {
-    "title": "Ray tracing",
-    "cases": [
-      {
-        "id": "rt-reference",
-        "title": "Capture the ray-tracing reference",
-        "instructions": "Take a screenshot showing a shadow, indirect lighting and a reflection. Note your position and in-game time."
-      },
-      {
-        "id": "rt-hardware",
-        "title": "Test hardware ray tracing",
-        "instructions": "Use a DXR 1.1 GPU. Match the reference save, camera and time of day. Take another screenshot and report missing or flickering effects.",
-        "settings": {
-          "hardwareRayTracing": true
-        }
-      },
-      {
         "id": "rt-sparse",
-        "title": "Test hardware ray tracing with lower VRAM use",
-        "instructions": "Run Test hardware ray tracing first. Repeat the same route, save the report, and look for missing shadows, reflections, or lighting.",
+        "title": "Ray tracing with less graphics memory",
+        "instructions": "Run Test 6 first. Repeat the same route, save the report, and look for missing shadows, reflections, or lighting.",
         "settings": {
           "hardwareRayTracing": true,
           "sparseRayTracing": true
@@ -533,136 +327,33 @@
       },
       {
         "id": "13-ray-tracing",
-        "title": "Test software ray tracing",
+        "title": "Ray tracing without an RTX card",
         "instructions": "Visit both indoor and outdoor areas. Note changes in lighting and geometry.",
         "settings": {
           "rayTracing": true
         }
-      }
-    ]
-  },
-  {
-    "title": "Optional diagnostics",
-    "cases": [
-      {
-        "id": "native-callers",
-        "title": "Record graphics callers",
-        "instructions": "Play the warmed route for at least two minutes. Send the report with the build hash and caller samples.",
-        "settings": {
-          "census": true
-        }
-      },
-      {
-        "id": "06-low-memory-off",
-        "title": "Compare with low-memory mode off",
-        "instructions": "Repeat the baseline route. If the game freezes, stop the session and save the report.",
-        "settings": {
-          "lowMemory": false
-        }
-      },
-      {
-        "id": "07-adaptive-cache",
-        "title": "Test adaptive memory cache",
-        "instructions": "Compare memory use and stutter with the Series S baseline.",
-        "settings": {
-          "umemResidency": true
-        }
-      },
-      {
-        "id": "08-shader-memory-early",
-        "title": "Prepare shader memory early",
-        "instructions": "Compare memory use and stutter with the Series S baseline.",
-        "settings": {
-          "umemPrefetch": true
-        }
-      },
-      {
-        "id": "09-graphics-cleanup",
-        "title": "Reduce graphics cleanup pauses",
-        "instructions": "Look for late textures or repeating pauses.",
-        "settings": {
-          "adaptiveSweep": true
-        }
       },
       {
         "id": "10-graphics-effects",
-        "title": "Reduce waits for new graphics effects",
-        "instructions": "Prepare graphics first. Note effects, objects, lighting or menus that appear late.",
+        "title": "Fewer waits for new graphics effects",
+        "instructions": "Run Prepare graphics first. Note effects, objects, lighting or menus that appear late.",
         "settings": {
           "limitPipelineStalls": true
         }
       },
       {
-        "id": "11-shared-memory-trace",
-        "title": "Trace shared memory",
-        "instructions": "Use this for memory diagnosis. Run the baseline separately for frame timing.",
-        "settings": {
-          "umemOwnership": true
-        }
-      },
-      {
-        "id": "12-allocator",
-        "title": "Trace allocations",
-        "instructions": "Play the baseline route for at least ten minutes to record allocation activity.",
-        "settings": {
-          "allocHook": true
-        }
-      },
-      {
-        "id": "14-batch-command-lists",
-        "title": "Batch completed graphics command lists",
-        "instructions": "Watch for changes in stutter or missing draws.",
-        "settings": {
-          "batchListRecycle": true
-        }
-      },
-      {
-        "id": "15-reuse-bindings",
-        "title": "Reuse graphics binding lookups",
-        "instructions": "Check for geometry or texture changes.",
-        "settings": {
-          "cacheHeapBindings": true
-        }
-      },
-      {
-        "id": "17-pipeline-duplicates",
-        "title": "Measure duplicate graphics pipelines",
-        "instructions": "Look for exact_matches relative to checked in the report.",
-        "settings": {
-          "readyPipelines": "measure"
-        }
-      },
-      {
-        "id": "18-pipeline-reuse",
-        "title": "Reuse identical graphics pipelines",
-        "instructions": "Use after the duplicate check shows regular exact matches. Compare stutter and peak memory.",
-        "settings": {
-          "readyPipelines": "reuse"
-        }
-      },
-      {
         "id": "19-gpu-passes",
-        "title": "Measure GPU pass times",
-        "instructions": "Play the warmed route for two minutes. Send the GPU pass cost and coverage lines in the report.",
+        "title": "Measure what the graphics card spends time on",
+        "instructions": "Play for two minutes after the world has loaded, then save the report.",
         "action": "play",
         "settings": {
           "gpuPassTiming": true
         }
       },
       {
-        "id": "19-vfx-gpu-passes",
-        "title": "Measure sun shafts, smoke and fire",
-        "instructions": "Prepare graphics first. Spend 30 seconds looking at sunlit haze, then repeat an in-game fire or explosion effect several times with smoke close to the camera. Note when each scene started and save the report. This is a GPU timing run.",
-        "action": "play",
-        "settings": {
-          "gpuPassTiming": true,
-          "more": "VICTORY_GPU_PASS_SAMPLE_EVERY=60"
-        }
-      },
-      {
         "id": "20-upload-feed-check",
-        "title": "Check one upload arena",
-        "instructions": "Play the warmed route for two minutes, then quit and save the report. The report compares game writes with data prepared for the GPU.",
+        "title": "Upload check 1 · Watch",
+        "instructions": "Play for two minutes after the world has loaded, then quit and save the report.",
         "action": "play",
         "settings": {
           "uploadFeedCheck": true,
@@ -671,8 +362,8 @@
       },
       {
         "id": "21-upload-feed-live",
-        "title": "Try the live upload feed",
-        "instructions": "Run Check one upload arena first. Repeat the same route for two minutes. Save the report and note any flicker, missing objects, or freezes.",
+        "title": "Upload check 2 · Use",
+        "instructions": "Run Upload check 1 first. Play the same route for two minutes, save the report and note any flicker, missing objects or freezes.",
         "action": "play",
         "settings": {
           "uploadFeedLive": true,
@@ -680,115 +371,19 @@
         }
       },
       {
-        "id": "22-pipeline-pressure",
-        "title": "Limit graphics warmup when memory is low",
-        "instructions": "Use the warmed graphics cache on the same driving route. Compare peak memory and slow frames with the baseline.",
+        "id": "native-callers",
+        "title": "Record which game code draws (for the PC renderer)",
+        "instructions": "Play for two minutes after the world has loaded, then save the report and send it.",
         "settings": {
-          "pipelinePressure": true
+          "census": true
         }
       },
       {
-        "id": "23-upload-feed-four",
-        "title": "Try four live upload arenas",
-        "instructions": "After the one-arena live test, repeat the same route. Save the report and note any changes to stutter, textures, or geometry.",
-        "action": "play",
+        "id": "colour-troubleshoot",
+        "title": "If colours look wrong or flicker",
+        "instructions": "Use this only if Test 2 shows wrong colours or flicker. Go to the same place, save the report and describe what you saw.",
         "settings": {
-          "uploadFeedLive": true,
-          "waitForGpu": false,
-          "more": "VICTORY_UPLOAD_FEED_ARENAS=4"
-        }
-      },
-      {
-        "id": "title-constant-copy",
-        "title": "Disable aligned constant views",
-        "instructions": "Use if the baseline shows incorrect colours or flicker. Send the report and describe the scene.",
-        "settings": {
-          "more": "VICTORY_CBV_ALIGNED=0"
-        }
-      },
-      {
-        "id": "title-final-ranges",
-        "title": "Disable final streamed ranges",
-        "instructions": "Use if the baseline shows incorrect colours or flicker. Send the report and describe the scene.",
-        "settings": {
-          "more": "VICTORY_FINALS=0"
-        }
-      }
-    ]
-  },
-  {
-    "title": "Developer-requested comparisons",
-    "cases": [
-      {
-        "id": "descriptor-bitmap",
-        "title": "Descriptor slot bitmap",
-        "instructions": "Run when requested by the developer. Use the same save and route as the Series S baseline.",
-        "settings": {
-          "more": "VICTORY_DESCRIPTOR_BITMAP=1"
-        }
-      },
-      {
-        "id": "direct-index-ranges",
-        "title": "Direct index ranges",
-        "instructions": "Run when requested by the developer. Use the same save and route as the Series S baseline.",
-        "settings": {
-          "more": "VICTORY_DIRECT_INDEX_RANGES=1"
-        }
-      },
-      {
-        "id": "card-compare-runs",
-        "title": "GPU memory comparison passes",
-        "instructions": "Run when requested by the developer. Use the same save and route as the Series S baseline.",
-        "settings": {
-          "more": "VICTORY_CARD_COMPARE_RUNS=1"
-        }
-      },
-      {
-        "id": "skip-empty-dispatch",
-        "title": "Skip empty compute dispatches",
-        "instructions": "Run when requested by the developer. Use the same save and route as the Series S baseline.",
-        "settings": {
-          "more": "VICTORY_SKIP_EMPTY_DISPATCH=1"
-        }
-      },
-      {
-        "id": "remap-spans",
-        "title": "Remap texture ranges",
-        "instructions": "Run when requested by the developer. Use the same save and route as the Series S baseline.",
-        "settings": {
-          "more": "VICTORY_REMAP_SPANS=1"
-        }
-      },
-      {
-        "id": "vram-budget-events",
-        "title": "GPU memory budget events",
-        "instructions": "Run when requested by the developer. Use the same save and route as the Series S baseline.",
-        "settings": {
-          "more": "VICTORY_VRAM_BUDGET_EVENTS=1"
-        }
-      },
-      {
-        "id": "dstorage-backfill",
-        "title": "Fill idle streaming slots",
-        "instructions": "Run when requested by the developer. Use the same save and route as the Series S baseline.",
-        "settings": {
-          "more": "VICTORY_DSTORAGE_BACKFILL=1"
-        }
-      },
-      {
-        "id": "pipeline-pieces",
-        "title": "Alternate compute pipeline creation",
-        "instructions": "Run when requested by the developer. Use the same save and route as the Series S baseline.",
-        "settings": {
-          "more": "VICTORY_PIPELINE_PIECES=compute"
-        }
-      },
-      {
-        "id": "gpu-cost-breakdown",
-        "title": "GPU queue cost breakdown",
-        "instructions": "Run when requested by the developer. Use the same save and route as the Series S baseline.",
-        "settings": {
-          "more": "VICTORY_ASYNC_QUEUE=plan\nVICTORY_CARD_SPANS=1"
+          "more": "VICTORY_CBV_ALIGNED=0\nVICTORY_FINALS=0"
         }
       }
     ]

@@ -46,7 +46,7 @@ Everything here is off by default or only measures, until a run says it helps.
 | A leak fixed: placed textures' filler set grew for the whole run | — | on |
 | Keep the last complete save when a newer save manifest is incomplete | — | on, with compatibility for existing saves |
 | Water mosaic fix: group-shared constants thread 0 writes are written even when its pixel left early, and a console skip is kept where the code it skips would loop forever with no lane running (LarpCity 9a42871, from Darner) | — | on; 19 shaders change on NVIDIA, 19 on AMD by a few instructions; the five water volumetrics shaders grow 0.5–1.3%. Translator version 6. Untested on a GPU |
-| From VODKA (a LarpCity fork): large submissions sent in groups as they are prepared, the driver's shader cache trimmed from RAM, pipeline workers that follow free memory, mesh programs' own vertex and primitive counts, the culling chain waited for, ray-tracing top levels built for fast traversal, a whole-program `fast` build profile | `VICTORY_SEND_AS_PREPARED`, `VICTORY_DRIVER_CACHE_TRIM`, `VICTORY_COMPILE_RAM_GUARD`, `VICTORY_MESH_EXACT`, `VICTORY_CULL_FIRST`, `VICTORY_RT_FAST_TRACE` | off; launcher Tests 19-22. Ray queries also skip procedural primitives (the layer builds triangles only): on, translator version 7. Untested on a GPU |
+| From VODKA (a LarpCity fork): large submissions sent in groups as they are prepared, the driver's shader cache trimmed from RAM, pipeline workers that follow free memory, mesh programs' own vertex and primitive counts, the culling chain waited for, ray-tracing top levels built for fast traversal, a whole-program `fast` build profile | `VICTORY_SEND_AS_PREPARED`, `VICTORY_DRIVER_CACHE_TRIM`, `VICTORY_COMPILE_RAM_GUARD`, `VICTORY_MESH_EXACT`, `VICTORY_CULL_FIRST`, `VICTORY_RT_FAST_TRACE` | off; in launcher Tests 3-6. Ray queries also skip procedural primitives (the layer builds triangles only): on, translator version 7. Untested on a GPU |
 | Retain queued DirectStorage file handles and give real-time reads their own priority class | — | on |
 | Host lists' allocators made afresh (they held 9 GB) | `VICTORY_ALLOCATOR_TRIM` | off, in `-Memory` |
 | A commit reserve: an allocation Windows refuses at its limit is tried again instead of ending the run | `VICTORY_COMMIT_RESERVE_MB` | off, 512 in `-Memory` |
@@ -178,21 +178,21 @@ returns reset, fence-complete lists to the idle pool together.
 host list or bound heap changes. **Game streaming workers** caps concurrent
 reads and decompression. **Graphics preparation workers** caps offline shader,
 pipeline and texture preparation at the engine's normal limit or lower.
-Test 12 (`VICTORY_DSTORAGE_IO=auto`) uses parallel handles on drives that
+Test 3 (Smoother loading) sets `VICTORY_DSTORAGE_IO=auto`, which uses parallel handles on drives that
 report no seek penalty and a single handle otherwise. Ordinary runs keep
-parallel handles. Test 13 (`VICTORY_NVIDIA_DYNAMIC_USER_DATA=1`) checks an
+parallel handles. Test 5 (`VICTORY_NVIDIA_DYNAMIC_USER_DATA=1` among others) checks an
 NVIDIA graphics-constant workaround for black or flickering objects. It
 uses a separate shader-cache key and leaves compute translations unchanged.
-Test 14 (`VICTORY_CACHE_ROOT_CONSTANTS=1`) skips unchanged D3D12 root
+Test 4 (`VICTORY_CACHE_ROOT_CONSTANTS=1` among others) skips unchanged D3D12 root
 constant writes within a command list. It reports calls issued and skipped
 and starts off for ordinary play.
-Test 15 (`VICTORY_RECORD_REFRESH_SPANS=1`) summarizes recorded memory
+Test 4 also sets `VICTORY_RECORD_REFRESH_SPANS=1`, which summarizes recorded memory
 refresh ranges and indexes GPU writes when each command list closes. Compare preparation time,
 summary cost and slow frames against Test 2. It starts off for ordinary play.
-Test 16 (`VICTORY_LEAN_INDIRECT_BUDGET=1` with GPU-only draw counters)
+Test 4 also sets `VICTORY_LEAN_INDIRECT_BUDGET=1` with GPU-only draw counters, which
 removes reporting atomics from the indirect clamp shaders. Compare with
-**Keep draw counters on the GPU** to isolate the shader change.
-Test 17 (`VICTORY_CARD_COMPARE_RUNS=1`) shares overlapping GPU comparisons
+`gpuOnlyIndirectBudget` alone to isolate the shader change.
+Test 4 also sets `VICTORY_CARD_COMPARE_RUNS=1`, which shares overlapping GPU comparisons
 while keeping each declared byte range for write-back. Compare it with Test 2.
 **Identical pipeline reuse** can measure how often the game requests an exact
 match for a pipeline that is ready, or share that pipeline and skip a new
@@ -223,25 +223,25 @@ warm results claimed and released.
 priority to graphics pipelines reached by draws on earlier runs. It also
 prepares a bounded set during the first world load on the checked title
 build, retains up to 128 speculative results, and releases them under
-memory pressure. Test 9 records a first run and compares a repeat.
+memory pressure. Test 3 turns it on.
 
 **Pool streamed geometry on the GPU** (`VICTORY_STREAM_GEOMETRY=1`) uses
 reserved D3D12 buffers and a reusable tile pool for finalized, read-only
 placed buffers, when the device and memory budget allow. It caps live
 geometry allocations at 256 MiB and uses the existing upload and retirement
 fences. The pager can capture small uploads at placement within a 16 MiB
-snapshot budget. Test 10 compares the same SSD and route.
+snapshot budget. Test 3 turns it on.
 
 **Read completed GPU results directly** (`VICTORY_DIRECT_READBACK=1`) serves
 checked read locks on compatible single-surface linear textures from a
 completed GPU readback. Mappings stay alive through Unmap. Tiled water
-textures retain their existing copy-back path. Test 11 checks the direct
-read counters and compares the same water and lighting route.
+textures retain their existing copy-back path. Test 4 turns it on; the report counts the direct
+reads.
 
-**Check streaming and stutter** compares a warmed Series S drive in the
+**Test 3 · Smoother loading** compares a warmed Series S drive in the
 launcher. DirectStorage reuses up to 4 MiB of idle CPU scratch by default.
 Set `VICTORY_DSTORAGE_REUSE_SCRATCH=0` to compare with fresh allocations.
-The preset enables `VICTORY_PIPELINE_RESERVE_WORKER=1`, which leaves one
+Test 3 enables `VICTORY_PIPELINE_RESERVE_WORKER=1`, which leaves one
 compiler available for requested work once frames begin if there are at
 least two general workers. It also enables `VICTORY_PIPELINE_SAVE_ON_EXIT=1`,
 which defers binary cache writes during play until normal exit. Both pipeline
@@ -661,10 +661,10 @@ is off by default and covers the console compute method at slot `0x218`.
 | `VICTORY_PORT_JOURNAL=1` | The heaps' records are asked for at the title's submit, and the journal's notes are split into 64 parts with locks of their own (the submit thread's waits ~5 ms + 1 ms to ~0.3 ms; -1 to -3 ms) |
 | `VICTORY_SKIP_EMPTY_DISPATCH=1` | Skip direct compute dispatches with a zero dimension before binding unless they have bridge lighting work. Logs the count. |
 | `VICTORY_WAVE_LOCAL_EARLY=1` | On 32-lane hosts, try keeping EXEC early-outs in Wave64 compute shaders whose local-wave allocation pattern passes the existing checks. Uses a separate shader cache key. |
-| `VICTORY_WAVE_KEEP_SKIPS=1` | On 32-lane hosts (NVIDIA), translates each console wave64 compute shader that needs both host waves two ways: with its skip branches kept, taken wave-wide with bounded meetings, and as before. The smaller result is used, and the exact kept-skips form also replaces an approximate one. 57 shaders change: the tiled cascade shadows, submerged water volumetrics and particle updates shrink 10–20% and no longer run what the console skips, and 33 approximate translations become exact. Off by default; part of the shader cache key. Launcher Test 18. Untested on a GPU |
-| `VICTORY_SEND_AS_PREPARED=1` | A submission sent ahead that weighs enough (512 steps on 12 logical processors or fewer, 256 above) goes to the card in two or three groups (a quarter, a quarter, a half; `VICTORY_SEND_AS_PREPARED_PARTS=2`), each prepared and sent before the next is prepared, so the card runs the first while the CPU prepares the rest. A cut is taken only where nothing after it reads what comes before writes, runs work of ours, or writes what it reads. `report` plans the cuts and sends as before. The frame-rate line counts the cuts and why others were refused. Off by default. Launcher Test 20. Untested on a GPU (VODKA counts up to 1.3 ms a frame) |
-| `VICTORY_MESH_EXACT=1` | Mesh programs pass their own vertex and primitive counts (the console's allocation request) to `SetMeshOutputCounts` instead of the declared maxima, at the block every lane runs before it exports; lanes past a count write nothing. All 8,765 mesh programs take the counts and validate; all 6,794 mesh and pixel pairings still fit. Off by default; part of the shader cache key. Launcher Test 21. Untested on a GPU |
-| `VICTORY_CULL_FIRST=1` | A pipeline of the title's culling chain (depth pyramid, cull count resets, meshlet and batch culls) is waited for until it is made (at most 10 s) instead of being dropped past the frame's budget: a dropped one leaves the indirect mesh draws another frame's counts, and trees and objects flicker. Off by default. Launcher Test 22 |
+| `VICTORY_WAVE_KEEP_SKIPS=1` | On 32-lane hosts (NVIDIA), translates each console wave64 compute shader that needs both host waves two ways: with its skip branches kept, taken wave-wide with bounded meetings, and as before. The smaller result is used, and the exact kept-skips form also replaces an approximate one. 57 shaders change: the tiled cascade shadows, submerged water volumetrics and particle updates shrink 10–20% and no longer run what the console skips, and 33 approximate translations become exact. Off by default; part of the shader cache key. In launcher Test 5. Untested on a GPU |
+| `VICTORY_SEND_AS_PREPARED=1` | A submission sent ahead that weighs enough (512 steps on 12 logical processors or fewer, 256 above) goes to the card in two or three groups (a quarter, a quarter, a half; `VICTORY_SEND_AS_PREPARED_PARTS=2`), each prepared and sent before the next is prepared, so the card runs the first while the CPU prepares the rest. A cut is taken only where nothing after it reads what comes before writes, runs work of ours, or writes what it reads. `report` plans the cuts and sends as before. The frame-rate line counts the cuts and why others were refused. Off by default. In launcher Test 4. Untested on a GPU (VODKA counts up to 1.3 ms a frame) |
+| `VICTORY_MESH_EXACT=1` | Mesh programs pass their own vertex and primitive counts (the console's allocation request) to `SetMeshOutputCounts` instead of the declared maxima, at the block every lane runs before it exports; lanes past a count write nothing. All 8,765 mesh programs take the counts and validate; all 6,794 mesh and pixel pairings still fit. Off by default; part of the shader cache key. In launcher Test 5. Untested on a GPU |
+| `VICTORY_CULL_FIRST=1` | A pipeline of the title's culling chain (depth pyramid, cull count resets, meshlet and batch culls) is waited for until it is made (at most 10 s) instead of being dropped past the frame's budget: a dropped one leaves the indirect mesh draws another frame's counts, and trees and objects flicker. Off by default. In launcher Test 3 |
 
 ### Memory
 
@@ -686,8 +686,8 @@ is off by default and covers the console compute method at slot `0x218`.
 | `VICTORY_COMMIT_RESERVE_MB=<n>` | Holds that much commit from the start (committed, never touched: no physical memory). When Windows refuses memory at its commit limit, the reserve is given up and the allocation tried again, the title's (it traps on the null it would get) and our own (Rust would abort); idle scratch storage goes too, and the reserve is taken again 30 s later once there is room. **Not measured yet**: off by default, 512 in `-Memory` |
 | `VICTORY_BCPACK_CACHE=1` | BCPack texture chunks read already unpacked from the cache folder's `bcpack` (`victory_core::chunk_store`), and those unpacked in a run added. The title's texture files hold 10 GB of BCPack (BC1 and BC7) among 33 GB of zlib; the console's DirectStorage hardware unpacks it, our decoder manages 20-60 MB/s a core (`bcpack_workers` in the DirectStorage debug line says how many cores it takes). Unpacked it is 5-35% larger. `victory textures` (or `play.ps1 -Prepare -Textures`) unpacks all of it ahead, once per copy: about 10 GB on disk. The debug line's `store_hits` and `store_misses` say whether the title asks for the chunks as stored |
 | `VICTORY_DSTORAGE_BACKFILL=1` | Experimental. When a DirectStorage queue head is waiting for staging space, run up to four requests from other queues that fit. The waiting head gets the next available space that can hold it. The DirectStorage debug summary reports `staging_backfills`. |
-| `VICTORY_DRIVER_CACHE_TRIM=1` | A look a minute, five times: the views of NVIDIA's shader cache files (`DXCache\*.nvph`) the driver mapped into the process are taken out of the working set (VODKA counts up to 3 GB of RAM). A number of seconds sets the interval; `report` counts what is resident and takes nothing. Off by default. Launcher Test 19 |
-| `VICTORY_COMPILE_RAM_GUARD=1` | Pipeline workers follow the PC's memory: at most 4 with 16 GB of RAM, 6 with 24, 8 with 32 (unless `VICTORY_PIPELINE_WORKERS` is set), and all but two wait before taking a pipeline while free RAM or commit is under 2 GiB, until both are over 3 GiB. Off by default. Launcher Test 19 |
+| `VICTORY_DRIVER_CACHE_TRIM=1` | A look a minute, five times: the views of NVIDIA's shader cache files (`DXCache\*.nvph`) the driver mapped into the process are taken out of the working set (VODKA counts up to 3 GB of RAM). A number of seconds sets the interval; `report` counts what is resident and takes nothing. Off by default. In launcher Test 3 |
+| `VICTORY_COMPILE_RAM_GUARD=1` | Pipeline workers follow the PC's memory: at most 4 with 16 GB of RAM, 6 with 24, 8 with 32 (unless `VICTORY_PIPELINE_WORKERS` is set), and all but two wait before taking a pipeline while free RAM or commit is under 2 GiB, until both are over 3 GiB. Off by default. In launcher Test 3 |
 | `VICTORY_AFFINITY=free` or `spread` | The title pins every thread it makes (`SetThreadGroupAffinity`, from its thread wrapper at +0x1ad0fd0) to console processor numbers, which Windows took as the PC's: its five list-recording threads ("Subrender:00"-"04", made at +0x43c38a0) all on processors 8-12, two and a half cores of a 24-thread PC sharing their second threads, and nothing of the title above processor 13. `free` (the default): the masks are not applied, Windows places the threads; `spread`: console processor *b* becomes the PC's *b·n/16* up to *(b+1)·n/16* (the subrender threads on 12-18 of 24). `title`: as given. The launcher's safe retry uses `title` |
 
 ### Mapping the title's code (nothing changed, for the port)
@@ -783,7 +783,7 @@ processor numbers are not applied (`VICTORY_AFFINITY`).
 | `Alt+Enter`, `VICTORY_DISPLAY_MODE=borderless` | Switch borderless mode live with Alt+Enter or F10. At startup, `VICTORY_DISPLAY_MODE=borderless` is an alias for `VICTORY_BORDERLESS=1`. |
 | `VICTORY_NO_TEARING=1`, `VICTORY_STRETCH=1` | Disable tearing flags on the native swap chain or fill the client window without preserving the picture's aspect ratio. Both switches default off. |
 | `VICTORY_RT_SPARSE=1` | Experimental hardware RT backing. Maps video memory to positions and acceleration-structure buffers as ranges are used. Defaults off. A device without tiled buffer support uses whole buffers. |
-| `VICTORY_RT_FAST_TRACE=1` or `all` | Top-level acceleration structures are built with `PREFER_FAST_TRACE` instead of `PREFER_FAST_BUILD` (faster rays, slower builds of the one structure); `all` also bottom levels that are never updated, which VODKA found are 1.47 times larger on NVIDIA. Off by default. Launcher Test 22 |
+| `VICTORY_RT_FAST_TRACE=1` or `all` | Top-level acceleration structures are built with `PREFER_FAST_TRACE` instead of `PREFER_FAST_BUILD` (faster rays, slower builds of the one structure); `all` also bottom levels that are never updated, which VODKA found are 1.47 times larger on NVIDIA. Off by default. In launcher Test 6 |
 | `VICTORY_SKIP_EMPTY_LISTS=1` | Skip untouched host command lists while preserving deferred work and queue signals. Defaults off. Detailed GPU timing and frame capture submit every list. |
 | `VICTORY_HEAP_FIRST_LANE=0` | On AMD (on by default there): heap indices are read as one value per wave before their handle is made, against the RX 6000 "device removed" seconds into the world (from larp-amd). `1` turns it on elsewhere |
 | `VICTORY_HOST_RT=1` | Opt in to DXR 1.1 on RTX or RDNA2+. Seven shaders have translator ray-query rules. Another 57 use compiled Larp AMD replacements for shadows, GI and reflections. Host builds check the layout before updating in place and order builds that overlap GPU memory. The session log identifies missing or refused replacements and dropped console BVH walks. Hardware results are untested. |
