@@ -32,6 +32,8 @@ pub struct Options {
     pub cache_heap_bindings: bool,
     pub ready_pipelines: String,
     pub storage_workers: String,
+    /// "safe" (the default), "all" or "off" ([`Presets::performance_safe`]).
+    pub performance: String,
     pub preparation_workers: String,
     pub umem_large_buffers: bool,
     pub umem_residency: bool,
@@ -129,6 +131,7 @@ impl Default for Options {
             cache_heap_bindings: true,
             ready_pipelines: String::new(),
             storage_workers: String::new(),
+            performance: "safe".into(),
             preparation_workers: String::new(),
             umem_large_buffers: false,
             umem_residency: false,
@@ -187,6 +190,10 @@ struct Presets {
     memory_diagnostics: Environment,
     census: Environment,
     rtx_residency: Environment,
+    /// The changes with no known risk to what is drawn, on by default.
+    performance_safe: Environment,
+    /// Also the experimental ones (Performance: Everything).
+    performance_all: Environment,
 }
 
 impl Options {
@@ -233,6 +240,7 @@ impl Options {
             ("Frame generation", &self.frame_generation, &["", "fsr", "dlss"]),
             ("DLSS frame multiplier", &self.dlss_fg_multiplier, &["2", "3", "4", "5", "6"]),
             ("Game streaming workers", &self.storage_workers, &["", "2", "4", "8"]),
+            ("Performance", &self.performance, &["off", "safe", "all"]),
             ("Identical pipeline reuse", &self.ready_pipelines, &["", "measure", "reuse"]),
             ("Graphics preparation workers", &self.preparation_workers, &["", "1", "2", "4"]),
             ("PlayStation touchpad", &self.dualsense_touchpad, &["auto", "map", "split", "off"]),
@@ -337,6 +345,14 @@ impl Options {
         environment.extend(presets.diagnostics);
         if !safe_mode {
             environment.extend(presets.fast);
+            // Every action, Prepare too: some change how shaders translate,
+            // and the shader cache is keyed on them.
+            if self.performance != "off" {
+                environment.extend(presets.performance_safe);
+            }
+            if self.performance == "all" {
+                environment.extend(presets.performance_all);
+            }
         }
         environment.insert("VICTORY_RESIDENCY".into(), "1".into());
         if self.rtx_residency {
@@ -522,5 +538,41 @@ impl Options {
         } else {
             &self.frame_generation
         }
+    }
+}
+
+#[cfg(test)]
+mod performance_tests {
+    use super::*;
+
+    fn environment(performance: &str, action: Action, safe: bool) -> Environment {
+        let options = Options { performance: performance.into(), ..Options::default() };
+        options.environment(action, safe, Path::new(".")).unwrap()
+    }
+
+    #[test]
+    fn performance_is_safe_by_default_and_everything_adds_the_experimental_set() {
+        assert_eq!(Options::default().performance, "safe");
+        let safe = environment("safe", Action::Play, false);
+        assert_eq!(safe.get("VICTORY_COMPILE_RAM_GUARD").map(String::as_str), Some("1"));
+        assert!(!safe.contains_key("VICTORY_MESH_EXACT"));
+        let all = environment("all", Action::Play, false);
+        assert_eq!(all.get("VICTORY_MESH_EXACT").map(String::as_str), Some("1"));
+        assert_eq!(all.get("VICTORY_COMPILE_RAM_GUARD").map(String::as_str), Some("1"));
+        // Unified memory: learns on the first run, places from the next.
+        assert_eq!(all.get("VICTORY_UMEM").map(String::as_str), Some("place"));
+        assert_eq!(all.get("VICTORY_GPU_WRITES").map(String::as_str), Some("learn"));
+        assert!(!safe.contains_key("VICTORY_UMEM_ASYNC"));
+        // The Unified memory setting, when chosen, wins over the preset.
+        let chosen = Options { performance: "all".into(), memory_plan: "off".into(), ..Options::default() };
+        assert_eq!(chosen.environment(Action::Play, false, Path::new(".")).unwrap()["VICTORY_UMEM"], "off");
+        // Prepare translates shaders as the play will.
+        assert_eq!(environment("all", Action::Prepare, false).get("VICTORY_MESH_EXACT").map(String::as_str), Some("1"));
+        let off = environment("off", Action::Play, false);
+        assert!(!off.contains_key("VICTORY_COMPILE_RAM_GUARD") && !off.contains_key("VICTORY_MESH_EXACT"));
+        // Safer settings leave all of it out.
+        assert!(!environment("all", Action::Play, true).contains_key("VICTORY_MESH_EXACT"));
+        let bad = Options { performance: "turbo".into(), ..Options::default() };
+        assert!(bad.validate().is_err());
     }
 }

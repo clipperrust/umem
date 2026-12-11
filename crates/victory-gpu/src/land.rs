@@ -647,6 +647,9 @@ unsafe fn piece_at(
         }
         blocks += done.new;
         dwords += done.dwords;
+        if done.dwords > 0 {
+            crate::gpuwrites::landed(title + from, done.dwords as usize * 4);
+        }
         missing += u64::from(!done.there);
         if done.new > 0 {
             new_pages += 1;

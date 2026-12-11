@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod nvidia;
 mod options;
 mod play_profiles;
 mod process;
@@ -175,6 +176,15 @@ async fn compare_play_reports(
     .map_err(|error| error.to_string())?
 }
 
+/// Help → Fix NVIDIA crashes ([`nvidia`]).
+#[tauri::command]
+async fn fix_nvidia_crashes() -> Result<String, String> {
+    let engine = session::engine_executable().ok_or("The engine (victory.exe) was not found beside the launcher.")?;
+    tauri::async_runtime::spawn_blocking(move || nvidia::fix(&engine))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 async fn choose_upscaler_folder(
     window: WebviewWindow,
@@ -332,6 +342,7 @@ fn main() {
             save_problem_report,
             compare_play_reports,
             choose_upscaler_folder,
+            fix_nvidia_crashes,
             transfer_pipeline_list,
             compare_gpu_waits,
             start_action,

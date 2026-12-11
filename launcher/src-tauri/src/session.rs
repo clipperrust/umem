@@ -481,6 +481,14 @@ impl Launcher {
         } else {
             None
         };
+        // NVIDIA's shader heap, before the game first starts in this launcher
+        // run (`crate::nvidia`): one Windows prompt where it is still small.
+        let heap_note = match engine(&self.base) {
+            Some(engine) if action.needs_shader_archive() && !matches!(action, Action::Prepare) => {
+                crate::nvidia::before_play(&engine.executable)
+            }
+            _ => None,
+        };
         let mut state = self.state.lock().unwrap();
         #[cfg(windows)]
         ensure!(!state.updating, "Wait for the launcher update to finish.");
@@ -535,6 +543,10 @@ impl Launcher {
             .tempdir_in(&runs)
             .context("Could not create a folder for this session")?
             .keep();
+        if let Some(note) = heap_note {
+            // Read with the session's other files when its report is saved.
+            let _ = fs::write(folder.join("nvidia-shader-heap.txt"), note + "\n");
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let run = Run {
             folder: folder.clone(),
@@ -902,6 +914,11 @@ struct Engine {
     working_directory: PathBuf,
 }
 
+/// The engine's executable, if the launcher finds one.
+pub(crate) fn engine_executable() -> Option<PathBuf> {
+    engine(Path::new(".")).map(|engine| engine.executable)
+}
+
 fn engine(base: &Path) -> Option<Engine> {
     let launcher = std::env::current_exe().ok()?;
     let bundled = launcher.with_file_name("victory.exe");
@@ -1026,11 +1043,14 @@ mod tests {
             (r#"{"uploadFeedLive":true}"#, "VICTORY_UPLOAD_FEED"),
             (r#"{"pipelinePressure":true}"#, "VICTORY_PIPELINE_PRESSURE"),
         ] {
-            let options: Options = serde_json::from_str(json).unwrap();
+            // Without the performance presets (which turn some of them on).
+            let options: Options =
+                serde_json::from_str(&json.replace('{', r#"{"performance":"off","#)).unwrap();
+            let plain = Options { performance: "off".into(), ..Options::default() };
             for action in [Action::Play, Action::MemoryTest, Action::Test] {
                 assert_eq!(options.environment(action, false, base).unwrap()[key], "1");
                 assert!(!options.environment(action, true, base).unwrap().contains_key(key));
-                assert!(!Options::default().environment(action, false, base).unwrap().contains_key(key));
+                assert!(!plain.environment(action, false, base).unwrap().contains_key(key));
             }
             assert!(!options.environment(Action::Prepare, false, base).unwrap().contains_key(key));
         }

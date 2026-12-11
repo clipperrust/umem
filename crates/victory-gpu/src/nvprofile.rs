@@ -1,44 +1,33 @@
-//! The NVIDIA driver's shader heap setting for this program, written by
-//! the program itself.
+//! NVIDIA's shader heap for this program, through the driver's own
+//! per-program profiles (ported from Larp's `nv-profile`, from Darner).
 //!
-//! NVIDIA's Windows driver keeps settings per application in profiles (its
-//! driver settings database, by the program's file name) and applies a
-//! process's profile to it. Setting [`SETTING`] is not in NVAPI's header;
-//! with bit [`BIT`] the driver's heap for shaders is larger, and without it
-//! the title under the layer is reported to crash on that driver. Until now
-//! each user set it by hand with NVIDIA Profile Inspector (a profile, the
-//! setting, the program added to it). Those steps are made here through
-//! NVAPI's driver settings calls, before the host device is made:
+//! NVIDIA's Windows driver keeps the compiled code of every pipeline in a
+//! heap of 512 MiB by default. The title under the layer makes far more
+//! pipelines than that holds, and the card is then lost: `0x887A0005`
+//! (`DXGI_ERROR_DEVICE_REMOVED`, -2005270523) or `0x887A0006`. Driver
+//! setting [`SETTING`] (not in NVAPI's header) is the heap's size in bytes;
+//! LarpCity's testers found 2048 MiB ends those crashes. It is set here
+//! through NVAPI's driver settings calls, which NVIDIA Profile Inspector
+//! uses too:
 //!
-//! - The profile is the one the driver has for this program's path
-//!   (`NvAPI_DRS_FindApplicationByName`): one a user made by hand is kept
-//!   and used. With none, the program's file name is put into a profile of
-//!   our own ([`PROFILE`]), made if it is not there, so a renamed program
-//!   gets its own entry in the same profile.
-//! - The bit is added to the value the profile has, and the database is
-//!   saved only when the profile or the value changed: every start after
-//!   the first reads and writes nothing more.
+//! - The profile is the one the driver has for the program (by its path or
+//!   file name): one a user made by hand is kept and used. With none, the
+//!   program's file name is put into a profile of our own ([`PROFILE`]).
+//! - Writing the driver's settings needs administrator rights: NVAPI answers
+//!   `NVAPI_INVALID_USER_PRIVILEGE` (-137) otherwise, and the game is not
+//!   started as administrator. So the write is the command
+//!   `victory nv-profile [--mb 1024|2048]` ([`command`]), which the launcher
+//!   and the in-game menu run as administrator (one prompt of Windows').
+//! - At each start ([`apply`]) the layer reads the setting and, when it is
+//!   under [`DEFAULT_MB`] and is not a size the user chose, tries the same
+//!   write; refused, it says in the log how to do it once.
 //! - The change is the user's driver configuration: it stays when the
-//!   program is gone, and is undone by deleting the profile (Profile
-//!   Inspector, or the driver's own settings program).
+//!   program is gone. `victory nv-profile --remove` deletes our profile.
 //!
-//! - Writing the database needs administrator rights: NVAPI refuses
-//!   `NvAPI_DRS_SetSetting` to a user without them with
-//!   `NVAPI_INVALID_USER_PRIVILEGE` (-137, `nvapi_lite_common.h`), and the
-//!   game is not started as administrator. So the steps are also the
-//!   command `victory nvprofile` ([`command`]), whose exit code says whether
-//!   it needs those rights; the Windows package's `configure.cmd` runs it
-//!   as the user and, where it says so, again as administrator (one prompt
-//!   of Windows'), before the game is ever started. At each start the game
-//!   takes the same steps ([`apply`]): with the setting there they read and
-//!   write nothing.
-//!
-//! Not known: whether a write takes effect in the process that made it
-//! (the driver may have read the profile already), so the line of a write
-//! says that the next start has it for certain. Nothing is done under Wine,
-//! whose driver has no such database, nor where the driver is not NVIDIA's.
-//! (Ported from Larp; `VICTORY_NVPROFILE=0` leaves the driver's settings
-//! alone.)
+//! The driver reads the profile when the program starts: a change applies
+//! from the next start. Nothing is done under Wine, whose driver has no such
+//! database, nor where the driver is not NVIDIA's. `VICTORY_NVPROFILE=0`
+//! leaves the driver's settings alone at the start.
 
 use std::ffi::c_void;
 
@@ -109,10 +98,14 @@ const CREATE_APPLICATION: u32 = 0x4347_A9DE;
 const FIND_APPLICATION_BY_NAME: u32 = 0xEEE5_66B2;
 const SET_SETTING: u32 = 0x577D_D202;
 const GET_SETTING: u32 = 0x73BF_8338;
+const DELETE_PROFILE: u32 = 0x1709_3206;
 
-/// The setting and the bit of its value that is set.
-const SETTING: u32 = 0x001A_BC0F;
-const BIT: u32 = 0x4000_0000;
+/// The setting: the size of the driver's shader heap, in bytes (a DWORD).
+pub const SETTING: u32 = 0x001A_BC0F;
+/// The sizes offered, MiB; the first is what the driver has without one.
+pub const SIZES_MB: [u32; 2] = [1024, 2048];
+/// The size the command and the start set.
+pub const DEFAULT_MB: u32 = 2048;
 
 /// The profile a program with none is put into.
 const PROFILE: &str = "VIctory";
@@ -189,6 +182,7 @@ struct Api {
     find_application_by_name: unsafe extern "C" fn(Handle, *mut u16, *mut Handle, *mut Application) -> i32,
     set_setting: unsafe extern "C" fn(Handle, Handle, *mut Setting) -> i32,
     get_setting: unsafe extern "C" fn(Handle, Handle, u32, *mut Setting) -> i32,
+    delete_profile: unsafe extern "C" fn(Handle, Handle) -> i32,
 }
 
 /// A session of the settings database, ended when dropped.
@@ -204,11 +198,13 @@ impl Drop for Session<'_> {
     }
 }
 
-/// What [`write`] found or did.
+/// What [`write`] found or did for one program.
 pub struct Done {
+    /// The program's file name.
+    pub program: String,
     /// The program was in no profile and was put into [`PROFILE`].
     pub added: bool,
-    /// The setting's value in the profile before, and now.
+    /// The setting's value in the profile before (0: not set), and now.
     pub before: u32,
     pub now: u32,
 }
@@ -299,6 +295,10 @@ fn load() -> Result<Api, String> {
                 *mut c_void,
                 unsafe extern "C" fn(Handle, Handle, u32, *mut Setting) -> i32,
             >(find(GET_SETTING, "NvAPI_DRS_GetSetting")?),
+            delete_profile: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Handle, Handle) -> i32>(find(
+                DELETE_PROFILE,
+                "NvAPI_DRS_DeleteProfile",
+            )?),
         }
     };
     Ok(api)
@@ -309,182 +309,337 @@ fn ok(status: i32, call: &str) -> Result<(), Refused> {
     if status == 0 { Ok(()) } else { Err(Refused { why: format!("{call}: status {status}"), status }) }
 }
 
-/// Has the bit in the setting of this program's profile (the module's
-/// comment), through `api`.
-fn write(api: &Api) -> Result<Done, Refused> {
-    let path = std::env::current_exe().map_err(|e| format!("the program's path: {e}"))?;
-    let file = path.file_name().and_then(|n| n.to_str()).ok_or("the program's file name is not text")?;
-    let mut full = path.to_str().and_then(text).ok_or("the program's path does not fit an NVAPI string")?;
-    let name = text(file).ok_or("the program's file name does not fit an NVAPI string")?;
+/// What a write asks for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Want {
+    /// This size, in bytes.
+    Exact(u32),
+    /// [`DEFAULT_MB`] where the value is under it and not one of
+    /// [`SIZES_MB`] (a size the user chose, or the 1 GiB earlier builds set).
+    Start,
+}
 
+/// The value to write where the profile has `before` (0: not set).
+fn wanted(want: Want, before: u32) -> u32 {
+    match want {
+        Want::Exact(bytes) => bytes,
+        Want::Start if before >= DEFAULT_MB << 20 || SIZES_MB.iter().any(|&mb| before == mb << 20) => before,
+        Want::Start => DEFAULT_MB << 20,
+    }
+}
+
+/// A session of the settings database, loaded.
+fn session(api: &Api) -> Result<Session<'_>, Refused> {
     let mut handle: Handle = std::ptr::null_mut();
     // SAFETY: an out pointer for the session's handle.
     ok(unsafe { (api.create_session)(&mut handle) }, "NvAPI_DRS_CreateSession")?;
     let session = Session { api, handle };
     // SAFETY: the session.
     ok(unsafe { (api.load_settings)(session.handle) }, "NvAPI_DRS_LoadSettings")?;
+    Ok(session)
+}
 
-    // The profile the driver has for this program, else ours with the
-    // program put into it.
+/// The profile the driver has for program `name` (a path or a file name),
+/// if any.
+fn profile_of(session: &Session<'_>, name: &str) -> Result<Option<Handle>, Refused> {
+    let mut name = text(name).ok_or("a program's name does not fit an NVAPI string")?;
     let mut profile: Handle = std::ptr::null_mut();
     let mut application = zeroed::<Application>();
     application.version = version::<Application>();
     // SAFETY: the session, a terminated string of NVAPI's length, and out
     // pointers for the profile and the application's record.
-    let found =
-        unsafe { (api.find_application_by_name)(session.handle, full.as_mut_ptr(), &mut profile, &mut *application) };
-    let added = found == EXECUTABLE_NOT_FOUND;
-    if added {
-        let mut ours = text(PROFILE).expect("a short name");
-        // SAFETY: the session, a terminated string and an out pointer.
-        let status = unsafe { (api.find_profile_by_name)(session.handle, ours.as_mut_ptr(), &mut profile) };
-        if status == PROFILE_NOT_FOUND {
-            let mut made = zeroed::<Profile>();
-            made.version = version::<Profile>();
-            made.name = *ours;
-            // SAFETY: the session, the profile's description and an out pointer.
-            ok(unsafe { (api.create_profile)(session.handle, &mut *made, &mut profile) }, "NvAPI_DRS_CreateProfile")?;
-        } else {
-            ok(status, "NvAPI_DRS_FindProfileByName")?;
-        }
-        let mut application = zeroed::<Application>();
-        application.version = version::<Application>();
-        application.name = *name;
-        // SAFETY: the session, the profile and the application's record.
-        ok(
-            unsafe { (api.create_application)(session.handle, profile, &mut *application) },
-            "NvAPI_DRS_CreateApplication",
-        )?;
-    } else {
-        ok(found, "NvAPI_DRS_FindApplicationByName")?;
+    let found = unsafe {
+        (session.api.find_application_by_name)(session.handle, name.as_mut_ptr(), &mut profile, &mut *application)
+    };
+    if found == EXECUTABLE_NOT_FOUND {
+        return Ok(None);
     }
+    ok(found, "NvAPI_DRS_FindApplicationByName")?;
+    Ok(Some(profile))
+}
 
+/// Our profile, if the driver has it.
+fn ours(session: &Session<'_>) -> Result<Option<Handle>, Refused> {
+    let mut name = text(PROFILE).expect("a short name");
+    let mut profile: Handle = std::ptr::null_mut();
+    // SAFETY: the session, a terminated string and an out pointer.
+    let status = unsafe { (session.api.find_profile_by_name)(session.handle, name.as_mut_ptr(), &mut profile) };
+    if status == PROFILE_NOT_FOUND {
+        return Ok(None);
+    }
+    ok(status, "NvAPI_DRS_FindProfileByName")?;
+    Ok(Some(profile))
+}
+
+/// The setting's value in `profile` (0: not set).
+fn value(session: &Session<'_>, profile: Handle) -> Result<u32, Refused> {
     let mut setting = zeroed::<Setting>();
     setting.version = version::<Setting>();
     // SAFETY: the session, the profile and an out structure.
-    let status = unsafe { (api.get_setting)(session.handle, profile, SETTING, &mut *setting) };
-    let before = match status {
-        0 if setting.kind == 0 => setting.current.dword,
-        0 => return Err(format!("the setting is of type {}, not a DWORD", setting.kind).into()),
-        SETTING_NOT_FOUND => 0,
-        _ => return Err(Refused { why: format!("NvAPI_DRS_GetSetting: status {status}"), status }),
-    };
-    let now = before | BIT;
-    if now != before {
-        let mut setting = zeroed::<Setting>();
-        setting.version = version::<Setting>();
-        setting.id = SETTING;
-        setting.current.dword = now;
-        // SAFETY: the session, the profile and the setting.
-        ok(unsafe { (api.set_setting)(session.handle, profile, &mut *setting) }, "NvAPI_DRS_SetSetting")?;
+    let status = unsafe { (session.api.get_setting)(session.handle, profile, SETTING, &mut *setting) };
+    match status {
+        0 if setting.kind == 0 => Ok(setting.current.dword),
+        0 => Err(format!("the setting is of type {}, not a DWORD", setting.kind).into()),
+        SETTING_NOT_FOUND => Ok(0),
+        _ => Err(Refused { why: format!("NvAPI_DRS_GetSetting: status {status}"), status }),
     }
-    if added || now != before {
+}
+
+/// This program's path and file name.
+fn this_program() -> Result<(String, String), Refused> {
+    let path = std::env::current_exe().map_err(|e| format!("the program's path: {e}"))?;
+    let file = path.file_name().and_then(|n| n.to_str()).ok_or("the program's file name is not text")?.to_owned();
+    let path = path.to_str().ok_or("the program's path is not text")?.to_owned();
+    Ok((path, file))
+}
+
+/// Has the setting as `want` says in the profile of this program and of
+/// each program in `more` (file names), through `api` (the module's comment).
+fn write(api: &Api, want: Want, more: &[String]) -> Result<Vec<Done>, Refused> {
+    let session = session(api)?;
+    let (path, file) = this_program()?;
+    let mut programs = vec![(path, file)];
+    programs.extend(more.iter().filter(|m| !m.is_empty()).map(|m| (m.clone(), m.clone())));
+    let mut done = Vec::new();
+    let mut changed = false;
+    for (lookup, file) in programs {
+        let (profile, added) = match profile_of(&session, &lookup)? {
+            Some(profile) => (profile, false),
+            None => {
+                let profile = match ours(&session)? {
+                    Some(profile) => profile,
+                    None => {
+                        let mut made = zeroed::<Profile>();
+                        made.version = version::<Profile>();
+                        made.name = *text(PROFILE).expect("a short name");
+                        let mut profile: Handle = std::ptr::null_mut();
+                        // SAFETY: the session, the profile's description and an out pointer.
+                        ok(
+                            unsafe { (api.create_profile)(session.handle, &mut *made, &mut profile) },
+                            "NvAPI_DRS_CreateProfile",
+                        )?;
+                        profile
+                    }
+                };
+                let mut application = zeroed::<Application>();
+                application.version = version::<Application>();
+                application.name = *text(&file).ok_or("a program's file name does not fit an NVAPI string")?;
+                // SAFETY: the session, the profile and the application's record.
+                ok(
+                    unsafe { (api.create_application)(session.handle, profile, &mut *application) },
+                    "NvAPI_DRS_CreateApplication",
+                )?;
+                (profile, true)
+            }
+        };
+        let before = value(&session, profile)?;
+        let now = wanted(want, before);
+        if now != before {
+            let mut setting = zeroed::<Setting>();
+            setting.version = version::<Setting>();
+            setting.id = SETTING;
+            setting.current.dword = now;
+            // SAFETY: the session, the profile and the setting.
+            ok(unsafe { (api.set_setting)(session.handle, profile, &mut *setting) }, "NvAPI_DRS_SetSetting")?;
+        }
+        changed |= added || now != before;
+        done.push(Done { program: file, added, before, now });
+    }
+    if changed {
         // SAFETY: the session.
         ok(unsafe { (api.save_settings)(session.handle) }, "NvAPI_DRS_SaveSettings")?;
     }
-    Ok(Done { added, before, now })
+    Ok(done)
 }
 
-/// What [`ensure`] found or did.
+/// What [`ensure`] or [`remove`] found or did.
 pub enum Outcome {
     /// No NVAPI driver settings here (Wine, another card's driver): why.
     NotHere(String),
-    /// The bit was in the profile already: the setting's value.
-    Set(u32),
-    /// The bit was written.
-    Written(Done),
+    /// What was found or written, per program.
+    Done(Vec<Done>),
     /// A step failed: why, and whether it was refused for want of
     /// administrator rights.
     Refused { why: String, needs_administrator: bool },
 }
 
-/// Has the bit in this program's profile (the module's comment), saying
-/// what was found or done.
-pub fn ensure() -> Outcome {
+fn refused(r: Refused) -> Outcome {
+    Outcome::Refused { why: r.why, needs_administrator: r.status == INVALID_USER_PRIVILEGE }
+}
+
+/// The driver's settings calls here, or why there are none.
+fn here() -> Result<Api, String> {
     if on_wine() {
-        return Outcome::NotHere("under Wine, whose driver has no settings database".to_owned());
+        return Err("under Wine, whose driver has no settings database".to_owned());
     }
-    let api = match load() {
-        Ok(api) => api,
-        Err(why) => return Outcome::NotHere(why),
-    };
-    match write(&api) {
-        Ok(Done { added: false, before, now }) if before == now => Outcome::Set(now),
-        Ok(done) => Outcome::Written(done),
-        Err(Refused { why, status }) => Outcome::Refused { why, needs_administrator: status == INVALID_USER_PRIVILEGE },
+    load()
+}
+
+/// Has the setting as `want` says for this program and `more`.
+pub fn ensure(want: Want, more: &[String]) -> Outcome {
+    match here() {
+        Err(why) => Outcome::NotHere(why),
+        Ok(api) => write(&api, want, more).map_or_else(refused, Outcome::Done),
     }
 }
 
-/// Before the host device is made: the setting is in this program's driver
-/// profile from here on (the module's comment). What was found or done is
-/// said in one line; a failure leaves the steps to the user.
+/// The shader heap the driver has for this program, MiB: `Err` without
+/// NVIDIA's driver settings, `Ok(None)` for the driver's default. Needs no
+/// administrator rights.
+pub fn read_mb() -> Result<Option<u32>, String> {
+    let api = here()?;
+    let session = session(&api).map_err(|r| r.why)?;
+    let (path, _) = this_program().map_err(|r| r.why)?;
+    let Some(profile) = profile_of(&session, &path).map_err(|r| r.why)? else { return Ok(None) };
+    let bytes = value(&session, profile).map_err(|r| r.why)?;
+    Ok((bytes != 0).then_some(bytes >> 20))
+}
+
+/// Whether the start would raise the heap this program has
+/// ([`Want::Start`]): `Ok(true)` when it is below [`DEFAULT_MB`] and not a
+/// size the user chose. Needs no administrator rights.
+pub fn needs_raise() -> Result<bool, String> {
+    let api = here()?;
+    let session = session(&api).map_err(|r| r.why)?;
+    let (path, _) = this_program().map_err(|r| r.why)?;
+    let before = match profile_of(&session, &path).map_err(|r| r.why)? {
+        Some(profile) => value(&session, profile).map_err(|r| r.why)?,
+        None => 0,
+    };
+    Ok(wanted(Want::Start, before) != before)
+}
+
+/// Deletes our profile ([`PROFILE`]): whether it was there. A profile a
+/// user made by hand is left as it is.
+pub fn remove() -> Result<bool, Outcome> {
+    let api = here().map_err(Outcome::NotHere)?;
+    let session = session(&api).map_err(refused)?;
+    let Some(profile) = ours(&session).map_err(refused)? else { return Ok(false) };
+    // SAFETY: the session and its profile.
+    ok(unsafe { (api.delete_profile)(session.handle, profile) }, "NvAPI_DRS_DeleteProfile").map_err(refused)?;
+    // SAFETY: the session.
+    ok(unsafe { (api.save_settings)(session.handle) }, "NvAPI_DRS_SaveSettings").map_err(refused)?;
+    Ok(true)
+}
+
+fn mib(bytes: u32) -> String {
+    if bytes == 0 { "the driver's default (512 MiB)".to_owned() } else { format!("{} MiB", bytes >> 20) }
+}
+
+/// Before the host device is made ([`Want::Start`]). What was found or done
+/// is said in one line; a refusal says how to do it once.
 pub(crate) fn apply() {
     if std::env::var("VICTORY_NVPROFILE").is_ok_and(|v| v.trim() == "0") {
         return;
     }
-    let setting = format_args!("{SETTING:#010x}");
-    match ensure() {
-        Outcome::NotHere(why) => tracing::debug!(why, "NVIDIA driver profile: nothing set, no NVAPI driver settings here"),
-        Outcome::Set(now) => {
-            tracing::info!(%setting, value = format_args!("{now:#010x}"), "NVIDIA driver profile: the shader heap setting is set");
+    match ensure(Want::Start, &[]) {
+        Outcome::NotHere(why) => tracing::debug!(why, "NVIDIA shader heap: nothing set, no NVAPI driver settings here"),
+        Outcome::Done(done) => {
+            for d in done {
+                if d.before == d.now {
+                    tracing::info!(program = d.program, size = mib(d.now), "NVIDIA shader heap");
+                } else {
+                    tracing::info!(
+                        program = d.program,
+                        before = mib(d.before),
+                        now = mib(d.now),
+                        "NVIDIA shader heap set; it applies from the next start"
+                    );
+                }
+            }
         }
-        Outcome::Written(Done { added, before, now }) => tracing::info!(
-            %setting,
-            before = format_args!("{before:#010x}"),
-            now = format_args!("{now:#010x}"),
-            program_added_to_profile = added.then_some(PROFILE),
-            "NVIDIA driver profile: the shader heap setting was written for this program; the driver may have read \
-             the profile before this, the next start has it for certain"
-        ),
-        Outcome::Refused { why, needs_administrator: true } => tracing::warn!(
-            %setting,
-            bit = format_args!("{BIT:#010x}"),
+        Outcome::Refused { why, needs_administrator } => tracing::warn!(
             why,
-            "NVIDIA driver profile: the shader heap setting is not set, and writing it needs administrator rights: \
-             run `victory nvprofile` as administrator once (the package's configure.cmd does, with one prompt), or set \
-             it by hand in this program's profile (NVIDIA Profile Inspector)"
-        ),
-        Outcome::Refused { why, needs_administrator: false } => tracing::warn!(
-            %setting,
-            bit = format_args!("{BIT:#010x}"),
-            why,
-            "NVIDIA driver profile: the shader heap setting could not be written; set it by hand in this program's \
-             profile (NVIDIA Profile Inspector)"
+            "NVIDIA shader heap: not raised to {DEFAULT_MB} MiB{}. Without it the game can crash with 0x887A0005 \
+             (device removed). Fix once: the launcher's Fix NVIDIA crashes, or `victory.exe nv-profile` from an \
+             administrator PowerShell",
+            if needs_administrator { ", which needs administrator rights" } else { "" }
         ),
     }
 }
 
-/// `victory nvprofile`: [`ensure`], said in one line on standard output. The
-/// exit code: 0 the setting is set (now or before), 1 a step failed, 2 the
-/// write needs administrator rights, 3 nothing to do here (no NVIDIA
+/// `victory nv-profile [--mb 1024|2048] [--exe name]... | --remove |
+/// --check`, said on standard output. The exit code: 0 done (now or
+/// before), 1 a step failed, 2 the write needs administrator rights (with
+/// `--check`: the heap would be raised), 3 nothing to do here (no NVIDIA
 /// driver settings).
-pub fn command() -> i32 {
-    let path = std::env::current_exe().map_or_else(|_| "this program".to_owned(), |p| p.display().to_string());
-    match ensure() {
+pub fn command(mb: Option<u32>, remove_profile: bool, check: bool, more: &[String]) -> i32 {
+    if check {
+        return match needs_raise() {
+            Ok(false) => {
+                println!("NVIDIA shader heap: set");
+                0
+            }
+            Ok(true) => {
+                println!("NVIDIA shader heap: below {DEFAULT_MB} MiB; `victory nv-profile` as administrator raises it");
+                2
+            }
+            Err(why) => {
+                println!("NVIDIA shader heap: nothing to check here ({why})");
+                3
+            }
+        };
+    }
+    let outcome = if remove_profile {
+        match remove() {
+            Ok(there) => {
+                println!(
+                    "NVIDIA shader heap: {}",
+                    if there { "profile \"VIctory\" removed" } else { "no profile \"VIctory\" to remove" }
+                );
+                return 0;
+            }
+            Err(outcome) => outcome,
+        }
+    } else {
+        let mb = mb.unwrap_or(DEFAULT_MB);
+        if !SIZES_MB.contains(&mb) {
+            println!("NVIDIA shader heap: --mb takes {} or {}", SIZES_MB[0], SIZES_MB[1]);
+            return 1;
+        }
+        ensure(Want::Exact(mb << 20), more)
+    };
+    match outcome {
         Outcome::NotHere(why) => {
-            println!("NVIDIA driver profile: nothing to set here ({why})");
+            println!("NVIDIA shader heap: nothing to set here ({why})");
             3
         }
-        Outcome::Set(now) => {
-            println!("NVIDIA driver profile: the shader heap setting is set for {path} ({SETTING:#010x} = {now:#010x})");
-            0
-        }
-        Outcome::Written(Done { added, before, now }) => {
-            let profile = if added { format!(" in profile \"{PROFILE}\", the program added to it") } else { String::new() };
-            println!(
-                "NVIDIA driver profile: the shader heap setting written for {path}{profile} ({SETTING:#010x}: \
-                 {before:#010x} -> {now:#010x})"
-            );
-            0
-        }
-        Outcome::Refused { why, needs_administrator } => {
-            if needs_administrator {
-                println!("NVIDIA driver profile: writing the shader heap setting needs administrator rights ({why})");
-                2
-            } else {
-                println!("NVIDIA driver profile: the shader heap setting could not be written ({why})");
-                1
+        Outcome::Done(done) => {
+            for d in done {
+                let profile = if d.added { format!(" (put into profile \"{PROFILE}\")") } else { String::new() };
+                if d.before == d.now {
+                    println!("NVIDIA shader heap for {}{profile}: {} already", d.program, mib(d.now));
+                } else {
+                    println!("NVIDIA shader heap for {}{profile}: {} -> {}", d.program, mib(d.before), mib(d.now));
+                }
             }
+            println!("Start the game again for it to apply.");
+            0
         }
+        Outcome::Refused { why, needs_administrator: true } => {
+            println!("NVIDIA shader heap: needs administrator rights ({why}). Run this from an administrator PowerShell.");
+            2
+        }
+        Outcome::Refused { why, needs_administrator: false } => {
+            println!("NVIDIA shader heap: could not be written ({why})");
+            1
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_start_raises_only_sizes_nobody_chose() {
+        const MIB: u32 = 1 << 20;
+        assert_eq!(wanted(Want::Start, 0), 2048 * MIB);
+        assert_eq!(wanted(Want::Start, 512 * MIB), 2048 * MIB);
+        assert_eq!(wanted(Want::Start, 0x6000_0000), 2048 * MIB);
+        assert_eq!(wanted(Want::Start, 1024 * MIB), 1024 * MIB);
+        assert_eq!(wanted(Want::Start, 2048 * MIB), 2048 * MIB);
+        assert_eq!(wanted(Want::Start, 0xC000_0000), 0xC000_0000);
+        assert_eq!(wanted(Want::Exact(1024 * MIB), 2048 * MIB), 1024 * MIB);
     }
 }

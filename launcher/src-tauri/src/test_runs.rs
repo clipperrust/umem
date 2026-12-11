@@ -63,6 +63,8 @@ impl TestRun {
             dualsense_touchpad: saved.dualsense_touchpad.clone(),
             dualsense_trigger_strength: saved.dualsense_trigger_strength.clone(),
             panel: saved.panel,
+            // Each test turns on its own changes over a plain baseline.
+            performance: "off".into(),
             ..Options::default()
         };
         let mut values = serde_json::to_value(baseline)?;

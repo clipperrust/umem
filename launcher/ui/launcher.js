@@ -823,6 +823,19 @@ async function saveReport() {
 }
 byId("save-report").addEventListener("click", saveReport);
 byId("help-report").addEventListener("click", saveReport);
+byId("fix-nvidia").addEventListener("click", async () => {
+  const button = byId("fix-nvidia");
+  error("");
+  feedback("");
+  button.disabled = true;
+  try {
+    feedback(await invoke("fix_nvidia_crashes"));
+  } catch (failure) {
+    error(String(failure));
+  } finally {
+    button.disabled = false;
+  }
+});
 byId("safe-play").addEventListener("click", () => {
   help.close();
   run("play", true);

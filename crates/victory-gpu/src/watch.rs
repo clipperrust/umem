@@ -3846,6 +3846,14 @@ pub(crate) fn install() {
             unsafe { (*context).Rip = exit as u64 };
             EXCEPTION_CONTINUE_EXECUTION
         };
+        // A one-shot guard of `crate::gpuwrites`' learning: the kernel took it
+        // off; the access goes on.
+        if r.ExceptionCode == STATUS_GUARD_PAGE_VIOLATION
+            && r.NumberParameters >= 2
+            && crate::gpuwrites::guard_fault(r.ExceptionInformation[1], r.ExceptionAddress as usize, ours.is_some())
+        {
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
         if r.ExceptionCode != EXCEPTION_ACCESS_VIOLATION as NTSTATUS
             || r.NumberParameters < 2
             || r.ExceptionInformation[0] != WRITE

@@ -37,7 +37,7 @@ Update your graphics driver first: [NVIDIA](https://www.nvidia.com/Download/inde
 
 1. Find the umemVI install folder: open the Start menu, right-click **umemVI**, and choose **Open file location**. If that opens a shortcut, right-click it and choose **Open file location** again. Click the address bar and copy the path.
 2. Open the Start menu, type **PowerShell**, right-click it and choose **Run as administrator**.
-3. Type `cd "`, paste the path, type `"` and press Enter. Then run `.\victory.exe nvprofile`.
+3. Type `cd "`, paste the path, type `"` and press Enter. Then run `.\victory.exe nv-profile`. (Or click **Help → Fix NVIDIA crashes** in the launcher, which does the same.)
 
 It should print `the shader heap setting written` or `is set`. Without this, NVIDIA cards can crash with "device removed".
 

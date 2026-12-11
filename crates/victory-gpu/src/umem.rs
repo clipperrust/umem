@@ -69,6 +69,11 @@ pub fn use_plan_dir(dir: std::path::PathBuf) {
     let _ = PLAN_DIR.set(dir);
 }
 
+/// [`PLAN_DIR`], if the runtime set it.
+pub(crate) fn plan_dir() -> Option<&'static std::path::Path> {
+    PLAN_DIR.get().map(std::path::PathBuf::as_path)
+}
+
 /// The adapter's kind, as the plan file is named by it.
 fn adapter_name(a: &Adapter) -> &'static str {
     if a.is_unified() {

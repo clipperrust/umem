@@ -8,7 +8,7 @@
     "ru-UA"
   ],
   "messages": {
-    "advisor.nv_heap_fix": "[советник] Выполните один раз в PowerShell от имени администратора: victory.exe nvprofile",
+    "advisor.nv_heap_fix": "[советник] Выполните один раз в PowerShell от имени администратора: victory.exe nv-profile",
     "advisor.nv_heap_warn": "[советник] Shader heap NVIDIA стоит на 512 МиБ по умолчанию (может вызвать вылет 0x887A0005 Device Lost).",
     "advisor.ram_below_rated": "[советник] ОЗУ работает на {0} МТ/с (номинал {1} МТ/с — похоже, в BIOS выключен XMP/EXPO).",
     "look.console.about": "Консоль, которую видит игра (тип устройства и объём памяти): от неё зависят базовые настройки. Применяется при следующем запуске; флаг --console имеет приоритет.",

@@ -241,11 +241,39 @@ enum Command {
     },
     /// Show the resolved configuration and check it.
     Config,
-    /// Set the NVIDIA driver's shader heap setting in this program's driver
-    /// profile (`victory-gpu` `nvprofile.rs`). Exit code 0 set, 1 failed, 2
-    /// needs administrator rights, 3 nothing to do (no NVIDIA driver).
+    /// Set NVIDIA's shader heap for the game to 2048 MiB (or `--mb 1024`),
+    /// which prevents 0x887A0005 device-removed crashes. Needs an
+    /// administrator prompt. Exit code 0 set, 1 failed, 2 needs
+    /// administrator rights, 3 nothing to do (no NVIDIA driver).
     #[cfg(windows)]
-    Nvprofile,
+    #[command(name = "nv-profile", alias = "nvprofile")]
+    NvProfile {
+        /// The heap's size: 1024 or 2048 MiB (2048 if left out).
+        #[arg(long, value_name = "MB", value_parser = heap_mb)]
+        mb: Option<u32>,
+        /// Remove the "VIctory" driver profile instead.
+        #[arg(long, conflicts_with_all = ["mb", "exes"])]
+        remove: bool,
+        /// Only say whether the heap still needs raising (exit code 2), with
+        /// no administrator rights needed.
+        #[arg(long, conflicts_with_all = ["mb", "exes", "remove"])]
+        check: bool,
+        /// Another program's file name to give the same heap (the game's own
+        /// executable, for example).
+        #[arg(long = "exe", value_name = "EXE")]
+        exes: Vec<String>,
+    },
+}
+
+/// `nv-profile --mb`: one of the sizes the engine offers.
+#[cfg(windows)]
+fn heap_mb(value: &str) -> Result<u32, String> {
+    let sizes = victory_hle::nvprofile::SIZES_MB;
+    value
+        .parse()
+        .ok()
+        .filter(|mb| sizes.contains(mb))
+        .ok_or_else(|| format!("{} or {}", sizes[0], sizes[1]))
 }
 
 #[derive(Subcommand)]
@@ -349,7 +377,9 @@ fn main() -> Result<()> {
         Command::Textures { paths, jobs } => textures::run(paths, jobs),
         Command::UmemSim(options) => umem_sim::run(options),
         #[cfg(windows)]
-        Command::Nvprofile => std::process::exit(victory_hle::nvprofile::command()),
+        Command::NvProfile { mb, remove, check, exes } => {
+            std::process::exit(victory_hle::nvprofile::command(mb, remove, check, &exes))
+        }
         Command::Pipelines { what: PipelinesCommand::Export { file, all } } => pipelines::export(&file, all),
         Command::Pipelines { what: PipelinesCommand::Import { file, paths } } => pipelines::import(&file, paths),
         #[cfg(windows)]
@@ -363,6 +393,11 @@ fn main() -> Result<()> {
             title_args,
         } => {
             victory_hle::runtime::set_title_args(title_args);
+            #[cfg(windows)]
+            if execute {
+                // The in-game menu shows the shader heap the driver has.
+                victory_hle::settings::shader_heap_is(victory_hle::nvprofile::read_mb().ok());
+            }
             if execute {
                 // Before anything that can pull a mod in (see `host_name::apply`).
                 let host = host_name::apply();
@@ -444,6 +479,24 @@ pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn nv_profile_takes_the_menus_arguments_and_the_old_name() {
+        use clap::Parser;
+        for args in [
+            &["victory", "nv-profile"][..],
+            &["victory", "nvprofile"],
+            &["victory", "nv-profile", "--mb", "2048", "--exe", "game.exe"],
+            &["victory", "nv-profile", "--remove"],
+            &["victory", "nv-profile", "--check"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_ok(), "{args:?}");
+        }
+        assert!(Cli::try_parse_from(["victory", "nv-profile", "--mb", "777"]).is_err());
+        assert!(Cli::try_parse_from(["victory", "nv-profile", "--remove", "--mb", "1024"]).is_err());
+        assert!(Cli::try_parse_from(["victory", "nv-profile", "--check", "--mb", "1024"]).is_err());
+    }
 
     #[test]
     fn config_check_fails_on_a_path_inside_the_repo() {

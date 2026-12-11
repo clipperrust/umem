@@ -55,6 +55,8 @@ pub mod device;
 #[cfg(windows)]
 mod drivercache;
 #[cfg(windows)]
+mod gpuwrites;
+#[cfg(windows)]
 mod draw;
 pub mod dxgi;
 #[cfg(windows)]

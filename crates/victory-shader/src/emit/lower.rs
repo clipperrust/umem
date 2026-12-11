@@ -8,6 +8,7 @@
 
 #[path = "rayquery.rs"]
 mod rayquery;
+mod colors;
 mod first_thread;
 mod mesh;
 mod reciprocal;
@@ -13566,10 +13567,7 @@ impl<'a> Lower<'a> {
                 break;
             }
             let found = match e.target {
-                Target::Color(n) => outputs
-                    .iter()
-                    .position(|o| o.kind == 16 && o.row == Some(u32::from(n)))
-                    .map(|id| (id, ch)),
+                Target::Color(n) => self.color_output(n).map(|id| (id, ch)),
                 Target::Position(0) => by_kind(3).map(|id| (id, ch)),
                 Target::Depth => match ch {
                     0 => by_kind(17)
@@ -14155,7 +14153,7 @@ mod tests {
             vgprs: 8,
             layout: vec![RootParam { sgprs: 4, ..root(RootType::Constants, 0, 0) }],
             used: vec![],
-            io: StageIo::Ps { inputs: vec![], input_addr: 0, db_shader_control: 0, patches: vec![] },
+            io: StageIo::Ps { inputs: vec![], input_addr: 0, db_shader_control: 0, cb_shader_mask: 0, patches: vec![] },
             code: code.into_iter().flat_map(u32::to_le_bytes).collect(),
         };
         let program = ir::build(&native.code, native.wave64, native.vgprs).unwrap();
@@ -14253,6 +14251,7 @@ mod tests {
             inputs: vec![entry(0, 0, true), entry(3, 3, true), entry(5, 6, true)],
             input_addr: 0,
             db_shader_control: 0,
+            cb_shader_mask: 0,
             patches: vec![],
         };
         let sig: Vec<_> = [0, 1, 3, 4, 5, 6, 7].map(element).into();

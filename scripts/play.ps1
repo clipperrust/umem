@@ -7,6 +7,8 @@
 # -DlssDir      with -Fsr4K: the folder of a Streamline release's DLLs (sl.interposer.dll, sl.common.dll,
 #               sl.dlss.dll, nvngx_dlss.dll; VICTORY_DLSS_DIR): DLSS does the upscaling on an NVIDIA RTX card,
 #               and the in-game menu (F4) switches between DLSS and FSR. -Upscaler fsr starts with FSR.
+# -Performance  safe (default): the changes with no known risk to what is drawn; all: also the
+#               experimental ones; off: neither
 # -Build        target\diag (the default, the build all measurements are of) or target\release
 #               Light DRED is requested by default for diag and requires --features diagnostics.
 # -Memory       a measuring run of the ways to free memory that are built but off by default: title
@@ -65,6 +67,7 @@ param(
     [ValidateSet('shadow', 'place')][string]$Umem,
     [switch]$Port,
     [switch]$Wave64,
+    [ValidateSet('off', 'safe', 'all')][string]$Performance = 'safe',
     [ValidateSet('quality', 'balanced', 'performance')][string]$Fsr4K,
     [string]$FsrDir,
     [string]$DlssDir,
@@ -86,6 +89,10 @@ if ($Safe) {
     Add-Preset 'safe'
 } else {
     Add-Preset 'fast'
+    # Performance: 'safe' (the default) the switches with no known risk to
+    # what is drawn; 'all' also the experimental ones (see the README).
+    if ($Performance -ne 'off') { Add-Preset 'performance_safe' }
+    if ($Performance -eq 'all') { Add-Preset 'performance_all' }
 }
 if ($RayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
 if ($Memory) {
