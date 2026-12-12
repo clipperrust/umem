@@ -319,6 +319,7 @@ pub struct Snapshot {
     play_profile: PlayProfile,
     low_memory: bool,
     keyboard_mouse: bool,
+    borderless_mode: String,
     report_ready: bool,
 }
 
@@ -389,7 +390,7 @@ impl Launcher {
             shaders_ready: game_folder
                 .as_ref()
                 .is_some_and(|folder| folder.join(SHADERS).is_file()),
-            engine_ready: engine(&self.base).is_some(),
+            engine_ready: engine(&self.base, false).is_some(),
             windows: cfg!(windows),
             game_folder,
             comparison_ready: state.comparison.is_some(),
@@ -397,6 +398,7 @@ impl Launcher {
             play_profile: state.options.play_profile,
             low_memory: state.options.low_memory,
             keyboard_mouse: state.options.keyboard_mouse,
+            borderless_mode: state.options.borderless_mode.clone(),
             report_ready: !is_running(&state) && state.latest_report.is_some(),
             run: state.run.as_ref().map(|run| run.status.clone()),
             sequence: state.sequence.clone(),
@@ -477,12 +479,13 @@ impl Launcher {
         })
     }
 
-    pub fn save_quick_options(&self, low_memory: bool, keyboard_mouse: bool) -> Result<()> {
+    pub fn save_quick_options(&self, low_memory: bool, keyboard_mouse: bool, borderless_mode: String) -> Result<()> {
         self.update_options(|mut options| {
             if options.play_profile == PlayProfile::Custom {
                 options.low_memory = low_memory;
             }
             options.keyboard_mouse = keyboard_mouse;
+            options.borderless_mode = borderless_mode;
             options
         })
     }
@@ -562,7 +565,7 @@ impl Launcher {
         };
         // NVIDIA's shader heap, before the game first starts in this launcher
         // run (`crate::nvidia`): one Windows prompt where it is still small.
-        let heap_note = match engine(&self.base) {
+        let heap_note = match engine(&self.base, false) {
             Some(engine) if action.plays_game() => {
                 crate::nvidia::before_play(&engine.executable)
             }
@@ -585,7 +588,7 @@ impl Launcher {
             }
             Some(game)
         };
-        let engine = engine(&self.base).context(
+        let engine = engine(&self.base, false).context(
             "The VIctory engine is missing. Reinstall umemVI using the setup file.",
         )?;
         let (options, safe_mode, profile) = if matches!(action, Action::MemoryApply) {
@@ -603,6 +606,13 @@ impl Launcher {
         } else {
             (state.options.clone(), safe_mode, None)
         };
+        // The diagnostics build for tester runs, recordings and when asked;
+        // the optimized one otherwise, or when the diagnostics one is missing.
+        let diagnostics = options.engine_build == "diagnostics"
+            || test.is_some()
+            || action.diagnostics()
+            || action.memory_recording();
+        let engine = if diagnostics { self::engine(&self.base, true).unwrap_or(engine) } else { engine };
         let mut environment = options.environment(action, safe_mode, &self.base)?;
         // A tester run's own switches, last: over the safe preset too.
         if let Some(test) = &test {
@@ -738,6 +748,9 @@ impl Launcher {
             }
         }
         let standard_keys = [
+            "VICTORY_BORDERLESS",
+            "VICTORY_BORDERLESS_EXACT",
+            "VICTORY_BORDERLESS_COMPOSED",
             "VICTORY_UMEM",
             "VICTORY_LOW_MEMORY",
             "VICTORY_LATE_WAIT",
@@ -999,6 +1012,9 @@ fn read_game(base: &Path) -> Option<PathBuf> {
         })
 }
 
+/// The diagnostics build's name beside the launcher (`build.mjs`).
+const DIAGNOSTICS_ENGINE: &str = "victory-diag.exe";
+
 struct Engine {
     executable: PathBuf,
     working_directory: PathBuf,
@@ -1006,12 +1022,15 @@ struct Engine {
 
 /// The engine's executable, if the launcher finds one.
 pub(crate) fn engine_executable() -> Option<PathBuf> {
-    engine(Path::new(".")).map(|engine| engine.executable)
+    engine(Path::new("."), false).map(|engine| engine.executable)
 }
 
-fn engine(base: &Path) -> Option<Engine> {
+/// The engine beside the launcher: the optimized build (`victory.exe`), or
+/// with `diagnostics` the diagnostics build (`victory-diag.exe`) if there
+/// is one. A development build finds the workspace's diagnostics build.
+fn engine(base: &Path, diagnostics: bool) -> Option<Engine> {
     let launcher = std::env::current_exe().ok()?;
-    let bundled = launcher.with_file_name("victory.exe");
+    let bundled = launcher.with_file_name(if diagnostics { DIAGNOSTICS_ENGINE } else { "victory.exe" });
     if cfg!(windows) && bundled.is_file() {
         return Some(Engine {
             executable: bundled,
@@ -1250,10 +1269,11 @@ mod tests {
             renderer: true,
             ..Options::default()
         }).unwrap();
-        launcher.save_quick_options(true, true).unwrap();
+        launcher.save_quick_options(true, true, "exact".into()).unwrap();
         let reopened = Launcher::new(directory.path().into());
         let status = reopened.snapshot();
         assert!(status.low_memory && status.keyboard_mouse);
+        assert_eq!(status.borderless_mode, "exact");
         assert_eq!(reopened.options().console, "series-x");
         assert!(reopened.options().renderer);
     }
@@ -1265,11 +1285,13 @@ mod tests {
         assert_eq!(launcher.snapshot().play_profile, PlayProfile::Custom);
         launcher.save_play_profile(PlayProfile::Automatic).unwrap();
         launcher.save_options(Options { console: "series-x".into(), renderer: true, ..Options::default() }).unwrap();
-        launcher.save_quick_options(true, true).unwrap();
+        launcher.save_quick_options(true, true, "windowed".into()).unwrap();
         let reopened = Launcher::new(directory.path().into());
         assert_eq!(reopened.snapshot().play_profile, PlayProfile::Automatic);
         let options = reopened.options();
         assert!(!options.low_memory && options.keyboard_mouse && options.renderer);
+        let env = options.environment(Action::Play, false, directory.path()).unwrap();
+        assert_eq!(env["VICTORY_BORDERLESS"], "0");
         assert_eq!(options.console, "series-x");
         reopened.save_play_profile(PlayProfile::Custom).unwrap();
         assert!(reopened.options().renderer);

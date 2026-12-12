@@ -34,6 +34,10 @@ pub struct Options {
     pub storage_workers: String,
     /// "safe" (the default), "all" or "off" ([`Presets::performance_safe`]).
     pub performance: String,
+    /// Which engine plays: "" (the optimized build, `victory.exe`) or
+    /// "diagnostics" (`victory-diag.exe`: the measurement lines, slower).
+    /// Tester runs and recordings use the diagnostics build either way.
+    pub engine_build: String,
     pub preparation_workers: String,
     pub umem_large_buffers: bool,
     pub umem_residency: bool,
@@ -203,6 +207,7 @@ impl Default for Options {
             ready_pipelines: String::new(),
             storage_workers: String::new(),
             performance: "safe".into(),
+            engine_build: String::new(),
             preparation_workers: String::new(),
             umem_large_buffers: false,
             umem_residency: false,
@@ -325,6 +330,7 @@ impl Options {
             ("DLSS frame multiplier", &self.dlss_fg_multiplier, &["2", "3", "4", "5", "6"]),
             ("Game streaming workers", &self.storage_workers, &["", "2", "4", "8"]),
             ("Performance", &self.performance, &["off", "safe", "all"]),
+            ("Engine build", &self.engine_build, &["", "diagnostics"]),
             ("Identical pipeline reuse", &self.ready_pipelines, &["", "measure", "reuse"]),
             ("Graphics preparation workers", &self.preparation_workers, &["", "1", "2", "4"]),
             ("Frame rate", &self.frame_rate, &["", "game", "30", "40", "60"]),
@@ -337,7 +343,7 @@ impl Options {
             ("DualSense light bar", &self.dualsense_light_bar, &["", "off", "red", "amber", "magenta", "white"]),
             ("PlayStation touchpad", &self.dualsense_touchpad, &["auto", "map", "split", "off"]),
             ("DualSense adaptive trigger strength", &self.dualsense_trigger_strength, &["strong", "medium", "weak", "off"]),
-            ("Borderless display", &self.borderless_mode, &["", "exact", "composed"]),
+            ("Window mode", &self.borderless_mode, &["", "windowed", "exact", "composed"]),
         ] {
             ensure!(allowed.contains(&value.as_str()), "Invalid {name} option.");
         }
@@ -505,7 +511,8 @@ impl Options {
             (self.textures, "VICTORY_BCPACK_CACHE", "1"),
             (!self.residency_priority || safe_mode, "VICTORY_RESIDENCY_PRIORITY", "0"),
             (self.audio_lock, "VICTORY_AUDIO_LOCK", "1"),
-            (!self.borderless_mode.is_empty(), "VICTORY_BORDERLESS", "1"),
+            (self.borderless_mode == "windowed", "VICTORY_BORDERLESS", "0"),
+            (matches!(self.borderless_mode.as_str(), "exact" | "composed"), "VICTORY_BORDERLESS", "1"),
             (self.borderless_mode == "exact", "VICTORY_BORDERLESS_EXACT", "1"),
             (self.borderless_mode == "composed", "VICTORY_BORDERLESS_COMPOSED", "1"),
             (self.wave64, "VICTORY_WAVE_WIDE", "safe"),

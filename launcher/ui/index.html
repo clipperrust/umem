@@ -54,6 +54,16 @@
             <small id="play-profile-note" role="status"></small>
             <small id="play-profile-hardware" hidden></small>
           </label>
+          <label class="setting quick-window-mode">
+            <span>Window mode</span>
+            <select id="quick-window-mode" disabled>
+              <option value="">Use game settings</option>
+              <option value="windowed">Windowed</option>
+              <option value="exact">Borderless fullscreen</option>
+              <option value="composed">Borderless (composed flip test)</option>
+            </select>
+            <small>Applies the next time you play. Press Alt+Enter to switch in-game.</small>
+          </label>
           <label class="quick-option">
             <span class="setting-icon memory-icon" aria-hidden="true"></span>
             <span><strong>Use less memory</strong><small id="quick-memory-note">For PCs with 16 GB of RAM. Some textures may load later.</small></span>
@@ -289,7 +299,7 @@
         </div></fieldset>
         <fieldset data-category="display"><legend>Display</legend><div class="settings-grid">
           <label class="setting"><span>Output resolution</span><select name="output"><option value="">Console default</option><option value="1280x720">1280 × 720</option><option value="1664x936">1664 × 936</option><option value="1920x1080" data-upscaling-output>1920 × 1080</option><option value="2560x1440" data-upscaling-output>2560 × 1440</option><option value="3840x2160" data-upscaling-output>3840 × 2160</option><optgroup label="Ultrawide"><option value="2560x1080">2560 × 1080</option><option value="3440x1440">3440 × 1440</option><option value="5120x1440">5120 × 1440</option></optgroup></select><small>Custom output uses Series X. Ultrawide options are available with PC upscaling off.</small></label>
-          <label class="setting"><span>Borderless display</span><select name="borderlessMode"><option value="">Use game settings</option><option value="exact">Full monitor</option><option value="composed">Composed flip (test)</option></select><small>Full monitor covers every pixel. Use it with a high-refresh display. Composed flip leaves a one-pixel gap to keep Windows composing the picture.</small></label>
+          <label class="setting"><span>Window mode</span><select name="borderlessMode"><option value="">Use game settings</option><option value="windowed">Windowed</option><option value="exact">Borderless fullscreen</option><option value="composed">Borderless (composed flip test)</option></select><small>Borderless fullscreen fills the current monitor. Composed flip leaves a one-pixel gap to keep Windows composing the picture. Alt+Enter switches between windowed and borderless in-game.</small></label>
           <label class="setting"><span>Frame-rate cap</span><select name="frameRate"><option value="">Launcher default</option><option value="game">Use game settings</option><option value="30">30 FPS</option><option value="40">40 FPS</option><option value="60">60 FPS</option></select><small>Sets the game’s rendered frame-rate target. Actual frame rate depends on your PC.</small></label>
           <label class="setting"><span>Performance overlay</span><select name="performanceOverlay"><option value="">Use game settings</option><option value="0">Hidden at startup</option><option value="1">Compact</option><option value="2">Detailed</option></select><small>Shows FPS, frame time, and resource use. Press F9 in-game to cycle views.</small></label>
           <label class="setting check"><input type="checkbox" name="noTearing"><span><strong>Disable tearing</strong><small>Try this if you see a horizontal break in the picture.</small></span></label>
@@ -299,6 +309,7 @@
         </div></fieldset>
         <fieldset data-category="memory"><legend>Performance and memory</legend><div class="settings-grid">
           <label class="setting"><span>Performance</span><select name="performance"><option value="safe">Safe improvements (recommended)</option><option value="all">Everything (experimental)</option><option value="off">Off</option></select><small>Safe turns on the changes that cut stutter and memory use with no known effect on how the game looks. Everything also turns on the faster but still untested changes, including unified memory, which learns during your first game and saves memory and time from the second: if you see flicker, holes or freezes, go back to Safe. Run Prepare graphics again after changing to or from Everything.</small></label>
+          <label class="setting"><span>Engine build</span><select name="engineBuild"><option value="">Optimized (recommended)</option><option value="diagnostics">Diagnostics</option></select><small>Optimized is the faster build. Diagnostics writes the detailed per-frame measurements a developer may ask for, and is slower. Tester runs and recordings always use Diagnostics. Both share prepared graphics.</small></label>
           <label class="setting check"><input type="checkbox" name="renderer"><span><strong>Renderer patches</strong><small>Enables experimental graphics optimizations that reduce the work the engine does each frame.</small></span></label>
           <label class="setting check"><input type="checkbox" name="preciseBarriers"><span><strong>Reduce GPU waits (experimental)</strong><small>Reduces how much graphics work pauses while the game finishes some calculations. It may improve frame times on supported Windows PCs. Safe mode turns it off.</small></span></label>
           <label class="setting check"><input type="checkbox" name="adaptiveSweep"><span><strong>Reduce graphics cleanup pauses (experimental)</strong><small>Lets the graphics card keep working longer between cleanup pauses when memory has room. Leave Wait for GPU submissions off for this test.</small></span></label>

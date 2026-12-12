@@ -18,6 +18,7 @@ const testerCases = new Map();
 let testerGroups = [];
 const quickMemory = byId("quick-memory");
 const quickInput = byId("quick-input");
+const quickWindowMode = byId("quick-window-mode");
 const playProfile = byId("play-profile");
 const settingsForm = byId("settings-form");
 const settingsFields = [...settingsForm.querySelectorAll("[name]")];
@@ -214,8 +215,11 @@ function render() {
     ? Boolean(profile?.lowMemory ?? (selectedProfile === "lowMemory"))
     : Boolean(quickDraft?.lowMemory ?? snapshot?.lowMemory);
   quickInput.checked = Boolean(quickDraft?.keyboardMouse ?? snapshot?.keyboardMouse);
+  const windowMode = quickDraft?.borderlessMode ?? snapshot?.borderlessMode ?? "";
+  if (quickWindowMode.value !== windowMode) quickWindowMode.value = windowMode;
   quickMemory.disabled = !canChoose || managed;
   quickInput.disabled = !canChoose;
+  quickWindowMode.disabled = !canChoose;
   setText(byId("quick-memory-note"), managed
     ? "Managed by the play preset."
     : "For PCs with 16 GB of RAM. Some textures may load later.");
@@ -888,9 +892,13 @@ byId("open-downloads").addEventListener("click", () => updateUtility("open_downl
 byId("update-release-notes").addEventListener("click", () => updateUtility("open_update_release_notes"));
 byId("cancel-update").addEventListener("click", () => updateUtility("cancel_update_download"));
 settings.addEventListener("close", () => { settingsDirty = false; render(); });
-for (const toggle of [quickMemory, quickInput]) {
-  toggle.addEventListener("change", async () => {
-    quickDraft = { lowMemory: quickMemory.checked, keyboardMouse: quickInput.checked };
+for (const control of [quickMemory, quickInput, quickWindowMode]) {
+  control.addEventListener("change", async () => {
+    quickDraft = {
+      lowMemory: quickMemory.checked,
+      keyboardMouse: quickInput.checked,
+      borderlessMode: quickWindowMode.value,
+    };
     await perform("save_quick_options", quickDraft);
     quickDraft = undefined;
     render();

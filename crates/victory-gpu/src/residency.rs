@@ -287,7 +287,7 @@ pub(crate) fn prefetch_limit(bytes: u64, pressure: bool, critical: bool, limited
 }
 
 /// Opt-in budgets for the 16 GB system-memory target.
-fn low_memory_enabled() -> bool {
+pub(crate) fn low_memory_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_LOW_MEMORY").is_some_and(|v| v == "1"))
 }

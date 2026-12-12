@@ -68,16 +68,27 @@ function bundleResources(runtimeDir) {
   return resources;
 }
 
+// Two engines: the optimized build plays (`victory.exe`, the sidecar), the
+// diagnostics build (`victory-diag.exe`) runs tester runs and recordings and
+// plays when Settings asks for it. The optimized build translates shaders as
+// the diagnostics one does (`victory-shader/diagnostics`), so both share one
+// shader cache and one set of prepared pipelines.
 run("cargo", [
   ...(cross ? ["xwin"] : []),
   "build", "--locked", "--profile", "diag", "-p", "victory",
   "--features", "diagnostics", "--target", target, "--target-dir", engineTarget,
 ], repository, engineEnv);
+run("cargo", [
+  ...(cross ? ["xwin"] : []),
+  "build", "--locked", "--release", "-p", "victory",
+  "--features", "victory-shader/diagnostics", "--target", target, "--target-dir", engineTarget,
+], repository, engineEnv);
 mkdirSync(binaries, { recursive: true });
 copyFileSync(
-  resolve(engineTarget, target, "diag", "victory.exe"),
+  resolve(engineTarget, target, "release", "victory.exe"),
   resolve(binaries, `victory-${target}.exe`),
 );
+const diagnosticsEngine = resolve(engineTarget, target, "diag", "victory.exe");
 
 let runtimeDir = process.env["VICTORY_UPSCALER_SDK_DIR"];
 let temporaryRuntimes;
@@ -90,6 +101,7 @@ try {
     });
   }
   const resources = bundleResources(runtimeDir);
+  resources[diagnosticsEngine] = "victory-diag.exe";
   const shaderDir = resolve(engineTarget, "shader-replace");
   const sourceDir = resolve(repository, "shaders", "replace");
   const requireShaders = process.env.VICTORY_REQUIRE_RT_SHADERS === "1";

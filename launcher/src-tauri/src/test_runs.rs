@@ -72,6 +72,7 @@ impl TestRun {
             preparation_workers: saved.preparation_workers.clone(),
             panel: saved.panel,
             performance_overlay: saved.performance_overlay.clone(),
+            borderless_mode: saved.borderless_mode.clone(),
             // Each test turns on its own changes over a plain baseline.
             performance: "off".into(),
             ..Options::default()
@@ -135,6 +136,7 @@ mod tests {
             preparation_workers: "2".into(),
             gpu: "amd".into(),
             prompt_style: "playstation".into(),
+            borderless_mode: "exact".into(),
             ..Options::default()
         };
         let base = Path::new(".");
@@ -150,6 +152,8 @@ mod tests {
 
         assert_eq!(prep_env.remove("VICTORY_PREPARE_WORKERS").as_deref(), Some("2"));
         assert_eq!(base_env["VICTORY_PROMPTS"], "playstation");
+        assert_eq!(base_env["VICTORY_BORDERLESS"], "1");
+        assert_eq!(base_env["VICTORY_BORDERLESS_EXACT"], "1");
         for key in ["VICTORY_MEMORY_TEST", "VICTORY_FRAME_SAMPLES", "VICTORY_MEMORY_MAP"] {
             base_env.remove(key);
         }

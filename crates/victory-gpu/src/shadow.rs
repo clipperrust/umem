@@ -584,8 +584,8 @@ fn window_card_for(size: u64) -> Option<(ID3D12Resource, bool)> {
 }
 
 /// The most bytes of windows outside buffers that lie in the card's memory
-/// and are filled by the CPU through the bus (`VICTORY_WINDOWS_BAR_MB`; 0, the
-/// default, none): one buffer (`D3D12_HEAP_TYPE_GPU_UPLOAD`), no CPU's side, no
+/// and are filled by the CPU through the bus (`VICTORY_WINDOWS_BAR_MB`; by
+/// default none, or 3 GiB with `VICTORY_LOW_MEMORY=1`): one buffer (`D3D12_HEAP_TYPE_GPU_UPLOAD`), no CPU's side, no
 /// copy to send and no list of changes, unlike [`window_card_most`]. The CPU
 /// only writes them, as no shader is declared to write a window; if one were,
 /// its snapshot and compare would read through the bus, right but slow. In a
@@ -597,9 +597,20 @@ fn window_card_for(size: u64) -> Option<(ID3D12Resource, bool)> {
 fn window_mapped_most() -> u64 {
     static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *MOST.get_or_init(|| {
-        std::env::var("VICTORY_WINDOWS_BAR_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0) << 20
+        let asked = std::env::var("VICTORY_WINDOWS_BAR_MB").ok().and_then(|v| v.trim().parse::<u64>().ok());
+        // With `VICTORY_LOW_MEMORY=1` (16 GB PCs) windows go to the card by
+        // default: on a 16 GB laptop they were 2.5 GB of the PC's memory
+        // while the card had 2.5 GB free, and the run paged to a stop.
+        let most = asked.unwrap_or(if crate::residency::low_memory_enabled() { LOW_MEMORY_WINDOWS_BAR_MB } else { 0 });
+        if asked.is_none() && most > 0 {
+            tracing::info!(most_mb = most, "low memory: windows outside buffers go to the card's memory while a fifth of its budget is free (VICTORY_WINDOWS_BAR_MB=0 keeps them in the PC's)");
+        }
+        most << 20
     })
 }
+
+/// [`window_mapped_most`] with `VICTORY_LOW_MEMORY=1` and no number asked.
+const LOW_MEMORY_WINDOWS_BAR_MB: u64 = 3072;
 
 /// Bytes alive of windows in card memory the CPU maps.
 static WINDOW_MAPPED_BYTES: AtomicU64 = AtomicU64::new(0);

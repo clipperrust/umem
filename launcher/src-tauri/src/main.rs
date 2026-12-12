@@ -105,8 +105,13 @@ fn save_options(launcher: LauncherState<'_>, options: Options) -> Result<(), Str
 }
 
 #[tauri::command]
-fn save_quick_options(launcher: LauncherState<'_>, low_memory: bool, keyboard_mouse: bool) -> Result<(), String> {
-    launcher.save_quick_options(low_memory, keyboard_mouse).map_err(message)
+fn save_quick_options(
+    launcher: LauncherState<'_>,
+    low_memory: bool,
+    keyboard_mouse: bool,
+    borderless_mode: String,
+) -> Result<(), String> {
+    launcher.save_quick_options(low_memory, keyboard_mouse, borderless_mode).map_err(message)
 }
 
 #[tauri::command]

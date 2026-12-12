@@ -237,6 +237,7 @@ impl Resolved {
             skip_intro: saved.skip_intro,
             panel: saved.panel,
             performance_overlay: saved.performance_overlay.clone(),
+            borderless_mode: saved.borderless_mode.clone(),
             debug: saved.debug,
             ..Options::default()
         }
@@ -339,6 +340,7 @@ mod tests {
             hardware_ray_tracing: true,
             upload_feed_live: true,
             keyboard_mouse: true,
+            borderless_mode: "exact".into(),
             adapter: "0".into(),
             more: "VICTORY_HOST_RT=1".into(),
             ..Options::default()
@@ -348,6 +350,7 @@ mod tests {
         assert!(low.low_memory);
         assert!(low.for_safe_retry().low_memory);
         assert!(low.keyboard_mouse);
+        assert_eq!(low.borderless_mode, "exact");
         assert_eq!(low.adapter, "0");
         assert!(!low.upload_feed_live && !low.hardware_ray_tracing);
         assert!(low.fsr.is_empty() && low.frame_generation.is_empty() && low.more.is_empty());

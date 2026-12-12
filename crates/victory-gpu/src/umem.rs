@@ -39,6 +39,10 @@ fn mode() -> u8 {
         let mode = match std::env::var("VICTORY_UMEM").as_deref().map(str::trim) {
             Ok("shadow") => 1,
             Ok("place") => 2,
+            Err(_) if low_memory_default() => {
+                tracing::info!("unified memory: on by default with VICTORY_LOW_MEMORY=1 (VICTORY_UMEM=off turns it off)");
+                2
+            }
             _ => 0,
         };
         match mode {
@@ -48,6 +52,15 @@ fn mode() -> u8 {
         }
         mode
     })
+}
+
+/// Unified memory's default on a 16 GB PC (`VICTORY_LOW_MEMORY=1`), outside
+/// the safe preset: a Test 2 on a 16 GB laptop held 5 GB of copies of title
+/// memory in the PC's memory beside the title's own and paged to a stop.
+/// Placing lets the card read what the plan names where it lies; the first
+/// run learns, the runs after apply.
+fn low_memory_default() -> bool {
+    crate::residency::low_memory_enabled() && std::env::var_os("VICTORY_SAFE").is_none_or(|v| v != "1")
 }
 
 /// Whether the copies are counted (shadow mode or placing).
@@ -458,7 +471,10 @@ fn line(adapter: &Adapter, last: &Comparison, plan: Cost, today: Cost, frames: u
 pub(crate) fn async_sharing() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("VICTORY_UMEM_ASYNC").is_some_and(|v| v == "1");
+        let on = match std::env::var_os("VICTORY_UMEM_ASYNC") {
+            Some(v) => v == "1",
+            None => low_memory_default() && std::env::var("VICTORY_UMEM").is_err(),
+        };
         if on {
             tracing::info!("UMEM: sharing in place with submissions not waited for (VICTORY_UMEM_ASYNC=1)");
         }
