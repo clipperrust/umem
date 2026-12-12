@@ -522,7 +522,11 @@ Windows pipeline preparation chooses its worker count from the CPU and the
 lower of free RAM and available commit at startup. This limits concurrent
 driver compiles on PCs with little memory headroom. `victory warm --jobs`
 sets the count explicitly. Preparation workers run at normal priority and
-read their assigned records directly from the pipeline book. In-game
+read their assigned records directly from the pipeline book. Preparation
+keeps previously requested pipelines first and batches variants of the
+same shaders so workers can reuse translations and compiler state. A worker
+takes up to 128 pipelines and can restart between jobs if its private
+commit reaches 768 MiB. In-game
 compiler threads use normal priority while the loading screen waits for
 them and return to their usual lower priority during play. Generated
 geometry shaders for rectangle draws are cached by their translated shader

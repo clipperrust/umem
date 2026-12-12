@@ -239,14 +239,39 @@ pub fn count(dir: &Path) -> usize {
     n
 }
 
-/// The key and file offset of each recorded pipeline in order.
-pub fn indexed_keys(dir: &Path) -> Vec<(String, u64)> {
+/// What offline preparation needs to schedule a recorded pipeline.
+pub struct RecordedPipeline {
+    pub key: String,
+    pub offset: u64,
+    /// First the vertex, mesh or compute program, then the pixel program.
+    /// These shortened hashes only influence scheduling.
+    pub shader_order: [u64; 2],
+}
+
+/// The indexed records in file order.
+pub fn indexed_records(dir: &Path) -> Vec<RecordedPipeline> {
     let mut all = Vec::new();
     walk_pipelines(dir, |_, offset, e| {
         let key = e.get(..16).unwrap_or_default().iter().map(|b| format!("{b:02x}")).collect();
-        all.push((key, offset));
+        let mut shader_order = [0; 2];
+        if let Some(stages) = shader_records(e) {
+            for stage in stages {
+                let hash = u64::from_be_bytes(stage[1..9].try_into().unwrap());
+                match stage[0] {
+                    0 | 5 | 7 => shader_order[0] = hash,
+                    1 => shader_order[1] = hash,
+                    _ => {}
+                }
+            }
+        }
+        all.push(RecordedPipeline { key, offset, shader_order });
     });
     all
+}
+
+fn shader_records(entry: &[u8]) -> Option<&[[u8; 33]]> {
+    let (&count, data) = entry.get(16..)?.split_first()?;
+    Some(data.get(..33 * usize::from(count))?.as_chunks::<33>().0)
 }
 
 /// The recorded graphics states with this exact mesh and pixel shader pair.
@@ -255,12 +280,9 @@ pub fn mesh_pair(dir: &Path, mesh: u64, pixel: u64) -> Vec<usize> {
     let pixel = pixel.to_be_bytes();
     let mut matches = Vec::new();
     walk_pipelines(dir, |index, _, entry| {
-        let Some((&count, data)) = entry.get(16..).and_then(|rest| rest.split_first()) else {
-            return;
-        };
-        let Some(stages) = data.get(..33 * usize::from(count)) else { return };
+        let Some(stages) = shader_records(entry) else { return };
         let has = |stage, hash: &[u8; 8]| {
-            stages.chunks_exact(33).any(|record| record[0] == stage && &record[1..9] == hash)
+            stages.iter().any(|record| record[0] == stage && &record[1..9] == hash)
         };
         if has(7, &mesh) && has(1, &pixel) {
             matches.push(index);
@@ -374,12 +396,19 @@ pub fn make_at(
     let mut places = HashMap::new();
     walk_shaders(dir, |_, hash, at, len| { places.insert(hash, (at, len)); });
     let mut file = std::fs::File::open(dir.join(SHADERS))?;
-    let mut read = |hash: &[u8; 32]| {
-        let &(at, len) = places.get(hash)?;
-        let mut bytes = vec![0; len as usize];
-        file.seek(SeekFrom::Start(at)).ok()?;
-        file.read_exact(&mut bytes).ok()?;
-        Some(bytes)
+    let mut shaders = HashMap::new();
+    let mut read = |stage, hash| {
+        use std::collections::hash_map::Entry;
+        match shaders.entry(hash) {
+            Entry::Occupied(loaded) => Some(Arc::clone(loaded.get())),
+            Entry::Vacant(slot) => {
+                let &(at, len) = places.get(&hash)?;
+                let mut bytes = vec![0; len as usize];
+                file.seek(SeekFrom::Start(at)).ok()?;
+                file.read_exact(&mut bytes).ok()?;
+                Some(Arc::clone(slot.insert(super::shader(stage, &bytes))))
+            }
+        }
     };
     let mut entry = Vec::new();
     for (n, offset) in which {
@@ -414,19 +443,14 @@ fn read_pipeline(
 #[allow(clippy::type_complexity)]
 fn parse(
     entry: &[u8],
-    read: &mut impl FnMut(&[u8; 32]) -> Option<Vec<u8>>,
+    read: &mut impl FnMut(&'static str, [u8; 32]) -> Option<Arc<Shader>>,
 ) -> Option<(Vec<Arc<Shader>>, Option<Box<GraphicsState>>)> {
-    let mut rest = entry.get(16..)?;
-    let (&count, after) = rest.split_first()?;
-    rest = after;
-    let mut shaders = Vec::new();
-    for _ in 0..count {
-        let (head, after) = rest.split_first_chunk::<33>()?;
-        rest = after;
-        let mut hash = [0; 32];
-        hash.copy_from_slice(&head[1..]);
-        shaders.push(super::shader(STAGES.get(usize::from(head[0]))?, &read(&hash)?));
+    let records = shader_records(entry)?;
+    let mut shaders = Vec::with_capacity(records.len());
+    for head in records {
+        shaders.push(read(STAGES.get(usize::from(head[0]))?, head[1..].try_into().unwrap())?);
     }
+    let rest = &entry[17 + 33 * records.len()..];
     let (&graphics, rest) = rest.split_first()?;
     let g = match graphics {
         0 => None,
@@ -601,6 +625,10 @@ mod tests {
             book.extend(entry);
         }
         std::fs::write(tmp.path().join(PIPELINES), book).unwrap();
+        let indexed = indexed_records(tmp.path());
+        assert_eq!(indexed[0].shader_order, [mesh, pixel]);
+        assert_eq!(indexed[1].shader_order, [pixel, mesh]);
+        assert_eq!(indexed[2].shader_order, [mesh, pixel]);
         assert_eq!(mesh_pair(tmp.path(), mesh, pixel), [0, 2]);
         assert_eq!(mesh_pair(tmp.path(), pixel, mesh), [1]);
         assert!(mesh_pair(tmp.path(), mesh, mesh).is_empty());
@@ -615,13 +643,14 @@ mod tests {
         data.extend([0x22; 17]);
         data.extend(10u32.to_le_bytes());
         std::fs::write(tmp.path().join(PIPELINES), &data).unwrap();
-        let keys = indexed_keys(tmp.path());
-        assert_eq!(keys, [("11".repeat(16), 0), ("22".repeat(16), 20)]);
+        let records = indexed_records(tmp.path());
+        let index: Vec<_> = records.iter().map(|r| (r.key.clone(), r.offset)).collect();
+        assert_eq!(index, [("11".repeat(16), 0), ("22".repeat(16), 20)]);
 
         let mut file = std::io::Cursor::new(&data);
         let mut entry = Vec::new();
         let len = data.len() as u64;
-        read_pipeline(&mut file, len, keys[1].1, &mut entry).unwrap();
+        read_pipeline(&mut file, len, records[1].offset, &mut entry).unwrap();
         assert_eq!(entry, [0x22; 17]);
         assert_eq!(
             read_pipeline(&mut file, len, 41, &mut entry).unwrap_err().kind(),
@@ -718,7 +747,7 @@ mod tests {
         }
         std::fs::write(dir.join(PIPELINES), &bytes[..bytes.len() - 5]).unwrap();
         assert_eq!(count(&dir), 2);
-        assert_eq!(indexed_keys(&dir)[1].0, "01".repeat(16));
+        assert_eq!(indexed_records(&dir)[1].key, "01".repeat(16));
         assert_eq!(walk_pipelines(&dir, |_, _, _| ()), 48);
         let mut shader = vec![5u8];
         shader.extend([9; 32]);

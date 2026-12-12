@@ -14,11 +14,17 @@ use victory_hle::known_pipelines as known;
 
 /// Pipelines a process makes before another takes its place: the compiler's
 /// and the translations' memory goes with it.
-const AT_ONCE: usize = 40;
+const AT_ONCE: usize = 128;
+/// Small queues can spread work over more workers without making tiny batches.
+const MIN_BATCH: usize = 40;
+/// Recycle between jobs if the driver and shader translations need more than this.
+const WORKER_PRIVATE_LIMIT: usize = 768 << 20;
+const MEMORY_CHECK_INTERVAL: usize = 8;
 /// A pipeline that takes longer is taken for one the compiler hangs on.
 const LONGEST: Duration = Duration::from_secs(180);
 /// A worker could not read the pipeline book. Its remaining jobs are retryable.
 const EXIT_PIPELINE_BOOK: i32 = 65;
+const EXIT_RECYCLE: i32 = 66;
 
 /// As the runs count one that takes long.
 const SLOW_MS: f64 = 1000.0;
@@ -71,7 +77,7 @@ fn memory_headroom() -> Option<u64> {
 }
 
 fn select_pipelines(
-    keys: &[String],
+    records: &[known::RecordedPipeline],
     done: &HashSet<&str>,
     bad: &HashSet<String>,
     early: &HashSet<&str>,
@@ -79,16 +85,20 @@ fn select_pipelines(
     used: bool,
     limit: Option<usize>,
 ) -> Vec<usize> {
-    // Those earlier runs drew with first, the others in no order (by key).
-    let mut all: Vec<usize> = (0..keys.len())
+    // Keep first-use priority, then keep variants of the same shaders close
+    // together so a worker can reuse their translations and compiler state.
+    let mut all: Vec<usize> = (0..records.len())
         .filter(|&n| {
-            let key = keys[n].as_str();
+            let key = records[n].key.as_str();
             (again || !done.contains(key))
                 && (again || !bad.contains(key))
                 && (!used || early.contains(key))
         })
         .collect();
-    all.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
+    all.sort_by_key(|&n| {
+        let record = &records[n];
+        (!early.contains(record.key.as_str()), record.shader_order, &record.key)
+    });
     all.truncate(limit.unwrap_or(usize::MAX));
     all
 }
@@ -103,7 +113,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let fingerprint = known::fingerprint();
     let done_file = dir.join("warm-done.txt");
     let bad_file = dir.join(known::WARM_BAD_FILE);
-    let (keys, offsets): (Vec<_>, Vec<_>) = known::indexed_keys(&dir).into_iter().unzip();
+    let records = known::indexed_records(&dir);
     let listed = std::fs::read_to_string(&done_file).unwrap_or_default();
     let mut done: HashSet<&str> = HashSet::new();
     for line in listed.lines() {
@@ -121,7 +131,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     };
     let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
     let early: HashSet<&str> = early.lines().collect();
-    let all = select_pipelines(&keys, &done, &bad, &early, again, used, limit);
+    let all = select_pipelines(&records, &done, &bad, &early, again, used, limit);
     let jobs = crate::preparation_workers(jobs.unwrap_or_else(|| {
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
         let available = memory_headroom();
@@ -132,7 +142,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     }));
     println!(
         "{} pipelines known, {} made before ({fingerprint}), {} bad; {} to make, {jobs} processes",
-        keys.len(),
+        records.len(),
         done.len(),
         bad.len(),
         all.len()
@@ -141,18 +151,20 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         println!("No saved pipelines need preparation.");
         return Ok(());
     }
+    println!("Up to {AT_ONCE} pipelines per worker, grouped by shader.");
     let state = Mutex::new((Vec::<f64>::new(), 0usize, 0usize));
     let done_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&done_file)?);
     // (Read back by the runs: these are made beside the others, not before.)
     let slow_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("slow-pipelines.txt"))?);
     let bad_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&bad_file)?);
-    run_batches(
+    let recycled = run_batches(
         &all,
         jobs,
-        |batch| start_worker(batch, &offsets),
+        |batch| start_worker(batch, &records),
         |n, ms, there| {
+            let key = &records[n].key;
             if ms >= SLOW_MS {
-                let _ = writeln!(lock(&slow_out), "\n{} {ms:.0}", keys[n]);
+                let _ = writeln!(lock(&slow_out), "\n{key} {ms:.0}");
             }
             let mut state = lock(&state);
             state.0.push(ms);
@@ -162,11 +174,12 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
                 println!("{count} of {}, {:.0} s", all.len(), began.elapsed().as_secs_f64());
             }
             drop(state);
-            let _ = writeln!(lock(&done_out), "{fingerprint} {}", keys[n]);
+            let _ = writeln!(lock(&done_out), "{fingerprint} {key}");
         },
         |n, why| {
-            println!("pipeline {n} {}: {why}", keys[n]);
-            let _ = writeln!(lock(&bad_out), "{}", known::format_bad_entry(&keys[n], &fingerprint, &why));
+            let key = &records[n].key;
+            println!("pipeline {n} {key}: {why}");
+            let _ = writeln!(lock(&bad_out), "{}", known::format_bad_entry(key, &fingerprint, &why));
             lock(&state).2 += 1;
         },
     )?;
@@ -176,7 +189,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let elapsed = began.elapsed().as_secs_f64();
     let build_seconds = times.iter().sum::<f64>() / 1e3;
     println!(
-        "{} created, {refused} refused, {crashed} crashed or timed out in {elapsed:.1} s; ms each: median {:.1}, p90 {:.1}, p99 {:.1}, most {:.0}, sum {build_seconds:.1} s",
+        "{} created, {refused} refused, {crashed} crashed or timed out in {elapsed:.1} s ({recycled} workers recycled early for memory); ms each: median {:.1}, p90 {:.1}, p99 {:.1}, most {:.0}, sum {build_seconds:.1} s",
         times.len() - refused,
         at(0.5),
         at(0.9),
@@ -192,9 +205,11 @@ fn run_batches(
     start: impl Fn(&[usize]) -> Result<Child> + Sync,
     each: impl Fn(usize, f64, bool) + Sync,
     bad: impl Fn(usize, String) + Sync,
-) -> Result<()> {
-    let chunks: Vec<&[usize]> = all.chunks(AT_ONCE).collect();
+) -> Result<usize> {
+    let batch_size = all.len().div_ceil(jobs).clamp(MIN_BATCH, AT_ONCE);
+    let chunks: Vec<&[usize]> = all.chunks(batch_size).collect();
     let next = AtomicUsize::new(0);
+    let recycled = AtomicUsize::new(0);
     // Stop launching workers after a setup failure. In-flight workers can still report.
     let failure = OnceLock::new();
     std::thread::scope(|s| {
@@ -208,17 +223,21 @@ fn run_batches(
                         }
                         let outcome = start(rest)
                             .context("could not start warm worker")
-                            .and_then(|process| child(process, &each));
+                            .and_then(|process| child(process, rest, &each));
                         match outcome {
-                            Ok(Some((made, why))) => {
-                                let remaining = &rest[made.min(rest.len())..];
+                            Ok(WorkerExit::Failed(made, why)) => {
+                                let remaining = &rest[made..];
                                 let Some((&n, after)) = remaining.split_first() else {
                                     break;
                                 };
                                 bad(n, why);
                                 rest = after;
                             }
-                            Ok(None) => break,
+                            Ok(WorkerExit::Complete) => break,
+                            Ok(WorkerExit::Recycle(made)) => {
+                                recycled.fetch_add(1, Ordering::Relaxed);
+                                rest = &rest[made..];
+                            }
                             Err(error) => {
                                 let _ = failure.set(error);
                                 return;
@@ -229,14 +248,14 @@ fn run_batches(
             });
         }
     });
-    failure.into_inner().map_or(Ok(()), Err)
+    failure.into_inner().map_or_else(|| Ok(recycled.into_inner()), Err)
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn start_worker(these: &[usize], offsets: &[u64]) -> Result<Child> {
+fn start_worker(these: &[usize], records: &[known::RecordedPipeline]) -> Result<Child> {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, NORMAL_PRIORITY_CLASS};
     let mut flags = NORMAL_PRIORITY_CLASS;
@@ -244,7 +263,7 @@ fn start_worker(these: &[usize], offsets: &[u64]) -> Result<Child> {
         flags |= CREATE_NO_WINDOW;
     }
     let exe = std::env::current_exe().context("could not locate the warm worker executable")?;
-    let list: Vec<String> = these.iter().map(|&n| format!("{n}:{}", offsets[n])).collect();
+    let list: Vec<String> = these.iter().map(|&n| format!("{n}:{}", records[n].offset)).collect();
     Command::new(&exe)
         .args(["warm", "--these", &list.join(",")])
         .stdin(Stdio::null())
@@ -255,8 +274,13 @@ fn start_worker(these: &[usize], offsets: &[u64]) -> Result<Child> {
         .with_context(|| format!("could not spawn {}", exe.display()))
 }
 
-/// On abnormal exit, return the number of reports before the failure and the exit reason.
-fn child(mut process: Child, mut each: impl FnMut(usize, f64, bool)) -> Result<Option<(usize, String)>> {
+enum WorkerExit {
+    Complete,
+    Recycle(usize),
+    Failed(usize, String),
+}
+
+fn child(mut process: Child, expected: &[usize], mut each: impl FnMut(usize, f64, bool)) -> Result<WorkerExit> {
     let Some(out) = process.stdout.take() else {
         let _ = process.kill();
         process.wait().context("warm worker stdout unavailable, failed to reap worker")?;
@@ -284,6 +308,7 @@ fn child(mut process: Child, mut each: impl FnMut(usize, f64, bool)) -> Result<O
             if words.next() == Some("made")
                 && let (Some(n), Some(ms), Some(there)) = (words.next(), words.next(), words.next())
                 && let (Ok(n), Ok(ms)) = (n.parse(), ms.parse())
+                && expected.get(made) == Some(&n)
             {
                 made += 1;
                 each(n, ms, there == "1");
@@ -296,16 +321,21 @@ fn child(mut process: Child, mut each: impl FnMut(usize, f64, bool)) -> Result<O
     if status.as_ref().is_ok_and(|s| s.code() == Some(EXIT_PIPELINE_BOOK)) {
         anyhow::bail!("warm worker could not read the pipeline cache; remaining pipelines are still pending");
     }
+    if status.as_ref().is_ok_and(|s| s.code() == Some(EXIT_RECYCLE)) {
+        anyhow::ensure!(made > 0 && made < expected.len(), "warm worker exited without a batch to resume");
+        return Ok(WorkerExit::Recycle(made));
+    }
     let well = status.as_ref().is_ok_and(|s| s.success());
     if well {
-        return Ok(None);
+        anyhow::ensure!(made == expected.len(), "warm worker exited before reporting all assigned pipelines");
+        return Ok(WorkerExit::Complete);
     }
     let why = if hung.load(Ordering::Relaxed) {
         format!("hung for {} s", LONGEST.as_secs())
     } else {
         status.map_or_else(|e| e.to_string(), |s| format!("{s}"))
     };
-    Ok(Some((made, why)))
+    Ok(WorkerExit::Failed(made, why))
 }
 
 /// What such a process does.
@@ -317,6 +347,8 @@ fn make(dir: &Path, these: &str) -> Result<()> {
     let cfg = victory_core::Config::load()?;
     victory_hle::known_pipelines::use_translations(cfg.cache_subdir("shaders")?);
     let mut out = std::io::stdout();
+    let total = these.len();
+    let mut completed = 0;
     let result = known::make_at(dir, these, |n, came| {
         let told = match came {
             None => writeln!(out, "at {n}"),
@@ -325,6 +357,15 @@ fn make(dir: &Path, these: &str) -> Result<()> {
         if told.and_then(|()| out.flush()).is_err() {
             // Whoever asked is gone.
             std::process::exit(1);
+        }
+        if came.is_some() {
+            completed += 1;
+            if completed < total && completed.is_multiple_of(MEMORY_CHECK_INTERVAL)
+                && victory_hle::modules::xmem::process_memory()
+                    .is_some_and(|memory| memory.PrivateUsage >= WORKER_PRIVATE_LIMIT)
+            {
+                std::process::exit(EXIT_RECYCLE);
+            }
         }
     });
     // Without what a run's end does (nothing to save, the host's threads).
@@ -438,9 +479,28 @@ mod tests {
     }
 
     #[test]
+    fn worker_recycling_resumes_the_unfinished_jobs_without_quarantining_them() {
+        let done = Mutex::new(Vec::new());
+        let recycled = run_batches(
+            &[7, 8, 9],
+            1,
+            |rest| match rest {
+                [7, 8, 9] => fake_child(&format!("echo made 7 1 1&exit /b {EXIT_RECYCLE}"), Stdio::piped()),
+                [8, 9] => fake_child("echo made 8 1 1&echo made 9 1 1", Stdio::piped()),
+                _ => panic!("unexpected batch {rest:?}"),
+            },
+            |n, _, _| lock(&done).push(n),
+            |_, _| panic!("memory recycling is not a compiler failure"),
+        )
+        .unwrap();
+        assert_eq!(recycled, 1);
+        assert_eq!(*lock(&done), [7, 8, 9]);
+    }
+
+    #[test]
     fn startup_failure_preserves_another_workers_completion() {
         // Hold the failed start until its peer has reported the only key in its chunk.
-        let keys: Vec<_> = (0..=AT_ONCE).collect();
+        let keys: Vec<_> = (0..=MIN_BATCH).collect();
         let (confirmed, received) = std::sync::mpsc::channel();
         let received = Mutex::new(received);
         let error = run_batches(
@@ -448,10 +508,10 @@ mod tests {
             2,
             |chunk| {
                 if chunk[0] == 0 {
-                    assert_eq!(lock(&received).recv_timeout(Duration::from_secs(5)).unwrap(), AT_ONCE);
+                    assert_eq!(lock(&received).recv_timeout(Duration::from_secs(5)).unwrap(), MIN_BATCH);
                     anyhow::bail!("worker unavailable")
                 }
-                fake_child(&format!("echo made {AT_ONCE} 1 1"), Stdio::piped())
+                fake_child(&format!("echo made {MIN_BATCH} 1 1"), Stdio::piped())
             },
             |n, _, _| confirmed.send(n).unwrap(),
             |_, _| panic!("unexpected bad pipeline"),
@@ -470,13 +530,13 @@ mod tests {
             hex_key('3'),
             hex_key('4'),
         );
-        let keys = vec![
+        let records = [
             k_done.clone(),
             k_bad_current.clone(),
             k_bad_old.clone(),
             k_legacy_bad.clone(),
             k_fresh.clone(),
-        ];
+        ].map(|key| known::RecordedPipeline { key, offset: 0, shader_order: [0; 2] });
         let done = HashSet::from([k_done.as_str()]);
         let early = HashSet::from([k_bad_current.as_str(), k_fresh.as_str()]);
         let current_entry = known::format_bad_entry(&k_bad_current, "1111111111111111", "exit code: 0xc0000005");
@@ -492,14 +552,32 @@ mod tests {
         assert_eq!(bad, HashSet::from([k_bad_current.clone(), k_legacy_bad]));
 
         // Early non-done/non-bad first (k_fresh = 4), then stale-fingerprint k_bad_old (2).
-        assert_eq!(select_pipelines(&keys, &done, &bad, &early, false, false, None), vec![4, 2]);
+        assert_eq!(select_pipelines(&records, &done, &bad, &early, false, false, None), vec![4, 2]);
         // --again retries done and bad pipelines (early indices 1, 4 first, then 0, 2, 3).
-        assert_eq!(select_pipelines(&keys, &done, &bad, &early, true, false, None), vec![1, 4, 0, 2, 3]);
-        assert_eq!(select_pipelines(&keys, &done, &bad, &early, true, true, None), vec![1, 4]);
+        assert_eq!(select_pipelines(&records, &done, &bad, &early, true, false, None), vec![1, 4, 0, 2, 3]);
+        assert_eq!(select_pipelines(&records, &done, &bad, &early, true, true, None), vec![1, 4]);
         // Simulating VICTORY_WARM_BAD=0 clears bad while still honoring done.
         assert_eq!(
-            select_pipelines(&keys, &done, &HashSet::new(), &early, false, false, None),
+            select_pipelines(&records, &done, &HashSet::new(), &early, false, false, None),
             vec![1, 4, 2, 3]
+        );
+    }
+
+    #[test]
+    fn groups_shader_variants_after_previously_used_pipelines() {
+        let records = [("a", [2, 2]), ("b", [1, 9]), ("c", [2, 1]), ("d", [1, 9])]
+            .map(|(key, shader_order)| known::RecordedPipeline { key: key.into(), offset: 0, shader_order });
+        assert_eq!(
+            select_pipelines(
+                &records,
+                &HashSet::new(),
+                &HashSet::new(),
+                &HashSet::from(["a"]),
+                false,
+                false,
+                None,
+            ),
+            [0, 1, 3, 2]
         );
     }
 }
