@@ -511,6 +511,13 @@ makes those that earlier runs recorded (`VICTORY_PIPELINE_BOOK=1`, on in
 `play.ps1` and the launchers), so a pipeline no run has used yet is still
 made the first time it is drawn.
 
+**Help → Prepare all recorded pipelines** runs `victory warm` before play,
+including saved pipelines the game had created but never drawn with. The
+matching option in **Tester runs** uses Test 2's graphics settings. Full
+preparation can take longer and use more disk space. It can resume after
+being stopped, and the session report counts pipelines the driver could
+not create.
+
 Windows pipeline preparation chooses its worker count from the CPU and the
 lower of free RAM and available commit at startup. This limits concurrent
 driver compiles on PCs with little memory headroom. `victory warm --jobs`

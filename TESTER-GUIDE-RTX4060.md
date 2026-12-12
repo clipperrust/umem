@@ -66,7 +66,8 @@ Press **F9** once more to hide it. The panel costs almost nothing, so leaving it
 
 | What you see | Do this |
 | --- | --- |
-| The game closes with "device removed" or a black screen | Repeat **Help → Fix NVIDIA crashes**, restart Windows, try again |
+| The game closes with "device removed" | Repeat **Help → Fix NVIDIA crashes**, restart Windows, and try again |
+| After choosing New Game or loading a save, the picture is black and audio plays | Save the report. In **Tester runs**, choose **Prepare all recorded pipelines for Test 2**. Save its report when it finishes. Retry the same scene in **Test 2 · Normal run**, then save the play report and note whether and when the picture came back. Pause the performance tests until the scene is visible |
 | It crashes after 5–10 minutes | Check **Use less memory** is on, close other apps, and note the time it crashed |
 | Long pauses in new places | Normal on the first visit. Run **Prepare graphics** after playing |
 | Buttons do nothing at first | Wait until the shader counter at the top reaches 100% |

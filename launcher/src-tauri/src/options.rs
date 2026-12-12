@@ -465,7 +465,7 @@ impl Options {
                 environment.insert(key.into(), value.into());
             }
         }
-        if matches!(action, Action::Prepare) && !self.preparation_workers.is_empty() {
+        if action.prepares_graphics() && !self.preparation_workers.is_empty() {
             environment.insert("VICTORY_PREPARE_WORKERS".into(), self.preparation_workers.clone());
         }
         environment.extend(self.overrides()?);

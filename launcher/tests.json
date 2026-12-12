@@ -27,6 +27,12 @@
         "instructions": "Restart Windows before the test. Load your save and play the same open-world route for 10 minutes. Note the start and end points."
       },
       {
+        "id": "02-prepare-all",
+        "title": "Prepare all recorded pipelines for Test 2",
+        "instructions": "After a run has recorded pipelines, prepare them all with Test 2’s graphics settings. This may take a long time and use extra disk space. You can stop and resume. Once it finishes, run Test 2 and check the opening scene.",
+        "action": "prepareAll"
+      },
+      {
         "id": "controller-check",
         "title": "Check your controller",
         "instructions": "Connect the controller before starting. Check sticks, triggers, and prompts. On a PlayStation controller, drag and pinch the map, then try a swipe in gameplay. Test DualSense trigger strength separately over USB.",

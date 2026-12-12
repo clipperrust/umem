@@ -35,6 +35,7 @@ const groups = [...settingsBody.querySelectorAll("[data-category]")].map((field)
 let section = "all";
 const actionNames = {
   play: "Game session", test: "Detailed test", memoryTest: "Play test", prepare: "Preparing graphics",
+  prepareAll: "Preparing all recorded pipelines",
   memoryLearn: "Memory comparison · Learning", memoryApply: "Memory comparison · Applying",
   pipelineImport: "Pipeline import", pipelineExport: "Pipeline export",
   barrierReplay: "GPU wait comparison",
@@ -104,7 +105,9 @@ function render() {
     const seq = snapshot.sequence;
     if (seq && !seq.done) label = `Automatic step ${seq.current + 1} of ${seq.steps}: ${label}`;
     tone = "ready";
-    instructions = snapshot.run.action === "prepare"
+    instructions = snapshot.run.action === "prepareAll"
+      ? "Keep umemVI open until preparation finishes. You can stop and resume later."
+      : snapshot.run.action === "prepare"
       ? "Leave this window open while umemVI prepares graphics for your PC."
       : snapshot.run.action === "memoryTest"
       ? "Load your save, play for about ten minutes, and quit from the game menu. Then save your report here."
@@ -160,6 +163,7 @@ function render() {
   switchView.setAttribute("aria-expanded", String(advancedView));
   const shadersMissing = gameReady && !snapshot.shadersReady;
   byId("prepare").disabled = byId("home-prepare").disabled = !canRun || !snapshot?.shadersReady;
+  byId("prepare-all").disabled = byId("prepare").disabled;
   setText(byId("prepare-note"), shadersMissing
     ? "The selected folder is missing the graphics files needed for this step."
     : "Do this before playing if the game stutters while loading new areas. It may take several minutes.");
@@ -872,6 +876,10 @@ byId("prepare").addEventListener("click", () => {
   run("prepare");
 });
 byId("home-prepare").addEventListener("click", () => run("prepare"));
+byId("prepare-all").addEventListener("click", () => {
+  help.close();
+  run("prepareAll");
+});
 function recordMemoryTest() {
   if (help.open) help.close();
   confirmAction("Record a play test", "Load your save, follow the route you were asked to test for about ten minutes, then quit from the game menu. Come back here to save the report.", "Start play test", () => run("memoryTest"));

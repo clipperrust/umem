@@ -34,6 +34,7 @@ const OPTIONS_FILE: &str = "launcher-options.json";
 pub enum Action {
     Play,
     Prepare,
+    PrepareAll,
     Test,
     MemoryTest,
     MemoryLearn,
@@ -50,6 +51,7 @@ impl Action {
         match self {
             Self::Play => "play",
             Self::Prepare => "prepare",
+            Self::PrepareAll => "prepare-all",
             Self::Test => "test",
             Self::MemoryTest => "memory-test",
             Self::MemoryLearn => "memory-learn",
@@ -79,8 +81,16 @@ impl Action {
         }
     }
 
+    pub fn prepares_graphics(self) -> bool {
+        matches!(self, Self::Prepare | Self::PrepareAll)
+    }
+
+    fn plays_game(self) -> bool {
+        matches!(self, Self::Play) || self.memory_recording()
+    }
+
     fn needs_shader_archive(self) -> bool {
-        matches!(self, Self::Play | Self::Prepare) || self.memory_recording()
+        self.prepares_graphics() || self.plays_game()
     }
 
     fn steps(
@@ -105,8 +115,11 @@ impl Action {
                     ],
                 )])
             }
-            Self::Prepare => {
+            Self::Prepare | Self::PrepareAll => {
                 let game = game.context("Choose your game folder first.")?;
+                let all = matches!(self, Self::PrepareAll);
+                // Pipeline compilation runs on the GPU that will use the cache.
+                let gpu = if all { "auto" } else { options.gpu.as_str() };
                 let mut steps = Vec::new();
                 if environment
                     .get("VICTORY_BCPACK_CACHE")
@@ -122,11 +135,13 @@ impl Action {
                     vec![
                         "shaders".into(),
                         "--gpu".into(),
-                        options.gpu.as_str().into(),
+                        gpu.into(),
                         game.into(),
                     ],
                 ));
-                if options.gpu == "auto" {
+                if all {
+                    steps.push(("Preparing all recorded pipelines", vec!["warm".into()]));
+                } else if gpu == "auto" {
                     steps.push((
                         "Preparing saved pipelines",
                         vec!["warm".into(), "--used".into()],
@@ -178,6 +193,7 @@ impl Action {
         match self {
             Self::Play => "Game closed",
             Self::Prepare => "Shaders are ready",
+            Self::PrepareAll => "Full graphics preparation finished",
             Self::Test => "Test run finished",
             Self::MemoryTest => "Memory test finished. Share the session folder.",
             Self::MemoryLearn => "Learning run finished. Start the apply run from the same save.",
@@ -484,7 +500,7 @@ impl Launcher {
         // NVIDIA's shader heap, before the game first starts in this launcher
         // run (`crate::nvidia`): one Windows prompt where it is still small.
         let heap_note = match engine(&self.base) {
-            Some(engine) if action.needs_shader_archive() && !matches!(action, Action::Prepare) => {
+            Some(engine) if action.plays_game() => {
                 crate::nvidia::before_play(&engine.executable)
             }
             _ => None,
@@ -710,7 +726,7 @@ impl Launcher {
             Outcome::Stopped => "Session stopped".into(),
             Outcome::Failed => detail.expect("failures have a description"),
         };
-        let checkpoint = if action.needs_shader_archive() && !matches!(action, Action::Prepare) {
+        let checkpoint = if action.plays_game() {
             File::open(folder.join("log.txt"))
                 .ok()
                 .and_then(|file| last_startup_checkpoint(BufReader::new(file)))
@@ -1220,6 +1236,26 @@ mod tests {
                 .1,
             ["warm", "--used"]
         );
+    }
+
+    #[test]
+    fn full_preparation_uses_this_pc_and_attempts_all_recorded_pipelines() {
+        let game = Path::new("My game & files");
+        let options = Options {
+            gpu: "amd".into(),
+            preparation_workers: "2".into(),
+            ..Options::default()
+        };
+        let action = Action::PrepareAll;
+        let environment = options.environment(action, false, game).unwrap();
+        let steps = action.steps(Some(game), &options, None, &environment).unwrap();
+
+        assert_eq!(environment["VICTORY_PREPARE_WORKERS"], "2");
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].1, ["shaders", "--gpu", "auto", "My game & files"]);
+        assert_eq!(steps[1].1, ["warm"]);
+        assert!(action.needs_shader_archive());
+        assert!(!action.plays_game());
     }
 
     #[test]

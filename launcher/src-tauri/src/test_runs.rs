@@ -62,6 +62,7 @@ impl TestRun {
             mouse_sensitivity: saved.mouse_sensitivity.clone(),
             dualsense_touchpad: saved.dualsense_touchpad.clone(),
             dualsense_trigger_strength: saved.dualsense_trigger_strength.clone(),
+            preparation_workers: saved.preparation_workers.clone(),
             panel: saved.panel,
             // Each test turns on its own changes over a plain baseline.
             performance: "off".into(),
@@ -118,6 +119,32 @@ pub(crate) fn report_name(folder: &Path) -> Option<String> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn full_preparation_uses_the_test_2_graphics_configuration() {
+        let saved = Options {
+            performance: "all".into(),
+            preparation_workers: "2".into(),
+            gpu: "amd".into(),
+            ..Options::default()
+        };
+        let base = Path::new(".");
+        let prepare = find("02-prepare-all").unwrap();
+        let baseline = find("02-baseline").unwrap();
+        assert!(matches!(prepare.action, Action::PrepareAll));
+        let prep_options = prepare.options(&saved).unwrap();
+        let base_options = baseline.options(&saved).unwrap();
+        let mut prep_env = prep_options.environment(prepare.action, prepare.safe, base).unwrap();
+        let mut base_env = base_options.environment(baseline.action, baseline.safe, base).unwrap();
+        prepare.apply_environment(&mut prep_env).unwrap();
+        baseline.apply_environment(&mut base_env).unwrap();
+
+        assert_eq!(prep_env.remove("VICTORY_PREPARE_WORKERS").as_deref(), Some("2"));
+        for key in ["VICTORY_MEMORY_TEST", "VICTORY_FRAME_SAMPLES", "VICTORY_MEMORY_MAP"] {
+            base_env.remove(key);
+        }
+        assert_eq!(prep_env, base_env);
+    }
 
     #[test]
     fn every_test_builds_valid_isolated_options() {
