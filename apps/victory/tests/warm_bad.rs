@@ -85,12 +85,18 @@ fn warm_bad_fingerprint_override_again_and_help() {
         out_default.contains(&format!("4 pipelines known, 0 made before ({fp_base}), 2 bad; 2 to make")),
         "{out_default}"
     );
+    assert!(out_default.contains("Refused pipelines: 2 (invalid recorded pipeline)"), "{out_default}");
 
     let out_repeat = run_warm(root.path(), &cache, &[], &[]);
     assert!(
-        out_repeat.contains(&format!("4 pipelines known, 2 made before ({fp_base}), 2 bad; 0 to make")),
+        out_repeat.contains(&format!("4 pipelines known, 0 made before ({fp_base}), 2 bad; 2 to make")),
         "{out_repeat}"
     );
+
+    let done_path = pipelines.join("warm-done.txt");
+    assert_eq!(fs::read_to_string(&done_path).unwrap(), "");
+    let previously_created = format!("{fp_base} {k_fresh}\n{fp_base} {k_other}\n");
+    fs::write(&done_path, &previously_created).unwrap();
 
     let out_override = run_warm(root.path(), &cache, &[("VICTORY_WARM_BAD", "0")], &[]);
     assert!(
@@ -100,7 +106,7 @@ fn warm_bad_fingerprint_override_again_and_help() {
 
     let out_again = run_warm(root.path(), &cache, &[], &["--again", "--used"]);
     assert!(
-        out_again.contains(&format!("4 pipelines known, 4 made before ({fp_base}), 2 bad; 2 to make")),
+        out_again.contains(&format!("4 pipelines known, 2 made before ({fp_base}), 2 bad; 2 to make")),
         "{out_again}"
     );
 
@@ -113,15 +119,5 @@ fn warm_bad_fingerprint_override_again_and_help() {
         "{out_new_fp}"
     );
 
-    let done = fs::read_to_string(pipelines.join("warm-done.txt")).unwrap();
-    let new_fp_keys: Vec<_> = done
-        .lines()
-        .filter_map(|line| line.split_once(' '))
-        .filter(|(fp, _)| *fp == fp_new)
-        .map(|(_, key)| key)
-        .collect();
-    assert_eq!(
-        new_fp_keys,
-        [k_fp_bad.as_str(), k_fresh.as_str(), k_other.as_str()]
-    );
+    assert_eq!(fs::read_to_string(done_path).unwrap(), previously_created);
 }

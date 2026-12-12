@@ -268,6 +268,17 @@ fn preparation_progress(stage: &str, output: &str) -> Option<PreparationProgress
     Some(PreparationProgress { unit, completed: None, total: None })
 }
 
+fn preparation_issues(output: &str) -> Option<(u64, u64)> {
+    output.lines().rev().find_map(|line| {
+        let (created, rest) = line.split_once(" created, ")?;
+        let (refused, rest) = rest.split_once(" refused, ")?;
+        let (interrupted, _) = rest.split_once(" crashed or timed out in ")?;
+        let _ = created.parse::<u64>().ok()?;
+        let (refused, interrupted) = (refused.parse().ok()?, interrupted.parse().ok()?);
+        (refused != 0 || interrupted != 0).then_some((refused, interrupted))
+    })
+}
+
 struct Run {
     status: RunStatus,
     folder: PathBuf,
@@ -775,6 +786,16 @@ impl Launcher {
                 Err(error) => (Outcome::Failed, Some(format!("{error:#}"))),
             };
         let stage = match outcome {
+            Outcome::Complete if action.prepares_graphics() => {
+                let output = read_tail(&folder.join("output.txt")).unwrap_or_default();
+                match preparation_issues(&output) {
+                    Some((refused, interrupted)) => format!(
+                        "{}. {refused} pipelines were refused and {interrupted} crashed or timed out. Save the report for details.",
+                        action.complete()
+                    ),
+                    None => action.complete().into(),
+                }
+            }
             Outcome::Complete => action.complete().into(),
             Outcome::Stopped => "Session stopped".into(),
             Outcome::Failed => detail.expect("failures have a description"),
@@ -1103,6 +1124,14 @@ mod tests {
             Some(PreparationProgress { unit: "pipelines", completed: Some(500), total: Some(87_124) }),
         );
         assert_eq!(preparation_progress("Game process running", totals), None);
+    }
+
+    #[test]
+    fn preparation_summary_flags_refusals_on_a_successful_process_exit() {
+        let output = "87000 of 87124, 7319 s\n74768 created, 12356 refused, 0 crashed or timed out in 7327.9 s\n";
+        assert_eq!(preparation_issues(output), Some((12_356, 0)));
+        assert_eq!(preparation_issues("2 created, 0 refused, 1 crashed or timed out in 1 s"), Some((0, 1)));
+        assert_eq!(preparation_issues("2 created, 0 refused, 0 crashed or timed out in 1 s"), None);
     }
 
     #[test]

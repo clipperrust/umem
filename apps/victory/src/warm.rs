@@ -1,7 +1,7 @@
 //! `victory warm`: host pipelines made ahead of a run (`known_pipelines`), in
 //! processes of their own: a compiler that crashes or hangs costs one pipeline.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -46,10 +46,12 @@ pub fn probe_mesh(mesh: u64, pixel: u64) -> Result<()> {
     let mut checked = 0;
     known::make(&dir, &which, |index, result| match result {
         None => println!("Checking recorded pipeline #{index}"),
-        Some((ms, succeeded)) => {
+        Some((ms, result)) => {
             checked += 1;
-            let outcome = if succeeded { "created" } else { "refused" };
-            println!("Recorded pipeline #{index}: {outcome} after {ms:.1} ms");
+            match result {
+                Ok(()) => println!("Recorded pipeline #{index}: created after {ms:.1} ms"),
+                Err(why) => println!("Recorded pipeline #{index}: refused after {ms:.1} ms: {why}"),
+            }
         }
     })?;
     anyhow::ensure!(checked == which.len(), "could not read all matching states from the pipeline cache");
@@ -152,7 +154,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         return Ok(());
     }
     println!("Up to {AT_ONCE} pipelines per worker, grouped by shader.");
-    let state = Mutex::new((Vec::<f64>::new(), 0usize, 0usize));
+    let state = Mutex::new(WarmStats::default());
     let done_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&done_file)?);
     // (Read back by the runs: these are made beside the others, not before.)
     let slow_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("slow-pipelines.txt"))?);
@@ -161,29 +163,49 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         &all,
         jobs,
         |batch| start_worker(batch, &records),
-        |n, ms, there| {
+        |n, ms, result| {
             let key = &records[n].key;
             if ms >= SLOW_MS {
                 let _ = writeln!(lock(&slow_out), "\n{key} {ms:.0}");
             }
             let mut state = lock(&state);
-            state.0.push(ms);
-            state.1 += usize::from(!there);
-            let count = state.0.len();
+            state.times.push(ms);
+            let created = match result {
+                Ok(()) => true,
+                Err(reason) => {
+                    state.refusals.entry(reason).or_default().note(n, early.contains(key.as_str()));
+                    false
+                }
+            };
+            let count = state.times.len() + state.crashed;
             if count == 1 || count.is_multiple_of(250) {
                 println!("{count} of {}, {:.0} s", all.len(), began.elapsed().as_secs_f64());
             }
             drop(state);
-            let _ = writeln!(lock(&done_out), "{fingerprint} {key}");
+            if created {
+                let _ = writeln!(lock(&done_out), "{fingerprint} {key}");
+            }
         },
         |n, why| {
             let key = &records[n].key;
             println!("pipeline {n} {key}: {why}");
             let _ = writeln!(lock(&bad_out), "{}", known::format_bad_entry(key, &fingerprint, &why));
-            lock(&state).2 += 1;
+            lock(&state).crashed += 1;
         },
     )?;
-    let (mut times, refused, crashed) = state.into_inner().unwrap_or_else(|e| e.into_inner());
+    let WarmStats { mut times, refusals, crashed } = state.into_inner().unwrap_or_else(|e| e.into_inner());
+    let refused: usize = refusals.values().map(|group| group.count).sum();
+    for (reason, group) in refusals {
+        println!(
+            "Refused pipelines: {} ({reason}); {} previously drawn",
+            group.count, group.previously_drawn
+        );
+        for index in group.examples {
+            let record = &records[index];
+            let [first, second] = record.shader_order;
+            println!("  pipeline #{index} {} shaders {first:016x}/{second:016x}", record.key);
+        }
+    }
     times.sort_by(f64::total_cmp);
     let at = |q: f64| times.get((times.len() as f64 * q) as usize).copied().unwrap_or(0.0);
     let elapsed = began.elapsed().as_secs_f64();
@@ -199,11 +221,35 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     Ok(())
 }
 
+#[derive(Default)]
+struct WarmStats {
+    times: Vec<f64>,
+    refusals: BTreeMap<String, RefusalGroup>,
+    crashed: usize,
+}
+
+#[derive(Default)]
+struct RefusalGroup {
+    count: usize,
+    previously_drawn: usize,
+    examples: Vec<usize>,
+}
+
+impl RefusalGroup {
+    fn note(&mut self, index: usize, previously_drawn: bool) {
+        self.count += 1;
+        self.previously_drawn += usize::from(previously_drawn);
+        if self.examples.len() < 3 {
+            self.examples.push(index);
+        }
+    }
+}
+
 fn run_batches(
     all: &[usize],
     jobs: usize,
     start: impl Fn(&[usize]) -> Result<Child> + Sync,
-    each: impl Fn(usize, f64, bool) + Sync,
+    each: impl Fn(usize, f64, Result<(), String>) + Sync,
     bad: impl Fn(usize, String) + Sync,
 ) -> Result<usize> {
     let batch_size = all.len().div_ceil(jobs).clamp(MIN_BATCH, AT_ONCE);
@@ -280,7 +326,11 @@ enum WorkerExit {
     Failed(usize, String),
 }
 
-fn child(mut process: Child, expected: &[usize], mut each: impl FnMut(usize, f64, bool)) -> Result<WorkerExit> {
+fn child(
+    mut process: Child,
+    expected: &[usize],
+    mut each: impl FnMut(usize, f64, Result<(), String>),
+) -> Result<WorkerExit> {
     let Some(out) = process.stdout.take() else {
         let _ = process.kill();
         process.wait().context("warm worker stdout unavailable, failed to reap worker")?;
@@ -304,14 +354,19 @@ fn child(mut process: Child, expected: &[usize], mut each: impl FnMut(usize, f64
         });
         for line in BufReader::new(out).lines().map_while(Result::ok) {
             *lock(&heard) = Instant::now();
-            let mut words = line.split(' ');
+            let mut words = line.splitn(5, ' ');
             if words.next() == Some("made")
                 && let (Some(n), Some(ms), Some(there)) = (words.next(), words.next(), words.next())
                 && let (Ok(n), Ok(ms)) = (n.parse(), ms.parse())
                 && expected.get(made) == Some(&n)
             {
+                let result = match there {
+                    "1" => Ok(()),
+                    "0" => Err(words.next().unwrap_or("reason unavailable").to_owned()),
+                    _ => continue,
+                };
                 made += 1;
-                each(n, ms, there == "1");
+                each(n, ms, result);
             }
         }
         over.store(true, Ordering::Relaxed);
@@ -350,9 +405,10 @@ fn make(dir: &Path, these: &str) -> Result<()> {
     let total = these.len();
     let mut completed = 0;
     let result = known::make_at(dir, these, |n, came| {
-        let told = match came {
+        let told = match &came {
             None => writeln!(out, "at {n}"),
-            Some((ms, there)) => writeln!(out, "made {n} {ms:.2} {}", u8::from(there)),
+            Some((ms, Ok(()))) => writeln!(out, "made {n} {ms:.2} 1"),
+            Some((ms, Err(why))) => writeln!(out, "made {n} {ms:.2} 0 {why}"),
         };
         if told.and_then(|()| out.flush()).is_err() {
             // Whoever asked is gone.
@@ -464,14 +520,14 @@ mod tests {
             1,
             |rest| match rest {
                 [7, 8, 9] => fake_child("echo made 7 3.5 1&exit /b 7", Stdio::piped()),
-                [9] => fake_child("echo made 9 2.0 0", Stdio::piped()),
+                [9] => fake_child("echo made 9 2.0 0 invalid recorded pipeline", Stdio::piped()),
                 _ => panic!("unexpected batch {rest:?}"),
             },
             |n, ms, there| lock(&done).push((n, ms, there)),
             |n, why| lock(&bad).push((n, why)),
         )
         .unwrap();
-        assert_eq!(*lock(&done), [(7, 3.5, true), (9, 2.0, false)]);
+        assert_eq!(*lock(&done), [(7, 3.5, Ok(())), (9, 2.0, Err("invalid recorded pipeline".into()))]);
         let bad = lock(&bad);
         assert_eq!(bad.len(), 1);
         assert_eq!(bad[0].0, 8);

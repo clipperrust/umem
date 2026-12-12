@@ -244,7 +244,7 @@ pub struct RecordedPipeline {
     pub key: String,
     pub offset: u64,
     /// First the vertex, mesh or compute program, then the pixel program.
-    /// These shortened hashes only influence scheduling.
+    /// Shortened hashes for scheduling and refusal reports.
     pub shader_order: [u64; 2],
 }
 
@@ -368,11 +368,17 @@ pub fn use_translations(dir: PathBuf) {
     crate::shader_cache::use_shader_cache(dir);
 }
 
+/// Build time in milliseconds and any reason the pipeline could not be made.
+pub type BuildResult = (f64, Result<(), String>);
+
 /// Makes the host pipelines of those of `which` (numbers in the file) and
 /// lets each go again: the driver's cache on disk keeps them. `each` is told
-/// the number before, and what came of it after: milliseconds and whether
-/// there is one.
-pub fn make(dir: &Path, which: &[usize], each: impl FnMut(usize, Option<(f64, bool)>)) -> std::io::Result<()> {
+/// the number before and the result after.
+pub fn make(
+    dir: &Path,
+    which: &[usize],
+    each: impl FnMut(usize, Option<BuildResult>),
+) -> std::io::Result<()> {
     let wanted: HashSet<usize> = which.iter().copied().collect();
     let mut offsets = HashMap::new();
     walk_pipelines(dir, |n, offset, _| {
@@ -389,7 +395,7 @@ pub fn make(dir: &Path, which: &[usize], each: impl FnMut(usize, Option<(f64, bo
 pub fn make_at(
     dir: &Path,
     which: impl IntoIterator<Item = (usize, u64)>,
-    mut each: impl FnMut(usize, Option<(f64, bool)>),
+    mut each: impl FnMut(usize, Option<BuildResult>),
 ) -> std::io::Result<()> {
     let mut pipelines = std::fs::File::open(dir.join(PIPELINES))?;
     let len = pipelines.metadata()?.len();
@@ -415,9 +421,12 @@ pub fn make_at(
         read_pipeline(&mut pipelines, len, offset, &mut entry)?;
         each(n, None);
         let began = std::time::Instant::now();
-        let made = parse(&entry, &mut read)
-            .and_then(|(shaders, g)| HostPipeline::new(&shaders, g.as_deref()))
-            .is_some();
+        let made = match parse(&entry, &mut read) {
+            Ok((shaders, g)) => HostPipeline::create(&shaders, g.as_deref())
+                .map(drop)
+                .map_err(|why| why.to_string()),
+            Err(why) => Err(why.to_owned()),
+        };
         each(n, Some((began.elapsed().as_secs_f64() * 1e3, made)));
     }
     Ok(())
@@ -444,19 +453,21 @@ fn read_pipeline(
 fn parse(
     entry: &[u8],
     read: &mut impl FnMut(&'static str, [u8; 32]) -> Option<Arc<Shader>>,
-) -> Option<(Vec<Arc<Shader>>, Option<Box<GraphicsState>>)> {
-    let records = shader_records(entry)?;
+) -> Result<(Vec<Arc<Shader>>, Option<Box<GraphicsState>>), &'static str> {
+    const INVALID: &str = "invalid recorded pipeline";
+    let records = shader_records(entry).ok_or(INVALID)?;
     let mut shaders = Vec::with_capacity(records.len());
     for head in records {
-        shaders.push(read(STAGES.get(usize::from(head[0]))?, head[1..].try_into().unwrap())?);
+        let stage = STAGES.get(usize::from(head[0])).ok_or(INVALID)?;
+        shaders.push(read(stage, head[1..].try_into().unwrap()).ok_or("recorded shader missing or unreadable")?);
     }
     let rest = &entry[17 + 33 * records.len()..];
-    let (&graphics, rest) = rest.split_first()?;
+    let (&graphics, rest) = rest.split_first().ok_or(INVALID)?;
     let g = match graphics {
         0 => None,
-        _ => Some(Box::new(GraphicsState::get(rest)?)),
+        _ => Some(Box::new(GraphicsState::get(rest).ok_or(INVALID)?)),
     };
-    Some((shaders, g))
+    Ok((shaders, g))
 }
 
 /// Calls `$f` with each number of a graphics state but its input elements',

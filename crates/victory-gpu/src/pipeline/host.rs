@@ -432,20 +432,45 @@ pub(crate) struct HostPipeline {
 }
 
 /// Logs a pipeline that gets no host pipeline, once per reason.
-fn refuse(reason: &'static str, shaders: &[Arc<Shader>]) -> Option<HostPipeline> {
+fn refuse(reason: &'static str, shaders: &[Arc<Shader>]) -> PipelineRefusal {
     static SEEN: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if !seen.contains(&reason) {
         seen.push(reason);
         tracing::warn!(?shaders, "no host pipeline: {reason} (logged once)");
     }
-    None
+    PipelineRefusal::Unsupported(reason)
+}
+
+pub(super) enum PipelineRefusal {
+    Unsupported(&'static str),
+    DeviceUnavailable,
+    ShaderTranslation,
+    D3d12(&'static str, u32),
+}
+
+impl std::fmt::Display for PipelineRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported(reason) => write!(f, "unsupported pipeline: {reason}"),
+            Self::DeviceUnavailable => f.write_str("D3D12 device unavailable"),
+            Self::ShaderTranslation => f.write_str("pipeline shader translation refused"),
+            Self::D3d12(stage, hr) => write!(f, "D3D12 {stage} refused (0x{hr:08x})"),
+        }
+    }
 }
 
 impl HostPipeline {
     /// A host pipeline for vertex and pixel shaders with the graphics
     /// state `g`, or for one compute shader.
     pub(crate) fn new(shaders: &[Arc<Shader>], g: Option<&GraphicsState>) -> Option<HostPipeline> {
+        Self::create(shaders, g).ok()
+    }
+
+    pub(super) fn create(
+        shaders: &[Arc<Shader>],
+        g: Option<&GraphicsState>,
+    ) -> Result<HostPipeline, PipelineRefusal> {
         // For the report when the host device is removed: what this thread
         // has in the library from here on.
         super::library::label(format!("{shaders:?}"));
@@ -459,17 +484,17 @@ impl HostPipeline {
                 .iter()
                 .any(|s| !matches!(s.stage, "vertex" | "pixel" | "mesh" | "geometry"))
         {
-            return refuse(
+            return Err(refuse(
                 "only vertex, mesh, geometry, pixel and compute stages are translated",
                 shaders,
-            );
+            ));
         }
         let mesh = find("mesh");
         // The title's geometry stage: its vertex shader is translated as the
         // export program its container carries for it (`victory_shader::merged`).
         let geometry = find("geometry");
         if mesh.is_some() && geometry.is_some() {
-            return refuse("a mesh pipeline with a geometry stage", shaders);
+            return Err(refuse("a mesh pipeline with a geometry stage", shaders));
         }
         // (shader, visibility, translated as an export program)
         let stages = if let Some(cs) = compute {
@@ -478,23 +503,23 @@ impl HostPipeline {
             let first = match (mesh, find("vertex")) {
                 (Some(ms), _) => (ms, D3D12_SHADER_VISIBILITY_MESH, false),
                 (None, Some(vs)) => (vs, D3D12_SHADER_VISIBILITY_VERTEX, geometry.is_some()),
-                (None, None) => return refuse("no vertex or mesh shader", shaders),
+                (None, None) => return Err(refuse("no vertex or mesh shader", shaders)),
             };
             let mut stages = vec![first];
             stages.extend(find("pixel").map(|ps| (ps, D3D12_SHADER_VISIBILITY_PIXEL, false)));
             stages.extend(geometry.map(|gs| (gs, D3D12_SHADER_VISIBILITY_GEOMETRY, false)));
             stages
         };
-        if mesh.is_some() && !host()?.mesh_shaders() {
-            return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
+        if mesh.is_some() && !host().ok_or(PipelineRefusal::DeviceUnavailable)?.mesh_shaders() {
+            return Err(refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders));
         }
         {
             let _shaders = crate::timeline::span("pipeline: get translated shaders");
             for (s, _, es) in &stages {
-                s.translated_as(*es)?;
+                s.translated_as(*es).ok_or(PipelineRefusal::ShaderTranslation)?;
             }
         }
-        let host = host()?;
+        let host = host().ok_or(PipelineRefusal::DeviceUnavailable)?;
 
         let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS19::default();
         // SAFETY: the feature query writes the structure of the given size.
@@ -517,7 +542,7 @@ impl HostPipeline {
         let mut samplers = Vec::new();
         let mut bound = Vec::new();
         for &(shader, visibility, es) in &stages {
-            let t = &shader.translated_as(es)?.host;
+            let t = &shader.translated_as(es).ok_or(PipelineRefusal::ShaderTranslation)?.host;
             let mut stage = Stage {
                 shader: shader.clone(),
                 es,
@@ -580,7 +605,7 @@ impl HostPipeline {
                         // reads (and a root UAV's writes), which a root
                         // descriptor leaves unbounded.
                         // (Our own table of strides stays a descriptor.)
-                        ranges.push(Box::new(D3D12_DESCRIPTOR_RANGE1 {
+                        let range = Box::new(D3D12_DESCRIPTOR_RANGE1 {
                             RangeType: if uav {
                                 D3D12_DESCRIPTOR_RANGE_TYPE_UAV
                             } else {
@@ -592,15 +617,16 @@ impl HostPipeline {
                             Flags: D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE
                                 | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
                             OffsetInDescriptorsFromTableStart: 0,
-                        }));
-                        let range: *const D3D12_DESCRIPTOR_RANGE1 = &**ranges.last()?;
+                        });
+                        let range_ptr = &*range as *const D3D12_DESCRIPTOR_RANGE1;
+                        ranges.push(range);
                         out.push((slot, params.len() as u32));
                         params.push(D3D12_ROOT_PARAMETER1 {
                             ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
                             Anonymous: D3D12_ROOT_PARAMETER1_0 {
                                 DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE1 {
                                     NumDescriptorRanges: 1,
-                                    pDescriptorRanges: range,
+                                    pDescriptorRanges: range_ptr,
                                 },
                             },
                             ShaderVisibility: visibility,
@@ -644,7 +670,7 @@ impl HostPipeline {
             Ok(root) => root,
             Err(e) => {
                 tracing::warn!(error = %e, ?shaders, "host root signature refused");
-                return None;
+                return Err(PipelineRefusal::D3d12("root signature", e.code().0 as u32));
             }
         };
         // A mesh stage whose outputs pass D3D12's 32 KiB: cut to what the
@@ -691,12 +717,12 @@ impl HostPipeline {
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "host pipeline refused");
                     host.log_messages();
-                    return None;
+                    return Err(PipelineRefusal::D3d12("compute pipeline", e.code().0 as u32));
                 }
             };
             tracing::info!(?shaders, "host pipeline");
             crate::host::name(&pso, || format!("{shaders:?}"));
-            return Some(HostPipeline {
+            return Ok(HostPipeline {
                 compute: true,
                 mesh: false,
                 pso,
@@ -710,7 +736,7 @@ impl HostPipeline {
             });
         }
         let Some(g) = g else {
-            return refuse("graphics state not kept (plain description)", shaders);
+            return Err(refuse("graphics state not kept (plain description)", shaders));
         };
         let depth_bounds = if g.depth_bounds {
             if host.depth_bounds() {
@@ -752,12 +778,12 @@ impl HostPipeline {
                         "host mesh pipeline refused"
                     );
                     host.log_messages();
-                    return None;
+                    return Err(PipelineRefusal::D3d12("mesh pipeline", e.code().0 as u32));
                 }
             };
             tracing::info!(?shaders, "host mesh pipeline");
             crate::host::name(&pso, || format!("{shaders:?}"));
-            return Some(HostPipeline {
+            return Ok(HostPipeline {
                 compute: false,
                 mesh: true,
                 pso,
@@ -777,14 +803,14 @@ impl HostPipeline {
         // fall back on what `draw` does for rectangles.
         let mut rect_gs = None;
         if g.topology.0 == RECTANGLES && geometry.is_some() {
-            return refuse("a rectangle list pipeline with a geometry stage", shaders);
+            return Err(refuse("a rectangle list pipeline with a geometry stage", shaders));
         }
         if g.topology.0 == RECTANGLES {
             let ps = stages
                 .iter()
                 .find(|s| s.1 == D3D12_SHADER_VISIBILITY_PIXEL)
                 .and_then(|(s, _, _)| s.translated());
-            let vs = &stages[0].0.translated()?.host.dxil;
+            let vs = &stages[0].0.translated().ok_or(PipelineRefusal::ShaderTranslation)?.host.dxil;
             match crate::shader_cache::rectangle_gs(vs, ps.map(|t| &t.host.dxil[..])) {
                 Ok(gs) => rect_gs = Some(gs),
                 Err(e) => tracing::warn!(error = %e, ?shaders, "no rectangle geometry stage"),
@@ -872,7 +898,7 @@ impl HostPipeline {
             Err(e) => {
                 tracing::warn!(error = %e, ?shaders, "host pipeline refused");
                 host.log_messages();
-                return None;
+                return Err(PipelineRefusal::D3d12("graphics pipeline", e.code().0 as u32));
             }
         };
         tracing::info!(?shaders, "host pipeline");
@@ -887,7 +913,7 @@ impl HostPipeline {
             cull = g.rasterizer.CullMode.0,
             "host graphics state"
         );
-        Some(HostPipeline {
+        Ok(HostPipeline {
             compute: false,
             mesh: false,
             pso,
