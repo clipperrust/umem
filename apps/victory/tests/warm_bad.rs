@@ -89,9 +89,10 @@ fn warm_bad_fingerprint_override_again_and_help() {
 
     let out_repeat = run_warm(root.path(), &cache, &[], &[]);
     assert!(
-        out_repeat.contains(&format!("4 pipelines known, 0 made before ({fp_base}), 2 bad; 2 to make")),
+        out_repeat.contains(&format!("4 pipelines known, 0 made before ({fp_base}), 2 bad; 0 to make")),
         "{out_repeat}"
     );
+    assert!(out_repeat.contains("2 refused by this driver before"), "{out_repeat}");
 
     let done_path = pipelines.join("warm-done.txt");
     assert_eq!(fs::read_to_string(&done_path).unwrap(), "");
