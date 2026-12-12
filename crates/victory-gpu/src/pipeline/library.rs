@@ -513,6 +513,16 @@ pub(crate) fn name(kind: &str, root: &[u8], code: &[&[u8]], state: &str) -> Stri
     h.finalize().to_hex()[..32].to_owned()
 }
 
+thread_local! {
+    /// Time this thread spent in the driver's pipeline compiler.
+    static DRIVER_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Milliseconds this thread spent in the driver's compiler since the last call.
+pub(crate) fn take_driver_ms() -> f64 {
+    DRIVER_NS.with(|ns| ns.replace(0)) as f64 / 1e6
+}
+
 /// The pipeline named `name`: loaded from the library by `load` if it is
 /// there with the same description, else made by `create` and stored.
 pub(crate) fn pipeline(
@@ -522,7 +532,10 @@ pub(crate) fn pipeline(
 ) -> windows::core::Result<ID3D12PipelineState> {
     let create = || {
         let _creating = crate::timeline::span("pipeline: create a PSO in the driver");
-        create()
+        let began = std::time::Instant::now();
+        let made = create();
+        DRIVER_NS.with(|ns| ns.set(ns.get() + began.elapsed().as_nanos() as u64));
+        made
     };
     let wide = HSTRING::from(name);
     let Some(library) = library() else {

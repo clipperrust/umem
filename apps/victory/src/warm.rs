@@ -28,6 +28,17 @@ const EXIT_RECYCLE: i32 = 66;
 
 /// As the runs count one that takes long.
 const SLOW_MS: f64 = 1000.0;
+/// Pipelines the driver or translator refused, by fingerprint: not tried
+/// again until either changes (`--again` tries them).
+const REFUSED_FILE: &str = "warm-refused.txt";
+/// Memory Windows keeps beside the workers, and what one is let use before
+/// it is recycled.
+const RESERVE: u64 = 4 << 30;
+const PER_WORKER: u64 = 768 << 20;
+/// How often a waiting worker looks whether memory now allows it.
+const MEMORY_POLL: Duration = Duration::from_secs(3);
+/// Microseconds the workers spent in the driver's compiler.
+static DRIVER_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn folder() -> Result<PathBuf> {
     victory_core::Config::load()?.cache_subdir("pipelines")
@@ -60,12 +71,28 @@ pub fn probe_mesh(mesh: u64, pixel: u64) -> Result<()> {
 
 /// Leave memory for Windows and the pipeline library while workers compile.
 fn automatic_jobs(cores: usize, available_bytes: Option<u64>) -> usize {
-    const RESERVE: u64 = 4 << 30;
-    const PER_WORKER: u64 = 768 << 20;
     let by_memory = available_bytes.map_or(4, |available| {
         available.saturating_sub(RESERVE) / PER_WORKER
     });
-    (cores.saturating_mul(2) / 3).min(by_memory.min(10) as usize).max(1)
+    most_jobs(cores).min(by_memory as usize).max(1)
+}
+
+/// As many workers as the processor would take.
+fn most_jobs(cores: usize) -> usize {
+    (cores.saturating_mul(2) / 3).clamp(1, 10)
+}
+
+/// Whether memory now has room for one more worker.
+fn room_for_another() -> bool {
+    memory_headroom().is_some_and(|available| available >= RESERVE + PER_WORKER)
+}
+
+/// The size of NVIDIA's shader cache on disk, where the made pipelines go.
+fn driver_cache_bytes() -> Option<u64> {
+    let local = std::env::var_os("LOCALAPPDATA")?;
+    let dir = Path::new(&local).join("NVIDIA").join("DXCache");
+    let entries = std::fs::read_dir(dir).ok()?;
+    Some(entries.filter_map(|e| e.ok()?.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum())
 }
 
 fn memory_headroom() -> Option<u64> {
@@ -133,15 +160,22 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     };
     let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
     let early: HashSet<&str> = early.lines().collect();
-    let all = select_pipelines(&records, &done, &bad, &early, again, used, limit);
+    let refused_file = dir.join(REFUSED_FILE);
+    let refused_before = known::parse_bad_keys(&std::fs::read_to_string(&refused_file).unwrap_or_default(), &fingerprint);
+    let mut skipped = bad.clone();
+    skipped.extend(refused_before.iter().filter(|key| !done.contains(key.as_str())).cloned());
+    let all = select_pipelines(&records, &done, &skipped, &early, again, used, limit);
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let asked = jobs.is_some();
     let jobs = crate::preparation_workers(jobs.unwrap_or_else(|| {
-        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
         let available = memory_headroom();
         let workers = automatic_jobs(cores, available);
         tracing::info!(workers, cores, available_mib = ?available.map(|bytes| bytes >> 20),
             "automatic pipeline preparation worker limit");
         workers
     }));
+    // Chosen by memory at the start: more join while memory has room.
+    let most = if asked { jobs } else { crate::preparation_workers(most_jobs(cores)).max(jobs) };
     println!(
         "{} pipelines known, {} made before ({fingerprint}), {} bad; {} to make, {jobs} processes",
         records.len(),
@@ -149,6 +183,14 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         bad.len(),
         all.len()
     );
+    let refused_skipped = refused_before.len().saturating_sub(refused_before.iter().filter(|k| done.contains(k.as_str())).count());
+    if refused_skipped > 0 && !again {
+        println!("{refused_skipped} refused by this driver before: not tried again (--again tries them)");
+    }
+    if most > jobs {
+        println!("Up to {most} processes while memory has room.");
+    }
+    let cache_before = driver_cache_bytes();
     if all.is_empty() {
         println!("No saved pipelines need preparation.");
         return Ok(());
@@ -159,9 +201,12 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     // (Read back by the runs: these are made beside the others, not before.)
     let slow_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("slow-pipelines.txt"))?);
     let bad_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&bad_file)?);
-    let recycled = run_batches(
+    let refused_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&refused_file)?);
+    let recycled = run_batches_growing(
         &all,
         jobs,
+        most,
+        room_for_another,
         |batch| start_worker(batch, &records),
         |n, ms, result| {
             let key = &records[n].key;
@@ -173,6 +218,9 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
             let created = match result {
                 Ok(()) => true,
                 Err(reason) => {
+                    if known::refusal_lasts(&reason) {
+                        let _ = writeln!(lock(&refused_out), "{}", known::format_bad_entry(key, &fingerprint, &reason));
+                    }
                     state.refusals.entry(reason).or_default().note(n, early.contains(key.as_str()));
                     false
                 }
@@ -218,6 +266,23 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         at(0.99),
         times.last().copied().unwrap_or(0.0)
     );
+    let driver_seconds = DRIVER_US.load(Ordering::Relaxed) as f64 / 1e6;
+    println!(
+        "Of the {build_seconds:.0} s: {driver_seconds:.0} s in the driver's compiler, {:.0} s reading and preparing shaders",
+        (build_seconds - driver_seconds).max(0.0)
+    );
+    if let (Some(before), Some(after)) = (cache_before, driver_cache_bytes()) {
+        println!(
+            "NVIDIA shader cache: {:.2} GB before, {:.2} GB after{}",
+            before as f64 / 1e9,
+            after as f64 / 1e9,
+            if after <= before && times.len() > 1000 {
+                " (did not grow: the driver may be dropping pipelines; raise its Shader Cache Size)"
+            } else {
+                ""
+            }
+        );
+    }
     Ok(())
 }
 
@@ -245,6 +310,7 @@ impl RefusalGroup {
     }
 }
 
+#[cfg(test)]
 fn run_batches(
     all: &[usize],
     jobs: usize,
@@ -252,16 +318,44 @@ fn run_batches(
     each: impl Fn(usize, f64, Result<(), String>) + Sync,
     bad: impl Fn(usize, String) + Sync,
 ) -> Result<usize> {
-    let batch_size = all.len().div_ceil(jobs).clamp(MIN_BATCH, AT_ONCE);
+    run_batches_growing(all, jobs, jobs, || false, start, each, bad)
+}
+
+/// `jobs` workers at once, and up to `most` while `room` says memory has
+/// room for one more (asked before each batch of those past `jobs`).
+fn run_batches_growing(
+    all: &[usize],
+    jobs: usize,
+    most: usize,
+    room: impl Fn() -> bool + Sync,
+    start: impl Fn(&[usize]) -> Result<Child> + Sync,
+    each: impl Fn(usize, f64, Result<(), String>) + Sync,
+    bad: impl Fn(usize, String) + Sync,
+) -> Result<usize> {
+    let most = most.max(jobs);
+    let batch_size = all.len().div_ceil(most).clamp(MIN_BATCH, AT_ONCE);
     let chunks: Vec<&[usize]> = all.chunks(batch_size).collect();
     let next = AtomicUsize::new(0);
     let recycled = AtomicUsize::new(0);
     // Stop launching workers after a setup failure. In-flight workers can still report.
     let failure = OnceLock::new();
     std::thread::scope(|s| {
-        for _ in 0..jobs.min(chunks.len()) {
-            s.spawn(|| {
-                while let Some(&chunk) = chunks.get(next.fetch_add(1, Ordering::Relaxed)) {
+        for worker in 0..most.min(chunks.len()) {
+            let (next, recycled, failure, chunks, room, start, each, bad) =
+                (&next, &recycled, &failure, &chunks, &room, &start, &each, &bad);
+            s.spawn(move || {
+                loop {
+                    // One past the first `jobs` waits for room, and gives up
+                    // when the work runs out first.
+                    if worker >= jobs {
+                        while !room() {
+                            if next.load(Ordering::Relaxed) >= chunks.len() || failure.get().is_some() {
+                                return;
+                            }
+                            std::thread::sleep(MEMORY_POLL);
+                        }
+                    }
+                    let Some(&chunk) = chunks.get(next.fetch_add(1, Ordering::Relaxed)) else { return };
                     let mut rest = chunk;
                     while !rest.is_empty() {
                         if failure.get().is_some() {
@@ -354,6 +448,10 @@ fn child(
         });
         for line in BufReader::new(out).lines().map_while(Result::ok) {
             *lock(&heard) = Instant::now();
+            if let Some(ms) = line.strip_prefix("driver ").and_then(|ms| ms.parse::<f64>().ok()) {
+                DRIVER_US.fetch_add((ms * 1e3) as u64, Ordering::Relaxed);
+                continue;
+            }
             let mut words = line.splitn(5, ' ');
             if words.next() == Some("made")
                 && let (Some(n), Some(ms), Some(there)) = (words.next(), words.next(), words.next())
@@ -405,6 +503,9 @@ fn make(dir: &Path, these: &str) -> Result<()> {
     let total = these.len();
     let mut completed = 0;
     let result = known::make_at(dir, these, |n, came| {
+        if came.is_some() && writeln!(out, "driver {:.3}", known::take_driver_ms()).is_err() {
+            std::process::exit(1);
+        }
         let told = match &came {
             None => writeln!(out, "at {n}"),
             Some((ms, Ok(()))) => writeln!(out, "made {n} {ms:.2} 1"),
@@ -483,6 +584,38 @@ mod tests {
         let error = result.unwrap_err();
         assert!(error.to_string().contains("start warm worker"));
         assert_eq!(error.downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn extra_workers_wait_for_memory_and_all_work_is_done() {
+        let keys: Vec<usize> = (0..3 * MIN_BATCH).collect();
+        for room in [false, true] {
+            let done = Mutex::new(Vec::new());
+            let threads = Mutex::new(HashSet::new());
+            run_batches_growing(
+                &keys,
+                1,
+                3,
+                || room,
+                |rest| {
+                    lock(&threads).insert(std::thread::current().id());
+                    let script: Vec<String> = rest.iter().map(|n| format!("echo made {n} 1 1")).collect();
+                    fake_child(&script.join("&"), Stdio::piped())
+                },
+                |n, _, _| lock(&done).push(n),
+                |_, _| panic!("unexpected bad pipeline"),
+            )
+            .unwrap();
+            let mut done = lock(&done).clone();
+            done.sort_unstable();
+            assert_eq!(done, keys);
+            if !room {
+                assert_eq!(lock(&threads).len(), 1, "no room: only the first worker runs");
+            }
+        }
+        assert!(known::refusal_lasts("D3D12 graphics pipeline refused (0x80070057)"));
+        assert!(!known::refusal_lasts("D3D12 graphics pipeline refused (0x887a0005)"));
+        assert!(!known::refusal_lasts("recorded shader missing or unreadable"));
     }
 
     #[test]

@@ -184,27 +184,36 @@ impl Shader {
             return made.clone();
         }
         let before = mesh_output_size(&ms.host.dxil).unwrap_or(0);
-        let made = match translate_mesh_keeping(&self.container, keep) {
-            Ok(t) if interface(&t) != interface(&ms.host) => {
-                tracing::warn!(hash = %self.hash, pixel = %ps.hash, "mesh outputs cut for a pixel stage: bindings differ, not used");
-                None
-            }
-            Ok(t) => {
-                let after = mesh_output_size(&t.dxil).unwrap_or(u64::MAX);
-                tracing::info!(
-                    hash = %self.hash,
-                    pixel = %ps.hash,
-                    before,
-                    after,
-                    fits = after <= MESH_OUTPUT_LIMIT,
-                    "mesh outputs cut to what the pixel stage declares"
-                );
-                (after < before).then(|| Arc::new(t.dxil))
-            }
-            Err(e) => {
-                tracing::warn!(hash = %self.hash, error = %e, "mesh outputs cut for a pixel stage: no translation");
-                None
-            }
+        // Kept on disk: empty = no cut to use.
+        let what = format!("{} {:?}", key.0, key.1);
+        let cut = crate::shader_cache::mesh_cut(what.as_bytes(), || -> Result<Vec<u8>, std::convert::Infallible> {
+            let _span = crate::timeline::span("pipeline: cut mesh outputs");
+            Ok(match translate_mesh_keeping(&self.container, keep) {
+                Ok(t) if interface(&t) != interface(&ms.host) => {
+                    tracing::warn!(hash = %self.hash, pixel = %ps.hash, "mesh outputs cut for a pixel stage: bindings differ, not used");
+                    Vec::new()
+                }
+                Ok(t) => {
+                    let after = mesh_output_size(&t.dxil).unwrap_or(u64::MAX);
+                    tracing::info!(
+                        hash = %self.hash,
+                        pixel = %ps.hash,
+                        before,
+                        after,
+                        fits = after <= MESH_OUTPUT_LIMIT,
+                        "mesh outputs cut to what the pixel stage declares"
+                    );
+                    if after < before { t.dxil } else { Vec::new() }
+                }
+                Err(e) => {
+                    tracing::warn!(hash = %self.hash, error = %e, "mesh outputs cut for a pixel stage: no translation");
+                    Vec::new()
+                }
+            })
+        });
+        let made = match cut {
+            Ok(dxil) if !dxil.is_empty() => Some(Arc::new(dxil)),
+            _ => None,
         };
         MADE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(key, made.clone());
         made

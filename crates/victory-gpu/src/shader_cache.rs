@@ -135,21 +135,45 @@ fn cached_rectangle(
     ps: Option<&[u8]>,
     emit: impl FnOnce() -> Result<Vec<u8>, victory_shader::ShaderError>,
 ) -> Result<Vec<u8>, victory_shader::ShaderError> {
-    let key = rectangle_key(vs, ps);
-    let path = cache.path_for(&key);
+    cached_bytes(cache, &rectangle_key(vs, ps), "rectangle geometry shader", emit)
+}
+
+/// A mesh shader's translation cut to what one pixel stage declares
+/// (`Shader::mesh_for_pixel`), kept on disk: every preparation worker and
+/// every run used to translate it again. `what` names the shader and the
+/// outputs kept; an empty result is kept too ("no cut to use").
+#[cfg(windows)]
+pub(crate) fn mesh_cut<E>(what: &[u8], emit: impl FnOnce() -> Result<Vec<u8>, E>) -> Result<Vec<u8>, E> {
+    let Some(cache) = CACHE.get() else { return emit() };
+    let mut input = blake3::Hasher::new();
+    input.update(&build());
+    input.update(what);
+    let key = victory_pipeline::CacheKey::for_input("shader.mesh-cut", 1, input.finalize().as_bytes());
+    cached_bytes(cache, &key, "mesh output cut", emit)
+}
+
+/// `emit`'s bytes, from the cache when an entry under `key` checks out.
+#[cfg(any(windows, test))]
+fn cached_bytes<E>(
+    cache: &Cache,
+    key: &victory_pipeline::CacheKey,
+    what: &str,
+    emit: impl FnOnce() -> Result<Vec<u8>, E>,
+) -> Result<Vec<u8>, E> {
+    let path = cache.path_for(key);
     if let Ok(mut entry) = std::fs::read(&path) {
-        if entry.len() > 32 && entry[..32] == *blake3::hash(&entry[32..]).as_bytes() {
-            tracing::debug!("restored a generated rectangle geometry shader");
+        if entry.len() >= 32 && entry[..32] == *blake3::hash(&entry[32..]).as_bytes() {
+            tracing::debug!("restored a generated {what}");
             return Ok(entry.split_off(32));
         }
-        tracing::debug!(file = %path.display(), "rebuilding a corrupt rectangle geometry shader cache entry");
+        tracing::debug!(file = %path.display(), "rebuilding a corrupt {what} cache entry");
     }
     let code = emit()?;
     let mut entry = Vec::with_capacity(32 + code.len());
     entry.extend_from_slice(blake3::hash(&code).as_bytes());
     entry.extend_from_slice(&code);
-    if let Err(error) = cache.store(&key, &entry) {
-        tracing::debug!(%error, file = %path.display(), "could not cache a generated rectangle geometry shader");
+    if let Err(error) = cache.store(key, &entry) {
+        tracing::debug!(%error, file = %path.display(), "could not cache a generated {what}");
     }
     Ok(code)
 }

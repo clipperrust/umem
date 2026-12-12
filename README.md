@@ -520,12 +520,17 @@ including saved pipelines the game had created but never drawn with. The
 matching option in **Tester runs** uses Test 2's graphics settings. Full
 preparation can take longer and use more disk space. It can resume after
 being stopped, and the session report counts pipelines the driver could
-not create.
+not create. Those are listed in `warm-refused.txt` and not tried again until
+the translator or driver changes (`victory warm --again` tries them). The
+report ends with how much of the time was the driver's compiler and the
+size of NVIDIA's shader cache before and after.
 
-Windows pipeline preparation chooses its worker count from the CPU and the
-lower of free RAM and available commit at startup. This limits concurrent
+Windows pipeline preparation starts as many workers as the lower of free RAM
+and available commit allows, and adds more, up to two thirds of the CPU
+threads (at most 10), while 4.75 GiB stays free. This limits concurrent
 driver compiles on PCs with little memory headroom. `victory warm --jobs`
-sets the count explicitly. Preparation workers run at normal priority and
+sets the count explicitly. Mesh shaders cut to what a pixel stage reads are
+kept in the shader cache, so workers and runs no longer make them again. Preparation workers run at normal priority and
 read their assigned records directly from the pipeline book. Preparation
 keeps previously requested pipelines first and batches variants of the
 same shaders so workers can reuse translations and compiler state. A worker

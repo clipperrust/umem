@@ -371,6 +371,22 @@ pub fn use_translations(dir: PathBuf) {
 /// Build time in milliseconds and any reason the pipeline could not be made.
 pub type BuildResult = (f64, Result<(), String>);
 
+/// Of this thread's pipeline builds since the last call, the milliseconds
+/// spent in the driver's compiler (the rest is ours: reading, translating,
+/// cutting mesh outputs, the root signature).
+pub fn take_driver_ms() -> f64 {
+    super::library::take_driver_ms()
+}
+
+/// Whether a refusal will come again for the same translator and driver
+/// (so `victory warm` need not try it again); not a shader missing from the
+/// cache, a device that was not there or was lost, or memory that ran out.
+pub fn refusal_lasts(reason: &str) -> bool {
+    !["missing or unreadable", "device unavailable", "0x887a", "0x8007000e"]
+        .iter()
+        .any(|passing| reason.contains(passing))
+}
+
 /// Makes the host pipelines of those of `which` (numbers in the file) and
 /// lets each go again: the driver's cache on disk keeps them. `each` is told
 /// the number before and the result after.
