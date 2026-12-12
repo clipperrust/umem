@@ -3994,7 +3994,8 @@ pub(crate) fn settle_now(why: usize) {
     if !late() {
         return;
     }
-    let Some(host) = host() else {
+    // No flights can be outstanding until the host has been published.
+    let Some(host) = made_host() else {
         return;
     };
     let mut submitted = host.submitted.lock().unwrap_or_else(|e| e.into_inner());

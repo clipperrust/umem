@@ -383,13 +383,37 @@ fn supported_format(format: DXGI_FORMAT) -> bool {
     )
 }
 
+// sl::Result::eWarnOutOfVRAM leaves a usable state or applied options.
+const WARN_OUT_OF_VRAM: i32 = 39;
+
+fn fg_result_ok(code: i32) -> bool {
+    matches!(code, OK | WARN_OUT_OF_VRAM)
+}
+
+#[cfg(test)]
+#[test]
+fn frame_generation_distinguishes_low_vram_from_errors() {
+    assert!(fg_result_ok(OK));
+    assert!(fg_result_ok(WARN_OUT_OF_VRAM));
+    assert!(!fg_result_ok(24)); // sl::Result::eErrorExceptionHandler
+    assert!(!fg_result_ok(38)); // sl::Result::eErrorInvalidState
+}
+
+fn note_low_vram(code: i32) {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if code == WARN_OUT_OF_VRAM && !WARNED.swap(true, Relaxed) {
+        tracing::warn!("Streamline reports low VRAM for DLSS Frame Generation");
+    }
+}
+
 fn query(api: &Api) -> Option<State> {
     // SAFETY: zero is valid for all fields; set the structure header before passing it to the SDK.
     let mut state: State = unsafe { std::mem::zeroed() };
     state.base = STATE;
     // SAFETY: query on the present thread with a writable state structure.
     let code = unsafe { (api.get_state)(&VIEW, &mut state, null()) };
-    if code == OK {
+    if fg_result_ok(code) {
+        note_low_vram(code);
         Some(state)
     } else {
         tracing::warn!(code, "DLSS Frame Generation state query failed");
@@ -495,10 +519,11 @@ impl Session {
         options.error_callback = Some(present_error);
         // SAFETY: a valid options structure, serialized by the presenter lock.
         let result = unsafe { (self.api.set_options)(&VIEW, &options) };
-        if result != OK {
+        if !fg_result_ok(result) {
             tracing::warn!(result, enabled, "DLSS Frame Generation mode change refused");
             return false;
         }
+        note_low_vram(result);
         self.on = enabled;
         ACTIVE.store(enabled, Relaxed);
         true

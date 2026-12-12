@@ -25,8 +25,8 @@
 //!
 //! Hook-based replacement needs the written-down list calls (`VICTORY_THIN=1`).
 //! The hook table awaits the caller census and binding observations on a PC.
-//! The meshlet counter initializer runs separately at the dispatch boundary
-//! under `VICTORY_PC_COUNTER_CLEAR=1`.
+//! The meshlet counter and offset initializers run at the dispatch boundary
+//! under `VICTORY_PC_MESHLET_CLEAR=1`.
 
 use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;

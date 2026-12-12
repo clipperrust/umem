@@ -382,10 +382,10 @@
       },
       {
         "id": "pc-counter-clear",
-        "title": "Try the PC meshlet counter",
-        "instructions": "Repeat the Test 2 route using the same save and settings. Watch for buildings, trees or grass disappearing or flickering. Quit and save the report, even if everything looks the same.",
+        "title": "Try PC meshlet initialization",
+        "instructions": "Repeat the Test 2 route using the same save and settings. This tests how the engine prepares scenery for drawing. Watch for buildings, trees or grass disappearing or flickering. Quit and save the report, even if everything looks the same.",
         "settings": {
-          "more": "VICTORY_PC_COUNTER_CLEAR=1"
+          "more": "VICTORY_PC_MESHLET_CLEAR=1"
         }
       },
       {

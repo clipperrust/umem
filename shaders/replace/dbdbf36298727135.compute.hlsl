@@ -8329,7 +8329,7 @@ void comp_main()
                             }
                             _33459 = _35442;
                         }
-                        uint4 _33460 = WaveActiveBallot(_33430);
+                        uint4 _33460 = _33431;
                         uint _33461 = _33460.x;
                         uint _33463 = WaveReadLaneAt(_33459, firstbitlow(_33461));
                         uint _33472 = _33463 + countbits(_33461 & ((WaveGetLaneIndex() >= 32u) ? 4294967295u : ((1u << (WaveGetLaneIndex() & 31u)) - 1u)));
@@ -8382,7 +8382,7 @@ void comp_main()
                                     }
                                     _33545 = _35441;
                                 }
-                                uint4 _33546 = WaveActiveBallot(_33514);
+                                uint4 _33546 = _33515;
                                 if (!_33477)
                                 {
                                     uint _33565 = asuint(asfloat(victory_table_index((min((((_106 + 448u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));

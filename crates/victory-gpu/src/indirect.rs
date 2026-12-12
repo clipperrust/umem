@@ -990,24 +990,31 @@ void main() {
 
     #[test]
     fn native_counter_clear_preserves_neighbouring_words() {
+        use crate::native::counter_clear::{Pass, Pipeline};
+
         let require_device = std::env::var_os("VICTORY_REQUIRE_PC_COUNTER_DEVICE").is_some();
         let Some(mut warp) = WarpHarness::new().or_else(|| require_device.then(|| WarpHarness::on(false)).flatten()) else {
             assert!(!require_device, "no D3D12 test device");
             return;
         };
-        let pipeline = crate::native::counter_clear::Pipeline::new(&warp.device).unwrap();
-        let (_buffer, data, gpu) = warp.shared_buffer(64);
-        let initial: [u32; 16] = std::array::from_fn(|i| i as u32 + 1);
-        // SAFETY: a live 64-byte mapping. The GPU has never used the buffer.
-        unsafe { data.cast::<[u32; 16]>().write(initial) };
-        pipeline.record(&warp.list, gpu + 16);
+        let counter = Pipeline::new(&warp.device, Pass::Counter).unwrap();
+        let offsets = Pipeline::new(&warp.device, Pass::Offsets).unwrap();
+        let (_buffer, data, gpu) = warp.shared_buffer(4096);
+        let initial: [u32; 1024] = std::array::from_fn(|i| i as u32 + 1);
+        // SAFETY: a live 4 KiB mapping. The GPU has never used the buffer.
+        unsafe { data.cast::<[u32; 1024]>().write(initial) };
+        let counter_work = Pass::Counter.work([1, 1, 1], None).unwrap();
+        let offsets_work = Pass::Offsets.work([4, 1, 1], Some(67)).unwrap();
+        counter.record(&warp.list, gpu + 16, &counter_work);
+        offsets.record(&warp.list, gpu + 256, &offsets_work);
         warp.submit_and_wait();
         // SAFETY: the D3D12 test device is still live.
         unsafe { warp.device.GetDeviceRemovedReason().unwrap() };
         // SAFETY: the fence completed and the buffer is still mapped.
-        let actual = unsafe { data.cast::<[u32; 16]>().read() };
+        let actual = unsafe { data.cast::<[u32; 1024]>().read() };
         let mut expected = initial;
         expected[4..8].fill(0);
+        expected[64..64 + 67 * 4].fill(0);
         assert_eq!(actual, expected);
     }
 

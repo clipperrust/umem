@@ -4193,9 +4193,9 @@ pub(crate) fn buffer_copy(view: &View) -> Option<(std::sync::Arc<crate::shadow::
     Some((view_home(shadow, address, len, view_elements(view)?), address, len))
 }
 
-/// The native meshlet initializer can replace the shader's element-zero
-/// store only for a whole, counter-free float4 UAV of a writable buffer.
-pub(crate) fn pc_counter_target(view: &View) -> Option<(std::sync::Arc<crate::shadow::Shadow>, u64)> {
+/// Resolve the start of a native clear's counter-free float4 UAV. Keep the
+/// dispatch on the title path if its full write does not fit the bound view.
+pub(crate) fn pc_counter_target(view: &View, bytes: u64) -> Option<(std::sync::Arc<crate::shadow::Shadow>, u64)> {
     use crate::native::counter_clear::BYTES;
     let words = match view {
         View::Unordered(_, 0, Some(desc)) => desc,
@@ -4218,7 +4218,7 @@ pub(crate) fn pc_counter_target(view: &View) -> Option<(std::sync::Arc<crate::sh
     let (base, size) = buffer_extent(view)?;
     let offset = buffer.FirstElement.checked_mul(BYTES)?;
     let view_bytes = u64::from(buffer.NumElements) * BYTES;
-    if base == 0 || offset.checked_add(view_bytes)? > size {
+    if base == 0 || bytes > view_bytes || offset.checked_add(view_bytes)? > size {
         return None;
     }
     let start = base.checked_add(offset)?;

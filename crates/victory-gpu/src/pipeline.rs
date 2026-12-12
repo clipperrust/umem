@@ -606,14 +606,16 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     make::ready(&pipeline(this).host)
 }
 
-/// Matches an exact compute program before asking a translation worker for
-/// a host pipeline.
+/// Exact program of a single-stage compute pipeline, before translation.
 #[cfg(windows)]
-pub(crate) fn is_compute_shader(this: This, hash: &str) -> bool {
-    !this.is_null() && matches!(
-        pipeline(this).shaders.as_slice(),
-        [shader] if shader.stage == "compute" && shader.hash == hash
-    )
+pub(crate) fn compute_hash<'a>(this: This) -> Option<&'a str> {
+    if this.is_null() {
+        return None;
+    }
+    match pipeline(this).shaders.as_slice() {
+        [shader] if shader.stage == "compute" => Some(&shader.hash),
+        _ => None,
+    }
 }
 
 /// Host pipelines queued and not made yet.

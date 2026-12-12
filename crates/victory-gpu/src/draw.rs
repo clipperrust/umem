@@ -3626,18 +3626,25 @@ impl State {
 
     fn pc_counter_clear(&mut self, list: &HostList, groups: [u32; 3], flags: u32) -> bool {
         use crate::native::counter_clear as pc;
-        if !pc::enabled() || groups != [1, 1, 1] || flags != 0
-            || !crate::pipeline::is_compute_shader(self.pipeline as This, pc::SHADER)
-            || crate::shader_replace::digest(pc::SHADER, "compute").is_some()
-        {
+        if !pc::enabled() || flags != 0 {
+            return false;
+        }
+        let Some(hash) = crate::pipeline::compute_hash(self.pipeline as This) else { return false };
+        let Some(pass) = pc::Pass::from_hash(hash) else { return false };
+        if !pass.enabled() || crate::shader_replace::digest(hash, "compute").is_some() {
             return false;
         }
         #[cfg(feature = "diagnostics")]
         if crate::replay::record::on() {
             return false;
         }
-        // The checked shader's only binding is the first view of compute
-        // root table 0. Read that view without building a mirrored heap slot.
+        // Both clears write the first view of compute root table 0. The
+        // offset shader also uses root parameter 1's first constant.
+        let limit = match self.compute.get(1) {
+            Some(Root::Constants(words)) => words.first().copied(),
+            _ => None,
+        };
+        let clear = pass.work(groups, limit);
         let view = self.compute.first().and_then(|root| {
             let Root::Table(handle) = *root else { return None };
             let heap = self.heap_of(handle)?;
@@ -3646,7 +3653,7 @@ impl State {
             }
             crate::descriptor::view(handle)
         });
-        if !pc::try_record(list, view) {
+        if !pc::try_record(list, pass, clear, view) {
             return false;
         }
         self.host_compute_lost();

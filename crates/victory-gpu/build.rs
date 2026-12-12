@@ -4,6 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
+#[path = "../../scripts/dxc.rs"]
+mod compiler;
+
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
@@ -17,6 +20,7 @@ fn files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 fn main() {
     let here = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
+    native_compute(&here);
     let crates = here.join("..");
     let root = crates.join("..");
     let sources = root.join("shaders/replace");
@@ -49,4 +53,38 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rustc-env=VICTORY_TRANSLATOR={}", hash.finalize().to_hex());
+}
+
+fn native_compute(here: &Path) {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let source = here.join("src/native/meshlet_clear.hlsl");
+    println!("cargo:rerun-if-changed={}", source.display());
+    println!("cargo:rerun-if-changed=../../scripts/dxc.rs");
+    for var in ["DXC", "PATH", "PATHEXT"] {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
+    let dxc = compiler::dxc();
+    if dxc.is_file() {
+        println!("cargo:rerun-if-changed={}", dxc.display());
+    }
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
+    for entry in ["init_counter", "clear_offsets"] {
+        let file = out.join(format!("{entry}.dxil"));
+        match std::process::Command::new(&dxc)
+            .args(["-nologo", "-T", "cs_6_0", "-E", entry, "-O3", "-WX", "-Fo"])
+            .arg(&file)
+            .arg(&source)
+            .output()
+        {
+            Ok(run) if run.status.success() => {}
+            Ok(run) => panic!("DXC failed for {entry}: {}", String::from_utf8_lossy(&run.stderr)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // Leave the runtime's existing Windows compiler path available.
+                std::fs::write(&file, []).expect("write native shader placeholder");
+            }
+            Err(error) => panic!("cannot run {}: {error}", dxc.display()),
+        }
+    }
 }
