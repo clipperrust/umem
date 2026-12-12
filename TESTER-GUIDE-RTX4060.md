@@ -75,6 +75,8 @@ Press **F9** once more to hide it. The panel costs almost nothing, so leaving it
 
 After any crash, click **Save report** at once and name it after the run, for example `04-everything-crash.txt`.
 
+If the picture is still wrong after preparation and you have the **Opening scene probe** ZIP, close the game, extract the ZIP, and double-click **Check opening scene.cmd**. Send the **opening-scene-probe.txt** file it creates. The probe uses the graphics state saved by Test 2. It takes a closer look at a few rejected pipelines without opening the game.
+
 ## 6. What to send
 
 1. All the `.txt` reports, with their names unchanged.

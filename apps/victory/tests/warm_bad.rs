@@ -61,7 +61,7 @@ fn warm_bad_fingerprint_override_again_and_help() {
     let [k_fp_bad, k_legacy_bad, k_fresh, k_other] = ids.map(|id| format!("{id:02x}").repeat(16));
     let mut book = Vec::new();
     for id in ids {
-        // Minimal 16-byte record so known::keys reads the key while workers safely skip compilation.
+        // Minimal record with a key and no shader or graphics state.
         book.extend(16u32.to_le_bytes());
         book.extend([id; 16]);
     }

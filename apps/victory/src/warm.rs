@@ -17,12 +17,37 @@ use victory_hle::known_pipelines as known;
 const AT_ONCE: usize = 40;
 /// A pipeline that takes longer is taken for one the compiler hangs on.
 const LONGEST: Duration = Duration::from_secs(180);
+/// A worker could not read the pipeline book. Its remaining jobs are retryable.
+const EXIT_PIPELINE_BOOK: i32 = 65;
 
 /// As the runs count one that takes long.
 const SLOW_MS: f64 = 1000.0;
 
 fn folder() -> Result<PathBuf> {
     victory_core::Config::load()?.cache_subdir("pipelines")
+}
+
+pub fn probe_mesh(mesh: u64, pixel: u64) -> Result<()> {
+    let dir = folder()?;
+    let which = known::mesh_pair(&dir, mesh, pixel);
+    anyhow::ensure!(
+        !which.is_empty(),
+        "no recorded graphics states for mesh {mesh:016x} and pixel {pixel:016x} in {}",
+        dir.display()
+    );
+    println!("Checking {} recorded pipeline states for mesh {mesh:016x}, pixel {pixel:016x}", which.len());
+    known::use_translations(dir.with_file_name("shaders"));
+    let mut checked = 0;
+    known::make(&dir, &which, |index, result| match result {
+        None => println!("Checking recorded pipeline #{index}"),
+        Some((ms, succeeded)) => {
+            checked += 1;
+            let outcome = if succeeded { "created" } else { "refused" };
+            println!("Recorded pipeline #{index}: {outcome} after {ms:.1} ms");
+        }
+    })?;
+    anyhow::ensure!(checked == which.len(), "could not read all matching states from the pipeline cache");
+    Ok(())
 }
 
 /// Leave memory for Windows and the pipeline library while workers compile.
@@ -78,7 +103,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let fingerprint = known::fingerprint();
     let done_file = dir.join("warm-done.txt");
     let bad_file = dir.join(known::WARM_BAD_FILE);
-    let keys = known::keys(&dir);
+    let (keys, offsets): (Vec<_>, Vec<_>) = known::indexed_keys(&dir).into_iter().unzip();
     let listed = std::fs::read_to_string(&done_file).unwrap_or_default();
     let mut done: HashSet<&str> = HashSet::new();
     for line in listed.lines() {
@@ -124,7 +149,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     run_batches(
         &all,
         jobs,
-        start_worker,
+        |batch| start_worker(batch, &offsets),
         |n, ms, there| {
             if ms >= SLOW_MS {
                 let _ = writeln!(lock(&slow_out), "\n{} {ms:.0}", keys[n]);
@@ -133,7 +158,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
             state.0.push(ms);
             state.1 += usize::from(!there);
             let count = state.0.len();
-            if count.is_multiple_of(1000) {
+            if count == 1 || count.is_multiple_of(250) {
                 println!("{count} of {}, {:.0} s", all.len(), began.elapsed().as_secs_f64());
             }
             drop(state);
@@ -148,15 +173,15 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let (mut times, refused, crashed) = state.into_inner().unwrap_or_else(|e| e.into_inner());
     times.sort_by(f64::total_cmp);
     let at = |q: f64| times.get((times.len() as f64 * q) as usize).copied().unwrap_or(0.0);
+    let elapsed = began.elapsed().as_secs_f64();
+    let build_seconds = times.iter().sum::<f64>() / 1e3;
     println!(
-        "{} made in {:.0} s ({refused} have no host pipeline, {crashed} ended their process); ms each: median {:.1}, p90 {:.1}, p99 {:.1}, most {:.0}, sum {:.0} s",
-        times.len(),
-        began.elapsed().as_secs_f64(),
+        "{} created, {refused} refused, {crashed} crashed or timed out in {elapsed:.1} s; ms each: median {:.1}, p90 {:.1}, p99 {:.1}, most {:.0}, sum {build_seconds:.1} s",
+        times.len() - refused,
         at(0.5),
         at(0.9),
         at(0.99),
-        times.last().copied().unwrap_or(0.0),
-        times.iter().sum::<f64>() / 1e3
+        times.last().copied().unwrap_or(0.0)
     );
     Ok(())
 }
@@ -211,16 +236,15 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn start_worker(these: &[usize]) -> Result<Child> {
+fn start_worker(these: &[usize], offsets: &[u64]) -> Result<Child> {
     use std::os::windows::process::CommandExt;
-    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-    const IDLE_PRIORITY_CLASS: u32 = 0x40;
-    let mut flags = IDLE_PRIORITY_CLASS;
+    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, NORMAL_PRIORITY_CLASS};
+    let mut flags = NORMAL_PRIORITY_CLASS;
     if std::env::var_os("VICTORY_NO_CONSOLE").is_some_and(|value| value == "1") {
         flags |= CREATE_NO_WINDOW;
     }
     let exe = std::env::current_exe().context("could not locate the warm worker executable")?;
-    let list: Vec<String> = these.iter().map(usize::to_string).collect();
+    let list: Vec<String> = these.iter().map(|&n| format!("{n}:{}", offsets[n])).collect();
     Command::new(&exe)
         .args(["warm", "--these", &list.join(",")])
         .stdin(Stdio::null())
@@ -243,14 +267,15 @@ fn child(mut process: Child, mut each: impl FnMut(usize, f64, bool)) -> Result<O
     let hung = AtomicBool::new(false);
     let mut made = 0;
     std::thread::scope(|s| {
-        s.spawn(|| {
+        let watchdog = s.spawn(|| {
             while !over.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(500));
-                if lock(&heard).elapsed() > LONGEST {
+                let left = LONGEST.saturating_sub(lock(&heard).elapsed());
+                if left.is_zero() {
                     hung.store(true, Ordering::Relaxed);
                     let _ = lock(&process).kill();
                     return;
                 }
+                std::thread::park_timeout(left);
             }
         });
         for line in BufReader::new(out).lines().map_while(Result::ok) {
@@ -265,8 +290,12 @@ fn child(mut process: Child, mut each: impl FnMut(usize, f64, bool)) -> Result<O
             }
         }
         over.store(true, Ordering::Relaxed);
+        watchdog.thread().unpark();
     });
     let status = lock(&process).wait();
+    if status.as_ref().is_ok_and(|s| s.code() == Some(EXIT_PIPELINE_BOOK)) {
+        anyhow::bail!("warm worker could not read the pipeline cache; remaining pipelines are still pending");
+    }
     let well = status.as_ref().is_ok_and(|s| s.success());
     if well {
         return Ok(None);
@@ -281,11 +310,14 @@ fn child(mut process: Child, mut each: impl FnMut(usize, f64, bool)) -> Result<O
 
 /// What such a process does.
 fn make(dir: &Path, these: &str) -> Result<()> {
-    let these: Vec<usize> = these.split(',').map(|n| n.parse().context("--these")).collect::<Result<_>>()?;
+    let these = these.split(',').map(|job| {
+        let (n, offset) = job.split_once(':').context("invalid warm job")?;
+        Ok((n.parse::<usize>()?, offset.parse::<u64>()?))
+    }).collect::<Result<Vec<_>>>()?;
     let cfg = victory_core::Config::load()?;
     victory_hle::known_pipelines::use_translations(cfg.cache_subdir("shaders")?);
     let mut out = std::io::stdout();
-    known::make(dir, &these, |n, came| {
+    let result = known::make_at(dir, these, |n, came| {
         let told = match came {
             None => writeln!(out, "at {n}"),
             Some((ms, there)) => writeln!(out, "made {n} {ms:.2} {}", u8::from(there)),
@@ -297,6 +329,10 @@ fn make(dir: &Path, these: &str) -> Result<()> {
     });
     // Without what a run's end does (nothing to save, the host's threads).
     let _ = out.flush();
+    if let Err(error) = result {
+        eprintln!("reading saved pipelines: {error}");
+        std::process::exit(EXIT_PIPELINE_BOOK);
+    }
     std::process::exit(0)
 }
 
@@ -363,6 +399,19 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{error:#}").contains("stdout"));
+    }
+
+    #[test]
+    fn unreadable_pipeline_book_leaves_jobs_pending() {
+        let error = run_batches(
+            &[1, 2],
+            1,
+            |_| fake_child(&format!("exit /b {EXIT_PIPELINE_BOOK}"), Stdio::piped()),
+            |_, _, _| panic!("unexpected completion"),
+            |_, _| panic!("a cache read failure must not quarantine a pipeline"),
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("remaining pipelines are still pending"));
     }
 
     #[test]

@@ -1272,22 +1272,31 @@ fn spawn_worker(screens_only: bool) -> bool {
     let spawned = std::thread::Builder::new()
         .name(format!("victory-pipelines-{slot}"))
         .spawn(move || {
+            use windows::Win32::System::Threading::{
+                GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+                THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL,
+            };
             WORKER_SLOT.set(slot);
             // Below the title's own threads (loading, recording),
             // and the streaming one, which is below normal itself
             // (`VICTORY_PIPELINE_LOWEST=0`: level with it, as before).
             let lowest = !screens_only && std::env::var_os("VICTORY_PIPELINE_LOWEST").is_none_or(|v| v != "0");
-            // SAFETY: a plain call on our own thread.
-            unsafe {
-                use windows::Win32::System::Threading::*;
-                let priority = if lowest { THREAD_PRIORITY_LOWEST } else { THREAD_PRIORITY_BELOW_NORMAL };
-                let _ = SetThreadPriority(GetCurrentThread(), priority);
-            }
+            let background = if lowest { THREAD_PRIORITY_LOWEST } else { THREAD_PRIORITY_BELOW_NORMAL };
+            let mut priority = None;
             loop {
                 if !screens_only {
                     wait_for_memory_headroom(slot);
                 }
                 let p = next(slot, screens_only);
+                // When the title is waiting for its pipelines, give the work
+                // normal thread priority. Return to background priority
+                // before taking on gameplay compiles.
+                let next_priority = if crate::holding_input() { THREAD_PRIORITY_NORMAL } else { background };
+                if priority != Some(next_priority) {
+                    // SAFETY: a plain call on our own thread.
+                    unsafe { let _ = SetThreadPriority(GetCurrentThread(), next_priority); }
+                    priority = Some(next_priority);
+                }
                 let was_early = p.was_early.load(Ordering::Relaxed);
                 let was_slow = p.was_slow.load(Ordering::Relaxed);
                 let can_park = crate::residency::pipeline_pressure_enabled()

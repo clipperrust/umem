@@ -289,6 +289,15 @@ enum PipelinesCommand {
     /// Add a list's pipelines whose shaders this copy of the game has
     /// (paths: the game's folder by default).
     Import { file: PathBuf, paths: Vec<PathBuf> },
+    /// Recreate recorded graphics states for a mesh and pixel shader pair.
+    /// On a diagnostics build, VICTORY_D3D12_DEBUG=1 adds debug layer messages.
+    #[cfg(windows)]
+    ProbeMesh {
+        #[arg(value_parser = parse_shader_hash)]
+        mesh: u64,
+        #[arg(value_parser = parse_shader_hash)]
+        pixel: u64,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -384,6 +393,8 @@ fn main() -> Result<()> {
         }
         Command::Pipelines { what: PipelinesCommand::Export { file, all } } => pipelines::export(&file, all),
         Command::Pipelines { what: PipelinesCommand::Import { file, paths } } => pipelines::import(&file, paths),
+        #[cfg(windows)]
+        Command::Pipelines { what: PipelinesCommand::ProbeMesh { mesh, pixel } } => warm::probe_mesh(mesh, pixel),
         #[cfg(windows)]
         Command::Warm { jobs, limit, again, used, these } => warm::run(jobs, limit, again, used, these),
         Command::Run {
