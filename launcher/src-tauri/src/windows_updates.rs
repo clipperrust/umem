@@ -18,7 +18,7 @@ const RELEASES: &str = "https://api.github.com/repos/clipperrust/umem/releases";
 const DOWNLOADS: &str = "https://github.com/clipperrust/umem/releases/download";
 const INSTALLER: &str = "umemVI-Windows-x64-setup.exe";
 const SETTINGS_ERROR: &str = "umemVI could not open your automatic update setting.";
-const DOWNLOAD_TIMEOUT: &str = "The update download timed out. Try again or open Downloads.";
+const VERIFY_ERROR: &str = "The update could not be verified. Try again or open Downloads.";
 
 #[derive(Clone, Copy)]
 enum Phase {
@@ -101,6 +101,18 @@ impl Progress {
         self.phase = Phase::Cancelling;
         let _ = cancel.send(());
         Ok(())
+    }
+
+    fn retry_download(&mut self) -> bool {
+        let Phase::Downloading(progress) = &mut self.phase else {
+            return false;
+        };
+        if progress.retrying {
+            return false;
+        }
+        // Each attempt downloads a fresh installer and verifies it in full.
+        *progress = DownloadProgress { retrying: true, ..DownloadProgress::default() };
+        true
     }
 
     fn download_finished(&mut self) {
@@ -349,7 +361,17 @@ async fn check_and_install(app: &AppHandle, updates: &Updates) -> Result<Phase, 
         return Ok(Phase::Deferred);
     };
     let cancelled = updates.progress.lock().unwrap().start_download();
-    let download = download_update(app, updates, &client, &tag, &version);
+    let download = async {
+        loop {
+            let attempt = download_update(app, updates, &client, &tag, &version).await;
+            if !attempt.as_ref().err().is_some_and(PackageError::retryable)
+                || !updates.progress.lock().unwrap().retry_download()
+            {
+                break attempt.map_err(|error| error.message());
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    };
     let package = match select(cancelled, std::pin::pin!(download)).await {
         Either::Left(_) => None,
         Either::Right((result, _)) => Some(result),
@@ -370,48 +392,69 @@ async fn check_and_install(app: &AppHandle, updates: &Updates) -> Result<Phase, 
     Ok(Phase::Installing)
 }
 
+enum PackageError {
+    Signature(reqwest::Error),
+    Installer(tauri_plugin_updater::Error),
+    InvalidSignature,
+    Verify,
+}
+
+impl PackageError {
+    fn retryable(&self) -> bool {
+        let error = match self {
+            Self::Signature(error) | Self::Installer(tauri_plugin_updater::Error::Reqwest(error)) => error,
+            _ => return false,
+        };
+        error.is_timeout() || error.is_connect() || error.is_body() || error.is_decode()
+    }
+
+    fn message(&self) -> &'static str {
+        match self {
+            Self::Signature(error) if error.is_timeout() => {
+                "Downloading the update signature timed out. Open Downloads to install the update manually."
+            }
+            Self::Signature(_) => {
+                "The update signature could not be downloaded. Try again or open Downloads."
+            }
+            Self::Installer(tauri_plugin_updater::Error::Reqwest(error)) if error.is_timeout() => {
+                "Downloading the installer timed out. Open Downloads to install the update manually."
+            }
+            Self::Installer(tauri_plugin_updater::Error::Reqwest(_) | tauri_plugin_updater::Error::Network(_)) => {
+                "GitHub could not send the installer. Try again or open Downloads."
+            }
+            Self::InvalidSignature => "The update signature is invalid.",
+            _ => VERIFY_ERROR,
+        }
+    }
+}
+
 async fn download_update(
     app: &AppHandle,
     updates: &Updates,
     client: &reqwest::Client,
     tag: &str,
     version: &Version,
-) -> Result<(Update, Vec<u8>), &'static str> {
-    let signature_error =
-        "The update signature could not be downloaded. Try again or open Downloads.";
+) -> Result<(Update, Vec<u8>), PackageError> {
     let release = format!("{DOWNLOADS}/{tag}");
     let signature = client
         .get(format!("{release}/launcher-update-{version}.sig"))
         .send()
         .await
-        .map_err(|error| {
-            if error.is_timeout() {
-                DOWNLOAD_TIMEOUT
-            } else {
-                signature_error
-            }
-        })?
+        .map_err(PackageError::Signature)?
         .error_for_status()
-        .map_err(|_| signature_error)?;
+        .map_err(PackageError::Signature)?;
     if signature.content_length().is_some_and(|len| len > 8192) {
-        return Err("The update signature is invalid.");
+        return Err(PackageError::InvalidSignature);
     }
-    let signature = signature.text().await.map_err(|error| {
-        if error.is_timeout() {
-            DOWNLOAD_TIMEOUT
-        } else {
-            signature_error
-        }
-    })?;
+    let signature = signature.text().await.map_err(PackageError::Signature)?;
     if signature.len() > 8192 {
-        return Err("The update signature is invalid.");
+        return Err(PackageError::InvalidSignature);
     }
-    let updater_error = "The update could not be verified. Try again or open Downloads.";
     // The builder requires an endpoint even though the candidate is selected above.
     let updater = app
         .updater_builder()
-        .endpoints(vec![RELEASES.parse().map_err(|_| updater_error)?])
-        .map_err(|_| updater_error)?
+        .endpoints(vec![RELEASES.parse().map_err(|_| PackageError::Verify)?])
+        .map_err(|_| PackageError::Verify)?
         .configure_client(|client| {
             client
                 .https_only(true)
@@ -419,7 +462,7 @@ async fn download_update(
                 .read_timeout(Duration::from_secs(30))
         })
         .build()
-        .map_err(|_| updater_error)?;
+        .map_err(|_| PackageError::Verify)?;
     // The updater requires the installer signature to cover the selected version.
     let mut update = updater
         .restore_update(serde_json::json!({
@@ -427,8 +470,8 @@ async fn download_update(
             "url": format!("{release}/{INSTALLER}"),
             "signature": signature.trim(),
         }))
-        .map_err(|_| updater_error)?
-        .ok_or(updater_error)?;
+        .map_err(|_| PackageError::Verify)?
+        .ok_or(PackageError::Verify)?;
     update.timeout = Some(Duration::from_secs(900));
     let installer = update
         .download(
@@ -440,13 +483,7 @@ async fn download_update(
             || updates.progress.lock().unwrap().download_finished(),
         )
         .await
-        .map_err(|error| match error {
-            tauri_plugin_updater::Error::Reqwest(error) if error.is_timeout() => DOWNLOAD_TIMEOUT,
-            tauri_plugin_updater::Error::Reqwest(_) | tauri_plugin_updater::Error::Network(_) => {
-                "GitHub could not send the installer. Try again or open Downloads."
-            }
-            _ => updater_error,
-        })?;
+        .map_err(PackageError::Installer)?;
     Ok((update, installer))
 }
 
@@ -472,11 +509,32 @@ mod tests {
         let mut cancelled = progress.start_download();
         progress.download_finished();
         assert!(matches!(progress.phase, Phase::Verifying));
+        assert!(!progress.retry_download());
         assert!(progress.cancel_download().is_err());
         assert!(matches!(
             cancelled.try_recv(),
             Err(oneshot::error::TryRecvError::Empty)
         ));
+    }
+
+    #[test]
+    fn retry_restarts_progress_once_and_keeps_cancellation() {
+        let mut progress = Progress::new(true, Phase::Checking);
+        let mut cancelled = progress.start_download();
+        if let Phase::Downloading(download) = &mut progress.phase {
+            download.add(4_000_000, Some(59_000_000));
+        }
+        assert!(progress.retry_download());
+        let Phase::Downloading(download) = progress.phase else {
+            panic!("retry left the download phase");
+        };
+        assert_eq!(download.received, 0);
+        assert_eq!(download.total, None);
+        assert_eq!(download.message(), "Retrying the update download…");
+        assert!(!progress.retry_download());
+        assert!(progress.cancel_download().is_ok());
+        assert!(cancelled.try_recv().is_ok());
+        assert!(!progress.retry_download());
     }
 
     fn build(version: &str, id: u64) -> Release {

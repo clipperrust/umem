@@ -53,6 +53,8 @@ fn build_tag_is_valid(tag: &str) -> bool {
 struct DownloadProgress {
     received: u64,
     total: Option<u64>,
+    #[serde(skip)]
+    retrying: bool,
 }
 
 #[cfg(any(windows, test))]
@@ -66,7 +68,12 @@ impl DownloadProgress {
 
     fn message(self) -> String {
         if self.received == 0 {
-            return "Connecting to the update server…".into();
+            return if self.retrying {
+                "Retrying the update download…"
+            } else {
+                "Connecting to the update server…"
+            }
+            .into();
         }
         let received = self.received as f64 / 1_000_000.0;
         if let Some(total) = self.total {

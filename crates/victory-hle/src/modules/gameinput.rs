@@ -472,8 +472,9 @@ fn kind(index: usize) -> u32 {
 
 impl Device {
     fn new(index: usize) -> Device {
+        const PREFIX: &[u8] = b"victory";
         let mut id = [0; 32];
-        id[..4].copy_from_slice(b"victory");
+        id[..PREFIX.len()].copy_from_slice(PREFIX);
         id[31] = index as u8 + 1;
         let info = DeviceInfo {
             size: size_of::<DeviceInfo>() as u32,
@@ -499,6 +500,18 @@ impl Device {
     fn hub(&self) -> &'static Hub {
         // SAFETY: set by `Hub::new`; hubs are never freed.
         unsafe { &*self.hub }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn device_ids_preserve_the_prefix_and_slot() {
+    for index in 0..=KEYBOARD {
+        let device = Device::new(index);
+        assert_eq!(&device.info.id[..7], b"victory");
+        assert_eq!(device.info.id[7..31], [0; 24]);
+        assert_eq!(device.info.id[31], index as u8 + 1);
+        assert_eq!(device.info.root_id, device.info.id);
     }
 }
 
