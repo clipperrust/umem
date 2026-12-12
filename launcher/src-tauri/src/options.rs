@@ -67,14 +67,28 @@ pub struct Options {
     pub alloc_hook: bool,
     pub debug: bool,
     pub panel: bool,
+    pub performance_overlay: String,
     pub rtx_residency: bool,
+    /// Legacy setting used by older saved options and existing presets.
     pub fast_frames: bool,
+    pub frame_rate: String,
     pub keyboard_mouse: bool,
     pub invert_mouse: bool,
+    pub prompt_style: String,
+    pub vehicle_camera: String,
+    pub ads_sensitivity: String,
+    pub left_click_melee: bool,
+    pub flight_mouse: bool,
     pub dualsense_haptics: bool,
+    pub dualsense_triggers: String,
+    pub dualsense_light_bar: String,
     pub dualsense_touchpad: String,
     pub dualsense_trigger_strength: String,
     pub borderless_mode: String,
+    pub no_tearing: bool,
+    pub stretch_picture: bool,
+    pub vignette: String,
+    pub depth_of_field: String,
     pub skip_intro: bool,
     pub mouse_sensitivity: String,
     pub more: String,
@@ -107,6 +121,63 @@ fn larp_controls_preserve_old_defaults_and_emit_selected_switches() {
     ] {
         assert_eq!(env.get(key).map(String::as_str), Some(value));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn display_and_input_options_use_the_engine_settings() {
+    let base = Path::new(".");
+    let mut options: Options = serde_json::from_str(r#"{"fastFrames":true}"#).unwrap();
+    let legacy = options.environment(Action::Play, false, base).unwrap();
+    assert_eq!(legacy["VICTORY_FRAME_INTERVAL_MS"], "16.667");
+    assert!(!legacy.contains_key("VICTORY_FRAME_RATE"));
+
+    options.console = "series-x".into();
+    options.output = "3440x1440".into();
+    options.frame_rate = "40".into();
+    options.performance_overlay = "2".into();
+    options.no_tearing = true;
+    options.stretch_picture = true;
+    options.prompt_style = "playstation".into();
+    options.vehicle_camera = "auto".into();
+    options.ads_sensitivity = "0.5".into();
+    options.left_click_melee = true;
+    options.flight_mouse = true;
+    options.vignette = "0".into();
+    options.depth_of_field = "1".into();
+    options.dualsense_triggers = "0".into();
+    options.dualsense_light_bar = "white".into();
+    let env = options.environment(Action::Play, false, base).unwrap();
+    for (key, value) in [
+        ("VICTORY_FRAME_RATE", "40"),
+        ("VICTORY_FRAME_INTERVAL_MS", "25.000"),
+        ("VICTORY_OUTPUT", "3440x1440"),
+        ("VICTORY_PERF_OVERLAY", "2"),
+        ("VICTORY_NO_TEARING", "1"),
+        ("VICTORY_STRETCH", "1"),
+        ("VICTORY_PROMPTS", "playstation"),
+        ("VICTORY_VEHICLE_AUTO_CENTER", "auto"),
+        ("VICTORY_ADS_SENS", "0.5"),
+        ("VICTORY_LMB_MELEE", "1"),
+        ("VICTORY_FLIGHT_MOUSE", "1"),
+        ("VICTORY_VIGNETTE", "0"),
+        ("VICTORY_DOF", "1"),
+        ("VICTORY_DS_TRIGGERS", "0"),
+        ("VICTORY_DS_LIGHTBAR", "white"),
+    ] {
+        assert_eq!(env[key], value);
+    }
+    let safe = options.environment(Action::Play, true, base).unwrap();
+    assert!(!safe.contains_key("VICTORY_FRAME_RATE"));
+    assert!(!safe.contains_key("VICTORY_STRETCH"));
+    options.frame_rate = "game".into();
+    let game = options.environment(Action::Play, false, base).unwrap();
+    assert!(!game.contains_key("VICTORY_FRAME_INTERVAL_MS"));
+    options.ads_sensitivity = "NaN".into();
+    assert!(options.validate().is_err());
+    options.ads_sensitivity = "0.5".into();
+    options.fsr = "quality".into();
+    assert!(options.validate().is_err());
 }
 
 impl Default for Options {
@@ -165,14 +236,27 @@ impl Default for Options {
             alloc_hook: false,
             debug: false,
             panel: false,
+            performance_overlay: String::new(),
             rtx_residency: false,
             fast_frames: true,
+            frame_rate: String::new(),
             keyboard_mouse: false,
             invert_mouse: false,
+            prompt_style: String::new(),
+            vehicle_camera: String::new(),
+            ads_sensitivity: String::new(),
+            left_click_melee: false,
+            flight_mouse: false,
             dualsense_haptics: false,
+            dualsense_triggers: String::new(),
+            dualsense_light_bar: String::new(),
             dualsense_touchpad: "auto".into(),
             dualsense_trigger_strength: "strong".into(),
             borderless_mode: String::new(),
+            no_tearing: false,
+            stretch_picture: false,
+            vignette: String::new(),
+            depth_of_field: String::new(),
             skip_intro: false,
             mouse_sensitivity: String::new(),
             more: String::new(),
@@ -243,6 +327,14 @@ impl Options {
             ("Performance", &self.performance, &["off", "safe", "all"]),
             ("Identical pipeline reuse", &self.ready_pipelines, &["", "measure", "reuse"]),
             ("Graphics preparation workers", &self.preparation_workers, &["", "1", "2", "4"]),
+            ("Frame rate", &self.frame_rate, &["", "game", "30", "40", "60"]),
+            ("Performance overlay", &self.performance_overlay, &["", "0", "1", "2"]),
+            ("Vignette", &self.vignette, &["", "0", "1"]),
+            ("Depth of field", &self.depth_of_field, &["", "0", "1"]),
+            ("Button prompts", &self.prompt_style, &["", "auto", "keys", "xbox", "playstation"]),
+            ("Vehicle camera", &self.vehicle_camera, &["", "1", "auto", "0"]),
+            ("DualSense adaptive triggers", &self.dualsense_triggers, &["", "auto", "1", "0"]),
+            ("DualSense light bar", &self.dualsense_light_bar, &["", "off", "red", "amber", "magenta", "white"]),
             ("PlayStation touchpad", &self.dualsense_touchpad, &["auto", "map", "split", "off"]),
             ("DualSense adaptive trigger strength", &self.dualsense_trigger_strength, &["strong", "medium", "weak", "off"]),
             ("Borderless display", &self.borderless_mode, &["", "exact", "composed"]),
@@ -260,7 +352,10 @@ impl Options {
                 "1664x936",
                 "1920x1080",
                 "2560x1440",
-                "3840x2160"
+                "3840x2160",
+                "2560x1080",
+                "3440x1440",
+                "5120x1440",
             ]
             .contains(&self.output.as_str()),
             "Invalid render resolution."
@@ -280,6 +375,11 @@ impl Options {
                     .parse::<f32>()
                     .is_ok_and(|value| value.is_finite() && value > 0.0),
             "Mouse sensitivity must be greater than zero."
+        );
+        ensure!(
+            self.ads_sensitivity.is_empty()
+                || self.ads_sensitivity.parse::<f32>().is_ok_and(|value| (0.1..=2.0).contains(&value)),
+            "Aiming sensitivity must be between 0.1 and 2.0."
         );
         ensure!(self.frame_generation_mode().is_empty() || !self.fsr.is_empty(),
             "Select a PC upscaling quality mode to use the frame generation options.");
@@ -411,7 +511,10 @@ impl Options {
             (self.wave64, "VICTORY_WAVE_WIDE", "safe"),
             (self.alloc_hook, "VICTORY_ALLOC_HOOK", "1"),
             (self.panel, "VICTORY_PANEL", "1"),
-            (self.fast_frames && !safe_mode, "VICTORY_FRAME_INTERVAL_MS", "16.667"),
+            (self.no_tearing, "VICTORY_NO_TEARING", "1"),
+            (self.stretch_picture, "VICTORY_STRETCH", "1"),
+            (self.left_click_melee, "VICTORY_LMB_MELEE", "1"),
+            (self.flight_mouse, "VICTORY_FLIGHT_MOUSE", "1"),
             (self.keyboard_mouse, "VICTORY_CONTROLS", "mnk"),
             (self.invert_mouse, "VICTORY_MOUSE_INVERT_Y", "1"),
             (self.dualsense_haptics, "VICTORY_HAPTICS", "1"),
@@ -431,6 +534,21 @@ impl Options {
         ] {
             if enabled {
                 environment.insert(switch.into(), value.into());
+            }
+        }
+        if !safe_mode {
+            let interval = match self.frame_rate.as_str() {
+                "30" => Some("33.333"),
+                "40" => Some("25.000"),
+                "60" => Some("16.667"),
+                "" if self.fast_frames => Some("16.667"),
+                _ => None,
+            };
+            if let Some(interval) = interval {
+                environment.insert("VICTORY_FRAME_INTERVAL_MS".into(), interval.into());
+                if !self.frame_rate.is_empty() {
+                    environment.insert("VICTORY_FRAME_RATE".into(), self.frame_rate.clone());
+                }
             }
         }
         if !safe_mode && (self.renderer || action.memory_comparison().is_some()) {
@@ -457,6 +575,14 @@ impl Options {
             ("VICTORY_DSTORAGE_WORKERS", self.storage_workers.as_str()),
             ("VICTORY_READY_PIPELINES", self.ready_pipelines.as_str()),
             ("VICTORY_MOUSE_SENS", self.mouse_sensitivity.as_str()),
+            ("VICTORY_ADS_SENS", self.ads_sensitivity.as_str()),
+            ("VICTORY_PROMPTS", self.prompt_style.as_str()),
+            ("VICTORY_VEHICLE_AUTO_CENTER", self.vehicle_camera.as_str()),
+            ("VICTORY_PERF_OVERLAY", self.performance_overlay.as_str()),
+            ("VICTORY_VIGNETTE", self.vignette.as_str()),
+            ("VICTORY_DOF", self.depth_of_field.as_str()),
+            ("VICTORY_DS_TRIGGERS", self.dualsense_triggers.as_str()),
+            ("VICTORY_DS_LIGHTBAR", self.dualsense_light_bar.as_str()),
             ("VICTORY_DS_TOUCHPAD", self.dualsense_touchpad.as_str()),
             ("VICTORY_DS_TRIGGER_STRENGTH", self.dualsense_trigger_strength.as_str()),
             ("VICTORY_LOG", if self.debug { "debug" } else { "info" }),

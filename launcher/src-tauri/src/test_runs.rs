@@ -60,10 +60,18 @@ impl TestRun {
             keyboard_mouse: saved.keyboard_mouse,
             invert_mouse: saved.invert_mouse,
             mouse_sensitivity: saved.mouse_sensitivity.clone(),
+            prompt_style: saved.prompt_style.clone(),
+            vehicle_camera: saved.vehicle_camera.clone(),
+            ads_sensitivity: saved.ads_sensitivity.clone(),
+            left_click_melee: saved.left_click_melee,
+            flight_mouse: saved.flight_mouse,
+            dualsense_triggers: saved.dualsense_triggers.clone(),
+            dualsense_light_bar: saved.dualsense_light_bar.clone(),
             dualsense_touchpad: saved.dualsense_touchpad.clone(),
             dualsense_trigger_strength: saved.dualsense_trigger_strength.clone(),
             preparation_workers: saved.preparation_workers.clone(),
             panel: saved.panel,
+            performance_overlay: saved.performance_overlay.clone(),
             // Each test turns on its own changes over a plain baseline.
             performance: "off".into(),
             ..Options::default()
@@ -126,6 +134,7 @@ mod tests {
             performance: "all".into(),
             preparation_workers: "2".into(),
             gpu: "amd".into(),
+            prompt_style: "playstation".into(),
             ..Options::default()
         };
         let base = Path::new(".");
@@ -140,6 +149,7 @@ mod tests {
         baseline.apply_environment(&mut base_env).unwrap();
 
         assert_eq!(prep_env.remove("VICTORY_PREPARE_WORKERS").as_deref(), Some("2"));
+        assert_eq!(base_env["VICTORY_PROMPTS"], "playstation");
         for key in ["VICTORY_MEMORY_TEST", "VICTORY_FRAME_SAMPLES", "VICTORY_MEMORY_MAP"] {
             base_env.remove(key);
         }

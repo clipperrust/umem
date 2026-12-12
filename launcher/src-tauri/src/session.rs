@@ -225,6 +225,47 @@ struct RunStatus {
     stage: String,
     checkpoint: Option<String>,
     outcome: Option<Outcome>,
+    preparation: Option<PreparationProgress>,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreparationProgress {
+    unit: &'static str,
+    completed: Option<u64>,
+    total: Option<u64>,
+}
+
+fn preparation_progress(stage: &str, output: &str) -> Option<PreparationProgress> {
+    let unit = match stage {
+        "Translating shaders" => "shaders",
+        "Preparing saved pipelines" | "Preparing all recorded pipelines" => "pipelines",
+        _ => return None,
+    };
+    for line in output.lines().rev() {
+        if unit == "shaders"
+            && let Some((count, _)) = line.split_once(" shaders in the cache,")
+            && let Ok(completed) = count.parse()
+        {
+            return Some(PreparationProgress { unit, completed: Some(completed), total: None });
+        }
+        if unit == "pipelines" {
+            if let Some((done, rest)) = line.split_once(" of ")
+                && let Some((total, _)) = rest.split_once(", ")
+                && let (Ok(completed), Ok(total)) = (done.parse(), total.parse())
+                && completed <= total
+            {
+                return Some(PreparationProgress { unit, completed: Some(completed), total: Some(total) });
+            }
+            if let Some((_, rest)) = line.split_once(" bad; ")
+                && let Some((total, _)) = rest.split_once(" to make, ")
+                && let Ok(total) = total.parse()
+            {
+                return Some(PreparationProgress { unit, completed: Some(0), total: Some(total) });
+            }
+        }
+    }
+    Some(PreparationProgress { unit, completed: None, total: None })
 }
 
 struct Run {
@@ -326,7 +367,10 @@ impl Launcher {
     pub fn snapshot(&self) -> Snapshot {
         let state = self.state.lock().unwrap();
         let game_folder = state.game.clone();
-        Snapshot {
+        let preparation_folder = state.run.as_ref()
+            .filter(|run| run.status.action.prepares_graphics() && run.status.outcome.is_none())
+            .map(|run| run.folder.clone());
+        let mut snapshot = Snapshot {
             launcher_mode: self.launcher_mode,
             game_ready: game_folder
                 .as_ref()
@@ -345,7 +389,15 @@ impl Launcher {
             report_ready: !is_running(&state) && state.latest_report.is_some(),
             run: state.run.as_ref().map(|run| run.status.clone()),
             sequence: state.sequence.clone(),
+        };
+        drop(state);
+        if let Some(folder) = preparation_folder
+            && let Some(run) = &mut snapshot.run
+        {
+            let output = read_tail(&folder.join("output.txt")).unwrap_or_default();
+            run.preparation = preparation_progress(&run.stage, &output);
         }
+        snapshot
     }
 
     /// Starts an automatic sequence's bookkeeping; refused while anything runs.
@@ -573,6 +625,7 @@ impl Launcher {
                 stage: "Starting…".into(),
                 checkpoint: None,
                 outcome: None,
+                preparation: None,
             },
         };
         let launcher = Arc::clone(self);
@@ -1028,6 +1081,29 @@ fn read_tail(path: &Path) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preparation_progress_tracks_the_active_stage() {
+        let output = "25000 shaders in the cache, 80 s\n25985 shaders in the cache, 0 do not translate, 81 s\n";
+        assert_eq!(
+            preparation_progress("Translating shaders", output),
+            Some(PreparationProgress { unit: "shaders", completed: Some(25_985), total: None }),
+        );
+        assert_eq!(
+            preparation_progress("Preparing saved pipelines", output),
+            Some(PreparationProgress { unit: "pipelines", completed: None, total: None }),
+        );
+        let totals = "88580 pipelines known, 1456 made before (e559503e2590cad7), 0 bad; 87124 to make, 4 processes\n";
+        assert_eq!(
+            preparation_progress("Preparing all recorded pipelines", totals),
+            Some(PreparationProgress { unit: "pipelines", completed: Some(0), total: Some(87_124) }),
+        );
+        assert_eq!(
+            preparation_progress("Preparing all recorded pipelines", "500 of 87124, 49 s\n600 of 500, 52 s\n"),
+            Some(PreparationProgress { unit: "pipelines", completed: Some(500), total: Some(87_124) }),
+        );
+        assert_eq!(preparation_progress("Game process running", totals), None);
+    }
 
     #[test]
     fn startup_checkpoint_keeps_the_highest_engine_milestone() {

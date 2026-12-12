@@ -169,7 +169,8 @@ Set these before Test 1 and come back to them after each test. Click **Save opti
 | Settings → Graphics | **Prepare shaders for** | **This PC** |
 | Settings → Graphics | **Output resolution** | **Console default** |
 | Settings → Graphics | **PC upscaling**, **Frame generation** | **Off** |
-| Settings → Graphics | **Ray-traced lighting**, **NVIDIA Wave64 shaders**, **Allow up to 60 FPS** | **Off** |
+| Settings → Graphics | **Ray-traced lighting**, **NVIDIA Wave64 shaders** | **Off** |
+| Settings → Display | **Frame-rate cap** | **Use game settings** |
 | Settings → Graphics | **Performance overlay** | Optional; it doesn't change the results |
 | Settings → Performance and memory | **Game threads** | **Game default** |
 | Settings → Performance and memory | **Unified memory** | **Automatic** |

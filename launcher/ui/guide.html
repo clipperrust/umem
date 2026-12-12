@@ -70,7 +70,7 @@
       <section class="guide-section" id="options" aria-labelledby="options-title">
         <header class="guide-heading">
           <h2 id="options-title">Option reference</h2>
-          <p>The home-screen switches save instantly. Open <strong>Settings</strong> or press <kbd>Ctrl</kbd>+<kbd>K</kbd> (<kbd>⌘</kbd>+<kbd>K</kbd> on Mac) to find other options by name or category. Click <strong>Save options</strong> to apply those changes.</p>
+          <p>The home-screen switches save instantly. <strong>Display settings</strong> and <strong>Control settings</strong> open those sections directly. Open <strong>Settings</strong> or press <kbd>Ctrl</kbd>+<kbd>K</kbd> (<kbd>⌘</kbd>+<kbd>K</kbd> on Mac) to search all settings. <strong>Reset section</strong> restores defaults in the selected section. Click <strong>Save options</strong> to apply those changes.</p>
         </header>
         <div class="guide-search" id="option-search" hidden>
           <label for="option-query">Find an option</label>
@@ -113,10 +113,15 @@
             <div data-option="hardwareRayTracing"><dt>Hardware ray tracing (tester build)</dt><dd>Uses DXR 1.1 for shadows, indirect lighting, and reflections. Takes priority over the software ray-tracing option. Compare with an RT-off reference.</dd></div>
             <div data-option="sparseRayTracing"><dt>Lower ray tracing VRAM use (experimental)</dt><dd>Allocates video memory for hardware ray tracing in chunks. Compare against the regular hardware ray tracing test on the same route.</dd></div>
             <div data-option="wave64"><dt>NVIDIA Wave64 shaders</dt><dd>Tries an alternate translation for more console particle, decal, and water shaders on NVIDIA. Prepare shaders again after changing it and check those effects.</dd></div>
-            <div data-option="output"><dt>Output resolution</dt><dd><strong>Console default</strong> follows the profile. Custom values require Series X. With PC upscaling, use 1080p, 1440p, or 4K. Comparing upscalers works best at matching output resolutions.</dd></div>
+            <div data-option="output"><dt>Output resolution</dt><dd><strong>Console default</strong> follows the profile. Custom values use Series X. Ultrawide resolutions are available with PC upscaling off. With PC upscaling, use 1080p, 1440p, or 4K.</dd></div>
             <div data-option="borderlessMode"><dt>Borderless display</dt><dd><strong>Use game settings</strong> follows the saved display mode. <strong>Full monitor</strong> starts in borderless and covers the whole display, including on 240 Hz and faster monitors. <strong>Composed flip (test)</strong> leaves a one-pixel gap to keep Windows composing the picture. Use Alt+Enter to toggle window mode.</dd></div>
-            <div data-option="fastFrames"><dt>Allow up to 60 FPS</dt><dd>Raises the frame cap from 30 to 60 FPS. Fresh installs enable it, but the Series S tester baseline caps at 30. Actual FPS depends on how fast the game renders.</dd></div>
-            <div data-option="panel"><dt>Performance overlay</dt><dd>Starts with the frame-time overlay visible. Press F3 to toggle it. Keep the overlay setting the same on both sides of a comparison.</dd></div>
+            <div data-option="frameRate"><dt>Frame-rate cap</dt><dd>Choose 30, 40, or 60 FPS or follow the game settings. The launcher default keeps each existing installation’s frame-rate behavior.</dd></div>
+            <div data-option="performanceOverlay"><dt>Performance overlay</dt><dd>Choose Compact or Detailed at startup. Press F9 to cycle the overlay while playing. Keep the overlay setting the same for both runs in a comparison.</dd></div>
+            <div data-option="panel"><dt>Diagnostics panel</dt><dd>Shows engine diagnostics in the game. Press F3 to toggle it.</dd></div>
+            <div data-option="noTearing"><dt>Disable tearing</dt><dd>Disables tearing on the native swap chain. Try it if you see horizontal breaks while the camera moves.</dd></div>
+            <div data-option="stretchPicture"><dt>Stretch to fill the window</dt><dd>Fills the window and stretches the image when the aspect ratios differ.</dd></div>
+            <div data-option="depthOfField"><dt>Depth of field</dt><dd>Controls the blur outside the camera’s focus. Use Custom settings to apply this at startup.</dd></div>
+            <div data-option="vignette"><dt>Vignette</dt><dd>Controls the darkening at the edges of the screen. Use Custom settings to apply this at startup.</dd></div>
           </dl>
         </section>
 
@@ -165,6 +170,13 @@
             <div data-option="dualsenseHaptics"><dt>Force DualSense USB haptics</dt><dd>Starts the haptics audio path before a PlayStation controller is detected. Leave off normally so it starts automatically on detection. Test USB haptics with a wired controller.</dd></div>
             <div data-option="dualsenseTouchpad"><dt>PlayStation touchpad</dt><dd>By default, one finger drags the world map, two fingers pinch to zoom, and a swipe during gameplay taps the D-pad. <strong>Map only</strong> keeps drag and zoom. <strong>Split clicks</strong> also uses the right half for Options and the left half for View. <strong>Physical click only</strong> turns off gestures. If you added SDL3, set <code>VICTORY_DUALSENSE=1</code> in Extra engine switches to use the native reader.</dd></div>
             <div data-option="dualsenseTriggerStrength"><dt>DualSense adaptive trigger strength</dt><dd><strong>Strong</strong> uses full strength. <strong>Medium</strong> and <strong>Weak</strong> reduce the resistance and vibration. <strong>Off</strong> releases adaptive trigger effects. Regular rumble has a separate setting.</dd></div>
+            <div data-option="dualsenseTriggers"><dt>DualSense adaptive triggers</dt><dd>Follow the game settings, detect the controller at startup, or explicitly turn the effects on or off.</dd></div>
+            <div data-option="dualsenseLightBar"><dt>DualSense light bar</dt><dd>Let the game drive the light bar, turn it off, or choose a fixed color.</dd></div>
+            <div data-option="promptStyle"><dt>Button prompts</dt><dd>Choose keyboard, Xbox, or PlayStation symbols, or detect your input at startup.</dd></div>
+            <div data-option="vehicleCamera"><dt>Vehicle camera</dt><dd>Keep your camera angle while driving, let it recenter after you stop moving the mouse, or use the usual recentering.</dd></div>
+            <div data-option="adsSensitivity"><dt>Aiming sensitivity multiplier</dt><dd>Scales mouse movement while aiming. A value of 1 keeps the normal speed. An explicit aiming value in controls.ini takes precedence.</dd></div>
+            <div data-option="leftClickMelee"><dt>Left-click melee</dt><dd>Enables left-click melee while unarmed and on foot. If controls.ini defines this setting, the file takes precedence.</dd></div>
+            <div data-option="flightMouse"><dt>Steer aircraft with the mouse</dt><dd>Uses the mouse to steer while you’re piloting. If controls.ini defines this setting, the file takes precedence.</dd></div>
             <div data-option="skipIntro"><dt>Skip the intro movie</dt><dd>Skips the startup movie. Regular cutscenes, TVs, and menus still play.</dd></div>
             <div data-option="mouseSensitivity"><dt>Mouse sensitivity</dt><dd>Enter a positive multiplier. Blank uses the game’s normal value. <strong>1.0</strong> is the standard scale and higher values turn the camera faster.</dd></div>
           </dl>

@@ -50,6 +50,7 @@ let profileInfo;
 let profileRequest = 0;
 let readVersion = 0;
 let settingsDirty = false;
+let settingsDraft;
 let update;
 let updatePending = false;
 let updateNoticeDismissed = false;
@@ -194,6 +195,7 @@ function render() {
     : active ? "A session is already running." : "");
   byId("all-logs").disabled = byId("advanced-logs").disabled = !available;
   byId("advanced").disabled = !snapshot || active || pending || Boolean(update?.blocking_launch);
+  byId("quick-display").disabled = byId("quick-controls").disabled = byId("advanced").disabled;
   byId("help").disabled = !snapshot || pending;
   byId("open-updates").disabled = !update;
   const selectedProfile = snapshot?.playProfile ?? "custom";
@@ -225,9 +227,11 @@ function render() {
   byId("compare-gpu-waits").disabled = !engineAvailable || settingsDirty;
   byId("memory-apply-setting").hidden = !snapshot?.comparisonReady;
   byId("settings-save").disabled = !settingsDirty || pending;
+  byId("settings-reset").disabled = pending;
   byId("settings-dirty").hidden = !settingsDirty;
 
   const session = byId("session");
+  renderPreparation(snapshot?.run?.preparation);
   session.hidden = !snapshot?.run && !snapshot?.sequence;
   const continueComparison = byId("continue-comparison");
   continueComparison.hidden = !snapshot?.comparisonReady || snapshot.run?.action !== "memoryLearn";
@@ -249,6 +253,25 @@ function render() {
     byId("save-report").hidden = !snapshot.reportReady;
     byId("save-report").disabled = pending;
   }
+}
+
+function renderPreparation(preparation) {
+  const panel = byId("preparation-progress");
+  panel.hidden = !preparation;
+  if (!preparation) return;
+  const { completed, total, unit } = preparation;
+  const bar = byId("preparation-bar");
+  if (total > 0 && completed != null) {
+    bar.max = total;
+    bar.value = completed;
+  } else {
+    bar.removeAttribute("value");
+  }
+  const count = total === 0 ? "No saved pipelines need preparation."
+    : total > 0 ? `${metricFormat.format(completed)} of ${metricFormat.format(total)} pipelines processed`
+    : completed != null ? `${metricFormat.format(completed)} shaders checked`
+    : `Getting ${unit} ready…`;
+  setText(byId("preparation-count"), count);
 }
 
 async function refreshLog() {
@@ -567,6 +590,8 @@ function filterSettings() {
   for (const button of sectionButtons) {
     button.setAttribute("aria-pressed", String(button.dataset.section === section));
   }
+  byId("settings-reset").hidden = !groups.some(({ field }) =>
+    field.dataset.category === section && field.querySelector("[name]"));
   const result = byId("settings-results");
   result.hidden = terms.length === 0;
   setText(result, matches === 0 ? "No matching settings in this category."
@@ -581,33 +606,55 @@ function resetSettingsFilter() {
 }
 
 function updateUpscalingOutputs() {
-  const { fsr, output, frameGeneration, dlssFgMultiplier } = settingsForm.elements;
-  dlssFgMultiplier.disabled = frameGeneration.value !== "dlss";
-  const unsupported = ["1280x720", "1664x936"];
+  const { fsr, output, frameGeneration, upscaler, dlssFgMultiplier, console: consoleProfile } = settingsForm.elements;
+  const upscaling = Boolean(fsr.value);
+  if (!upscaling) frameGeneration.value = "";
+  frameGeneration.disabled = upscaler.disabled = !upscaling;
+  dlssFgMultiplier.disabled = !upscaling || frameGeneration.value !== "dlss";
   for (const option of output.options) {
-    option.disabled = Boolean(fsr.value) && unsupported.includes(option.value);
+    option.disabled = upscaling && Boolean(option.value) && !option.hasAttribute("data-upscaling-output");
   }
   if (output.selectedOptions[0]?.disabled) output.value = "1920x1080";
+  if (upscaling || output.value) consoleProfile.value = "series-x";
 }
 
-async function openSettings() {
+function updateControlOptions() {
+  const { dualsenseTriggers, dualsenseTriggerStrength, hardwareRayTracing, sparseRayTracing } = settingsForm.elements;
+  dualsenseTriggerStrength.disabled = dualsenseTriggers.value === "0";
+  sparseRayTracing.disabled = !hardwareRayTracing.checked;
+}
+
+function loadSetting(field, options) {
+  if (field.type === "checkbox") field.checked = Boolean(options[field.name]);
+  else field.value = options[field.name] ?? "";
+}
+
+function labelDefaultFrameRate() {
+  settingsForm.elements.frameRate.options[0].textContent =
+    settingsDraft.fastFrames ? "Launcher default (60 FPS)" : "Launcher default (game settings)";
+}
+
+async function openSettings(initialSection = "all") {
   if (pending || byId("advanced").disabled) return;
   pending = true;
   render();
   try {
-    const options = await invoke("load_options");
+    const options = settingsDraft = await invoke("load_options");
     for (const field of settingsFields) {
-      if (field.type === "checkbox") field.checked = options[field.name];
-      else field.value = options[field.name];
+      loadSetting(field, options);
     }
     if (!options.frameGeneration && options.fsrFrameGeneration) {
       settingsForm.elements.frameGeneration.value = "fsr";
     }
     updateUpscalingOutputs();
     updateGpuWaitOptions();
+    updateControlOptions();
+    labelDefaultFrameRate();
     settingsDirty = false;
     settingsError("");
-    resetSettingsFilter();
+    section = initialSection;
+    settingsSearch.value = "";
+    filterSettings();
     settings.showModal();
     settingsSearch.focus();
   } catch (failure) {
@@ -617,6 +664,32 @@ async function openSettings() {
     render();
   }
 }
+
+byId("settings-reset").addEventListener("click", async () => {
+  const category = groups.find(({ field }) => field.dataset.category === section)?.field;
+  if (!category || pending) return;
+  pending = true;
+  render();
+  try {
+    const defaults = await invoke("default_options");
+    if (!settings.open) return;
+    for (const field of category.querySelectorAll("[name]")) loadSetting(field, defaults);
+    if (category.dataset.category === "display") {
+      settingsDraft.fastFrames = defaults.fastFrames;
+      labelDefaultFrameRate();
+    }
+    updateUpscalingOutputs();
+    updateGpuWaitOptions();
+    updateControlOptions();
+    settingsError("");
+    markSettingsDirty();
+  } catch (failure) {
+    settingsError(String(failure));
+  } finally {
+    pending = false;
+    render();
+  }
+});
 
 settingsSearch.addEventListener("input", () => {
   section = "all";
@@ -655,26 +728,21 @@ for (const field of [memoryPlan, waitForGpu]) {
 umemResidency.addEventListener("change", () => {
   if (umemResidency.checked) lowMemory.checked = true;
 });
-settingsForm.elements.fsr.addEventListener("change", () => {
-  if (settingsForm.elements.fsr.value) {
-    settingsForm.elements.console.value = "series-x";
-  }
-  updateUpscalingOutputs();
-});
-settingsForm.elements.frameGeneration.addEventListener("change", updateUpscalingOutputs);
-settingsForm.elements.output.addEventListener("change", () => {
-  if (settingsForm.elements.output.value) {
-    settingsForm.elements.console.value = "series-x";
-  }
-});
+for (const name of ["fsr", "frameGeneration", "output"]) {
+  settingsForm.elements[name].addEventListener("change", updateUpscalingOutputs);
+}
+for (const name of ["dualsenseTriggers", "hardwareRayTracing"]) {
+  settingsForm.elements[name].addEventListener("change", updateControlOptions);
+}
 settingsForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (pending || !settingsDirty) return;
   pending = true;
   render();
-  const options = Object.fromEntries(settingsFields.map((field) => [
+  const fields = Object.fromEntries(settingsFields.map((field) => [
     field.name, field.type === "checkbox" ? field.checked : field.value,
   ]));
+  const options = { ...settingsDraft, ...fields, fsrFrameGeneration: false };
   settingsError("");
   try {
     await invoke("save_options", { options });
@@ -733,9 +801,17 @@ primary.addEventListener("click", () => {
   switch (primary.dataset.kind) {
     case "choose": perform("choose_game"); break;
     case "play": run("play"); break;
-    case "stop":
-      confirmAction("Stop this session?", "If the game is open, quit from its menu first so it can finish saving.", "Stop session", () => perform("stop_action"));
+    case "stop": {
+      const preparing = ["prepare", "prepareAll"].includes(snapshot?.run?.action);
+      confirmAction(
+        preparing ? "Stop preparing graphics?" : "Stop this session?",
+        preparing ? "Saved pipelines are kept. Start preparation again to continue."
+          : "If the game is open, quit from its menu first so it can finish saving.",
+        preparing ? "Stop preparation" : "Stop session",
+        () => perform("stop_action"),
+      );
       break;
+    }
   }
 });
 byId("change-folder").addEventListener("click", () => perform("choose_game"));
@@ -743,7 +819,9 @@ byId("switch-view").addEventListener("click", () => {
   viewOverride = byId("technical-tools").hidden ? "advanced" : "simple";
   render();
 });
-byId("advanced").addEventListener("click", openSettings);
+byId("advanced").addEventListener("click", () => openSettings());
+byId("quick-display").addEventListener("click", () => openSettings("display"));
+byId("quick-controls").addEventListener("click", () => openSettings("controls"));
 document.addEventListener("keydown", (event) => {
   if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== "k"
     || dialog.open || help.open || updates.open || tester.open || comparison.open || byId("advanced").disabled) return;

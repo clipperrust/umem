@@ -95,6 +95,11 @@ fn load_options(launcher: LauncherState<'_>) -> Options {
 }
 
 #[tauri::command]
+fn default_options() -> Options {
+    Options::default()
+}
+
+#[tauri::command]
 fn save_options(launcher: LauncherState<'_>, options: Options) -> Result<(), String> {
     launcher.save_options(options).map_err(message)
 }
@@ -335,6 +340,7 @@ fn main() {
             start_stability_tests,
             choose_game,
             load_options,
+            default_options,
             save_options,
             save_quick_options,
             save_play_profile,

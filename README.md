@@ -167,6 +167,10 @@ session to one text file, which may include local paths. Completed play sessions
 FSR/DLSS settings, GPU selection, ray-traced lighting, NVIDIA Wave64 shaders,
 renderer patches, texture cache, RTX residency preset, thread placement,
 unified memory, PC-style controls, performance overlay and diagnostics.
+Use the **Display settings** and **Control settings** shortcuts from home to
+adjust the frame-rate cap, overlay, mouse and controller preferences. **Reset
+section** restores the open section's defaults when you save. **Prepare
+graphics** shows how far the pipeline pass has progressed.
 Use **Extra engine switches** for other documented `VICTORY_*` settings.
 
 **Record a play test** keeps the selected play settings and records installed RAM, per-second process and system memory, Windows paging rates when available, frame intervals, and periodic memory maps. It also records active page-file capacity and usage at startup and normal shutdown. The paging counters cover the whole PC. Enable **Allocator tracing** for a separate run that includes allocation lifetimes. Use `cargo xtask compare-runs <report-file-or-session-folder>` to summarize the results.

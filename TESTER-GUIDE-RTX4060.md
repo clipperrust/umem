@@ -31,7 +31,7 @@ In **Settings**, then click **Save options**:
 | Console profile | **Series S** |
 | Output resolution | **Console default** |
 | PC upscaling, Frame generation | **Off** |
-| Allow up to 60 FPS | **On** (otherwise the game stops at 30) |
+| Display → Frame-rate cap | **60 FPS** for custom play. Guided Test 2 supplies its own settings |
 | Everything marked experimental | **Off**, unless a step below says otherwise |
 
 Close the browser, Discord and other games before each run.

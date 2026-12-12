@@ -65,6 +65,10 @@
             <input id="quick-input" type="checkbox" role="switch" disabled>
           </label>
           <p class="quick-note">Quick settings save automatically.</p>
+          <div class="quick-links">
+            <button class="quiet" id="quick-display" type="button">Display settings</button>
+            <button class="quiet" id="quick-controls" type="button">Control settings</button>
+          </div>
           <p class="preview-note" id="preview-note" hidden>Choose a folder and try the settings here. The game runs on Windows.</p>
         </aside>
       </div>
@@ -88,6 +92,10 @@
             <button class="quiet" id="continue-comparison" type="button" hidden>Start apply run →</button>
             <button class="primary" id="save-report" type="button" hidden>Save report</button>
           </div>
+        </div>
+        <div class="preparation-progress" id="preparation-progress" hidden>
+          <progress id="preparation-bar" aria-label="Graphics preparation progress"></progress>
+          <p id="preparation-count" role="status"></p>
         </div>
         <p id="sequence-results" role="status" hidden></p>
         <details id="details">
@@ -243,6 +251,8 @@
           <nav class="section-nav" aria-label="Settings categories">
             <button type="button" data-section="all" aria-pressed="true">All</button>
             <button type="button" data-section="graphics" aria-pressed="false">Graphics</button>
+            <button type="button" data-section="display" aria-pressed="false">Display</button>
+            <button type="button" data-section="upscaling" aria-pressed="false">Upscaling &amp; frame gen</button>
             <button type="button" data-section="memory" aria-pressed="false">Performance &amp; memory</button>
             <button type="button" data-section="controls" aria-pressed="false">Controls</button>
             <button type="button" data-section="diagnostics" aria-pressed="false">Diagnostics</button>
@@ -255,6 +265,13 @@
           <label class="setting"><span>Console profile</span><select name="console"><option value="series-s">Series S</option><option value="series-x">Series X</option></select><small>Series S uses less memory. Choose Series X for PC upscaling or a custom output resolution.</small></label>
           <label class="setting"><span>Prepare shaders for</span><select name="gpu"><option value="auto">This PC</option><option value="nvidia">NVIDIA</option><option value="amd">AMD</option></select><small>Choose This PC to prepare shaders and saved pipelines locally. AMD and NVIDIA prepare shaders for a specific GPU family.</small></label>
           <label class="setting"><span>Graphics preparation workers</span><select name="preparationWorkers"><option value="">Automatic</option><option value="1">Up to 1</option><option value="2">Up to 2</option><option value="4">Up to 4</option></select><small>Limits how many jobs Prepare graphics runs at once. A lower limit leaves more CPU and memory free while it works.</small></label>
+          <label class="setting"><span>Graphics adapter override</span><input type="text" name="adapter" placeholder="Automatic" spellcheck="false"><small>Use this if a PC has multiple GPUs and the game picks the wrong one. Enter part of a GPU name or its DXGI adapter index.</small></label>
+          <label class="setting check"><input type="checkbox" name="rayTracing"><span><strong>Ray-traced lighting (experimental)</strong><small>Tests the game’s ray-tracing shaders. This can reduce frame rate. Keep it off for the first play test.</small></span></label>
+          <label class="setting check"><input type="checkbox" name="hardwareRayTracing"><span><strong>Hardware ray tracing (tester build)</strong><small>Uses your graphics card to trace shadows, indirect light and reflections. Requires DXR 1.1. Overrides the experimental software ray-tracing option above.</small></span></label>
+          <label class="setting check"><input type="checkbox" name="sparseRayTracing"><span><strong>Lower ray tracing VRAM use (experimental)</strong><small>Allocates video memory for ray tracing as the game needs it. Requires Hardware ray tracing.</small></span></label>
+          <label class="setting check"><input type="checkbox" name="wave64"><span><strong>NVIDIA Wave64 shaders</strong><small>Lets NVIDIA cards translate more particle, decal and water shaders. Run Prepare shaders after changing it.</small></span></label>
+        </div></fieldset>
+        <fieldset data-category="upscaling"><legend>Upscaling and frame generation</legend><div class="settings-grid">
           <label class="setting"><span>PC upscaling</span><select name="fsr"><option value="">Off</option><option value="quality">Quality</option><option value="balanced">Balanced</option><option value="performance">Performance</option></select><small>Renders at a lower resolution and upscales to the selected output. Quality keeps more detail, Balanced is a middle ground, and Performance favors frame rate.</small></label>
           <label class="setting"><span>Starting upscaler</span><select name="upscaler"><option value="">Automatic</option><option value="fsr">FSR</option><option value="dlss">DLSS</option></select><small>Applies when PC upscaling is on. Choose FSR or DLSS, or use Automatic to let the launcher pick. Press F4 in-game to switch.</small></label>
           <label class="setting"><span>Frame generation</span><select name="frameGeneration"><option value="">Off</option><option value="fsr">AMD FSR (experimental)</option><option value="dlss">NVIDIA DLSS</option></select><small>Adds frames between the ones the game renders for smoother motion. Requires PC upscaling. NVIDIA DLSS needs a supported RTX card and Windows hardware-accelerated GPU scheduling.</small></label>
@@ -269,15 +286,16 @@
             <div class="folder-input"><input type="text" name="dlssDir" id="dlssDir" spellcheck="false"><button class="quiet" type="button" data-upscaler-folder="dlss">Browse</button></div>
             <small>Leave blank to use NVIDIA DLSS from the installer on a compatible RTX card. Choose a folder here to override the included runtime.</small>
           </div>
-          <label class="setting"><span>Graphics adapter override</span><input type="text" name="adapter" placeholder="Automatic" spellcheck="false"><small>Use this if a PC has multiple GPUs and the game picks the wrong one. Enter part of a GPU name or its DXGI adapter index.</small></label>
-          <label class="setting check"><input type="checkbox" name="rayTracing"><span><strong>Ray-traced lighting (experimental)</strong><small>Tests the game’s ray-tracing shaders. This can reduce frame rate. Keep it off for the first play test.</small></span></label>
-          <label class="setting check"><input type="checkbox" name="hardwareRayTracing"><span><strong>Hardware ray tracing (tester build)</strong><small>Uses your graphics card to trace shadows, indirect light and reflections. Requires DXR 1.1. Overrides the experimental software ray-tracing option above.</small></span></label>
-          <label class="setting check"><input type="checkbox" name="sparseRayTracing"><span><strong>Lower ray tracing VRAM use (experimental)</strong><small>Allocates video memory for ray tracing as the game needs it. Requires Hardware ray tracing.</small></span></label>
-          <label class="setting check"><input type="checkbox" name="wave64"><span><strong>NVIDIA Wave64 shaders</strong><small>Lets NVIDIA cards translate more particle, decal and water shaders. Run Prepare shaders after changing it.</small></span></label>
-          <label class="setting"><span>Output resolution</span><select name="output"><option value="">Console default</option><option value="1280x720">1280 × 720</option><option value="1664x936">1664 × 936</option><option value="1920x1080">1920 × 1080</option><option value="2560x1440">2560 × 1440</option><option value="3840x2160">3840 × 2160</option></select><small>Changes the game’s output size. Lower resolutions can reduce GPU load. Requires Series X. PC upscaling supports 1080p, 1440p, and 4K.</small></label>
+        </div></fieldset>
+        <fieldset data-category="display"><legend>Display</legend><div class="settings-grid">
+          <label class="setting"><span>Output resolution</span><select name="output"><option value="">Console default</option><option value="1280x720">1280 × 720</option><option value="1664x936">1664 × 936</option><option value="1920x1080" data-upscaling-output>1920 × 1080</option><option value="2560x1440" data-upscaling-output>2560 × 1440</option><option value="3840x2160" data-upscaling-output>3840 × 2160</option><optgroup label="Ultrawide"><option value="2560x1080">2560 × 1080</option><option value="3440x1440">3440 × 1440</option><option value="5120x1440">5120 × 1440</option></optgroup></select><small>Custom output uses Series X. Ultrawide options are available with PC upscaling off.</small></label>
           <label class="setting"><span>Borderless display</span><select name="borderlessMode"><option value="">Use game settings</option><option value="exact">Full monitor</option><option value="composed">Composed flip (test)</option></select><small>Full monitor covers every pixel. Use it with a high-refresh display. Composed flip leaves a one-pixel gap to keep Windows composing the picture.</small></label>
-          <label class="setting check"><input type="checkbox" name="fastFrames"><span><strong>Allow up to 60 FPS</strong><small>Raises the game’s frame cap from 30 to 60 FPS. Actual frame rate depends on the PC.</small></span></label>
-          <label class="setting check"><input type="checkbox" name="panel"><span><strong>Performance overlay</strong><small>Shows frame timing in the corner while you play. Press F3 to toggle it.</small></span></label>
+          <label class="setting"><span>Frame-rate cap</span><select name="frameRate"><option value="">Launcher default</option><option value="game">Use game settings</option><option value="30">30 FPS</option><option value="40">40 FPS</option><option value="60">60 FPS</option></select><small>Sets the game’s rendered frame-rate target. Actual frame rate depends on your PC.</small></label>
+          <label class="setting"><span>Performance overlay</span><select name="performanceOverlay"><option value="">Use game settings</option><option value="0">Hidden at startup</option><option value="1">Compact</option><option value="2">Detailed</option></select><small>Shows FPS, frame time, and resource use. Press F9 in-game to cycle views.</small></label>
+          <label class="setting check"><input type="checkbox" name="noTearing"><span><strong>Disable tearing</strong><small>Try this if you see a horizontal break in the picture.</small></span></label>
+          <label class="setting check"><input type="checkbox" name="stretchPicture"><span><strong>Stretch to fill the window</strong><small>Fills the window when its shape differs from the game’s picture. This can stretch the image.</small></span></label>
+          <label class="setting"><span>Depth of field</span><select name="depthOfField"><option value="">Use game settings</option><option value="1">On</option><option value="0">Off</option></select><small>Turn off the effect that blurs parts of the scene away from the camera’s focus.</small></label>
+          <label class="setting"><span>Vignette</span><select name="vignette"><option value="">Use game settings</option><option value="1">On</option><option value="0">Off</option></select><small>Turn off the effect that darkens the edges of the screen.</small></label>
         </div></fieldset>
         <fieldset data-category="memory"><legend>Performance and memory</legend><div class="settings-grid">
           <label class="setting"><span>Performance</span><select name="performance"><option value="safe">Safe improvements (recommended)</option><option value="all">Everything (experimental)</option><option value="off">Off</option></select><small>Safe turns on the changes that cut stutter and memory use with no known effect on how the game looks. Everything also turns on the faster but still untested changes, including unified memory, which learns during your first game and saves memory and time from the second: if you see flicker, holes or freezes, go back to Safe. Run Prepare graphics again after changing to or from Everything.</small></label>
@@ -313,15 +331,23 @@
           <label class="setting"><span>Read-only GPU memory</span><select name="gpuReadOnly"><option value="off">Off</option><option value="verify">Verify (first test)</option><option value="optimize">Optimize (experimental)</option></select><small>Verify checks whether the game writes to memory it marked read-only and records the result in the session log. Optimize skips those memory checks to reduce graphics work. Safe mode turns this setting off.</small></label>
         </div></fieldset>
         <fieldset data-category="controls"><legend>Controls</legend><div class="settings-grid">
+          <label class="setting"><span>Button prompts</span><select name="promptStyle"><option value="">Use game settings</option><option value="auto">Detect input at startup</option><option value="keys">Keyboard keys</option><option value="xbox">Xbox</option><option value="playstation">PlayStation</option></select><small>Choose the symbols the game shows in menus and on screen.</small></label>
+          <label class="setting"><span>Vehicle camera</span><select name="vehicleCamera"><option value="">Use saved settings</option><option value="1">Always recenter</option><option value="auto">Recenter after mouse movement stops</option><option value="0">Free camera</option></select><small>Choose how quickly the camera returns to the direction you’re driving.</small></label>
           <label class="setting check"><input type="checkbox" name="keyboardMouse"><span><strong>Mouse and keyboard only</strong><small>Mouse and keyboard work by default and pads take over when used. This option ignores pads. Keys are in controls.ini and in the F10 menu.</small></span></label>
           <label class="setting check"><input type="checkbox" name="invertMouse"><span><strong>Invert vertical mouse look</strong><small>Reverses up and down mouse movement.</small></span></label>
           <label class="setting check"><input type="checkbox" name="dualsenseHaptics"><span><strong>Force DualSense USB haptics</strong><small>Haptics start automatically when a PlayStation controller connects. Turn this on to start the audio path even before a controller is detected.</small></span></label>
           <label class="setting"><span>PlayStation touchpad</span><select name="dualsenseTouchpad"><option value="auto">Map and D-pad swipes</option><option value="map">Map only</option><option value="split">Map, swipes and split clicks</option><option value="off">Physical click only</option></select><small>Drag and pinch on the map. With swipes enabled, a swipe in gameplay sends one D-pad press. Split clicks use the right half for Options.</small></label>
+          <label class="setting"><span>DualSense adaptive triggers</span><select name="dualsenseTriggers"><option value="">Use game settings</option><option value="auto">Detect controller</option><option value="1">On</option><option value="0">Off</option></select><small>Controls the game’s trigger effects on a supported PlayStation controller.</small></label>
+          <label class="setting"><span>DualSense light bar</span><select name="dualsenseLightBar"><option value="">Follow game</option><option value="off">Off</option><option value="white">White</option><option value="red">Red</option><option value="amber">Amber</option><option value="magenta">Magenta</option></select><small>Choose a fixed light-bar color or let the game change it.</small></label>
           <label class="setting"><span>DualSense adaptive trigger strength</span><select name="dualsenseTriggerStrength"><option value="strong">Strong</option><option value="medium">Medium</option><option value="weak">Weak</option><option value="off">Off</option></select><small>Adjusts adaptive trigger resistance and vibration when trigger effects are enabled. Regular controller rumble has its own setting.</small></label>
           <label class="setting check"><input type="checkbox" name="skipIntro"><span><strong>Skip the intro movie</strong><small>Skips only the startup movie. Cutscenes, TVs and menus still play.</small></span></label>
           <label class="setting"><span>Mouse sensitivity</span><input type="number" name="mouseSensitivity" step="any" placeholder="1.0"><small>Adjusts how far the camera turns with the mouse. 1.0 is the default. Higher values turn faster.</small></label>
+          <label class="setting"><span>Aiming sensitivity multiplier</span><input type="number" name="adsSensitivity" min="0.1" max="2" step="any" placeholder="1.0"><small>Changes mouse speed while aiming. Use 0.5 for half the normal speed.</small></label>
+          <label class="setting check"><input type="checkbox" name="leftClickMelee"><span><strong>Left-click melee</strong><small>Left-click attacks when you’re unarmed and on foot.</small></span></label>
+          <label class="setting check"><input type="checkbox" name="flightMouse"><span><strong>Steer aircraft with the mouse</strong><small>Move the mouse to steer while you’re in the pilot seat.</small></span></label>
         </div></fieldset>
         <fieldset data-category="diagnostics"><legend>Diagnostics</legend><div class="settings-grid">
+          <label class="setting check"><input type="checkbox" name="panel"><span><strong>Diagnostics panel</strong><small>Shows engine diagnostics on screen. Press F3 to toggle it.</small></span></label>
           <label class="setting check"><input type="checkbox" name="memory"><span><strong>Memory diagnostics</strong><small>Logs memory use and enables memory-saving settings, including a small Windows memory reserve to help recover from allocation failures.</small></span></label>
           <label class="setting check"><input type="checkbox" name="census"><span><strong>Graphics and allocator census</strong><small>Records where graphics calls come from and details about the game’s allocators. Use it for developer troubleshooting.</small></span></label>
           <label class="setting check"><input type="checkbox" name="gpuPassTiming"><span><strong>Measure GPU passes</strong><small>Samples which draws and effects take the most graphics card time and adds the results to the session report. Use it for a separate play test.</small></span></label>
@@ -361,6 +387,7 @@
           <p class="settings-error" id="settings-error" role="alert" hidden></p>
           <div class="dialog-actions">
             <span id="settings-dirty" role="status" hidden>Unsaved changes</span>
+            <button class="quiet" id="settings-reset" type="button" hidden>Reset section</button>
             <button class="quiet" id="settings-cancel" type="button">Cancel</button>
             <button class="primary" id="settings-save" type="submit" disabled>Save options</button>
           </div>
