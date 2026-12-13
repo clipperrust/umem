@@ -49,6 +49,7 @@ pub(crate) fn on() -> bool {
 /// An upload on its way.
 pub(crate) struct Job {
     staging: Arc<Staging>,
+    storage: Arc<super::UploadStorage>,
     copy: Arc<HostTexture>,
     asked: std::time::Instant,
     /// What to do when it has run; `None`: it has.
@@ -126,7 +127,13 @@ fn claim(resource: This, first: u32, pick: super::PickedTexture) -> Option<Taken
     super::PICKING.set(Some(pick));
     let staging = super::staging(resource, &copy, first);
     super::PICKING.set(None);
-    let Some(staging) = staging.filter(|s| {
+    let Some((staging, storage)) = staging.and_then(|s| {
+        if s.transient {
+            return None;
+        }
+        let storage = s.storage()?;
+        Some((s, storage))
+    }).filter(|(s, _)| {
         !s.on_demand && s.first == s.level0 && !s.uploaded.load(Relaxed) && s.once.load(Relaxed)
     }) else {
         copy.ahead.store(LISTED, Relaxed);
@@ -136,7 +143,7 @@ fn claim(resource: This, first: u32, pick: super::PickedTexture) -> Option<Taken
         let there = pick.mapped;
         staging.expected.store(if there == u64::MAX { super::mapped_bytes(staging.memory, staging.read) } else { there }, Relaxed);
     }
-    let job = Arc::new(Job { staging, copy, asked: std::time::Instant::now(), then: Mutex::new(Some(Vec::new())) });
+    let job = Arc::new(Job { staging, storage, copy, asked: std::time::Instant::now(), then: Mutex::new(Some(Vec::new())) });
     BYTES.fetch_add(job.staging.read as u64, Relaxed);
     {
         let mut way = ON_THEIR_WAY.lock().unwrap_or_else(|e| e.into_inner());
@@ -295,14 +302,14 @@ impl Job {
                 // SAFETY: a borrowed pointer the location never releases.
                 pResource: unsafe { std::mem::transmute_copy(texture) },
                 Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: s.first - s.level0 + i as u32 },
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: s.subresources[i] },
             };
             let from = D3D12_TEXTURE_COPY_LOCATION {
                 // SAFETY: as above.
-                pResource: unsafe { std::mem::transmute_copy(&s.buffer) },
+                pResource: unsafe { std::mem::transmute_copy(&self.storage.buffer) },
                 Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                 Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                    PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT { Offset: s.base + footprint.Offset, ..*footprint },
+                    PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT { Offset: self.storage.base + footprint.Offset, ..*footprint },
                 },
             };
             // SAFETY: the caller's.

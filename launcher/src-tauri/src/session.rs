@@ -33,6 +33,7 @@ const OPTIONS_FILE: &str = "launcher-options.json";
 #[serde(rename_all = "camelCase")]
 pub enum Action {
     Play,
+    RenderingCheck,
     Prepare,
     PrepareAll,
     Test,
@@ -50,6 +51,7 @@ impl Action {
     fn name(self) -> &'static str {
         match self {
             Self::Play => "play",
+            Self::RenderingCheck => "rendering-check",
             Self::Prepare => "prepare",
             Self::PrepareAll => "prepare-all",
             Self::Test => "test",
@@ -85,8 +87,8 @@ impl Action {
         matches!(self, Self::Prepare | Self::PrepareAll)
     }
 
-    fn plays_game(self) -> bool {
-        matches!(self, Self::Play) || self.memory_recording()
+    pub(crate) fn plays_game(self) -> bool {
+        matches!(self, Self::Play | Self::RenderingCheck) || self.memory_recording()
     }
 
     fn needs_shader_archive(self) -> bool {
@@ -101,7 +103,7 @@ impl Action {
         environment: &Environment,
     ) -> Result<Steps> {
         match self {
-            Self::Play | Self::Test | Self::MemoryTest | Self::MemoryLearn | Self::MemoryApply => {
+            Self::Play | Self::RenderingCheck | Self::Test | Self::MemoryTest | Self::MemoryLearn | Self::MemoryApply => {
                 let game = game.context("Choose your game folder first.")?;
                 options.check_upscaling()?;
                 Ok(vec![(
@@ -192,6 +194,7 @@ impl Action {
     fn complete(self) -> &'static str {
         match self {
             Self::Play => "Game closed",
+            Self::RenderingCheck => "Rendering check finished",
             Self::Prepare => "Shaders are ready",
             Self::PrepareAll => "Full graphics preparation finished",
             Self::Test => "Test run finished",
@@ -490,6 +493,31 @@ impl Launcher {
         })
     }
 
+    #[cfg(windows)]
+    pub(crate) fn clear_engine_cache(&self) -> Result<usize> {
+        let _maintenance = self.reserve_update().context("Close the game and wait for any update first.")?;
+        let config = victory_core::Config::load_from(&self.base)?;
+        let options = self.options();
+        let environment = options.environment(Action::Play, false, &self.base)?;
+        let roots = [
+            self.base.join(&config.cache_dir),
+            self.base.join("cache-pareto"),
+            environment.get("VICTORY_CACHE_DIR").map_or_else(
+                || self.base.join(&config.cache_dir),
+                |path| self.base.join(path),
+            ),
+        ];
+        let protected = [
+            Some(self.base.join(&config.data_dir)),
+            Some(self.base.clone()),
+            config.source,
+            environment.get("VICTORY_DATA_DIR").map(|path| self.base.join(path)),
+            self.game_folder().map(|path| self.base.join(path)),
+            config.game_dir.map(|path| self.base.join(path)),
+        ];
+        clear_cache_dirs(&roots, protected.into_iter().flatten())
+    }
+
     pub(crate) fn save_play_profile(&self, profile: PlayProfile) -> Result<()> {
         self.update_options(|mut options| {
             options.play_profile = profile;
@@ -557,9 +585,15 @@ impl Launcher {
         // Query DXGI off the UI thread and outside the session lock used by
         // status polling. Guided comparisons use their own settings.
         let use_profile = test.is_none() && action.needs_shader_archive() && !matches!(action, Action::MemoryApply);
-        let (hardware, custom_hardware) = if use_profile {
+        let (hardware, series_x_hardware) = if use_profile && !safe_mode {
             let saved = self.state.lock().unwrap().options.clone();
-            (play_profiles::probe(saved.play_profile), play_profiles::probe_custom(&saved))
+            let hardware = play_profiles::probe(saved.play_profile);
+            let series_x_hardware = if hardware.is_none() {
+                play_profiles::probe_series_x(&saved)
+            } else {
+                None
+            };
+            (hardware, series_x_hardware)
         } else {
             (None, None)
         };
@@ -591,7 +625,6 @@ impl Launcher {
         let engine = engine(&self.base, false).context(
             "The VIctory engine is missing. Reinstall umemVI using the setup file.",
         )?;
-        let mut fit_note = None;
         let (options, safe_mode, profile) = if matches!(action, Action::MemoryApply) {
             let learned = state
                 .comparison
@@ -604,14 +637,14 @@ impl Launcher {
         } else if use_profile && state.options.play_profile != PlayProfile::Custom {
             let (options, profile) = play_profiles::resolve(&state.options, hardware.as_ref());
             (options, safe_mode, Some(profile))
-        } else if let Some((options, note)) = custom_hardware
-            .as_ref()
-            .and_then(|pc| play_profiles::fit_custom(&state.options, pc))
-        {
-            fit_note = Some(note);
-            (options, safe_mode, None)
         } else {
             (state.options.clone(), safe_mode, None)
+        };
+        let fitted = series_x_hardware.as_ref().or(hardware.as_ref())
+            .and_then(|pc| play_profiles::fit_series_x(&options, pc));
+        let (options, fit_note) = match fitted {
+            Some((options, note)) => (options, Some(note)),
+            None => (options, None),
         };
         // The diagnostics build for tester runs, recordings and when asked;
         // the optimized one otherwise, or when the diagnostics one is missing.
@@ -619,11 +652,24 @@ impl Launcher {
             || test.is_some()
             || action.diagnostics()
             || action.memory_recording();
-        let engine = if diagnostics { self::engine(&self.base, true).unwrap_or(engine) } else { engine };
+        let engine = if matches!(action, Action::RenderingCheck) {
+            self::engine(&self.base, true).context("Check rendering needs victory-diag.exe beside umemVI.")?
+        } else if diagnostics {
+            self::engine(&self.base, true).unwrap_or(engine)
+        } else {
+            engine
+        };
         let mut environment = options.environment(action, safe_mode, &self.base)?;
         // A tester run's own switches, last: over the safe preset too.
         if let Some(test) = &test {
             test.apply_environment(&mut environment)?;
+        }
+        if fit_note.is_some() {
+            // Extra switches must not restore the upscaler for this Series S run.
+            for key in ["VICTORY_FSR_4K", "VICTORY_OUTPUT", "VICTORY_FRAMEGEN", "VICTORY_FSR_FRAMEGEN"] {
+                environment.remove(key);
+            }
+            environment.insert("VICTORY_LOW_MEMORY".into(), "1".into());
         }
         let options = if safe_mode { options.for_safe_retry() } else { options };
         let steps = action.steps(game.as_deref(), &options, file, &environment)?;
@@ -766,6 +812,16 @@ impl Launcher {
             "VICTORY_BORDERLESS",
             "VICTORY_BORDERLESS_EXACT",
             "VICTORY_BORDERLESS_COMPOSED",
+            "VICTORY_PAGER_BUDGET_MB",
+            "VICTORY_FRAME_SAMPLES",
+            "VICTORY_VRAM_PRESSURE_TRIM",
+            "VICTORY_RAM_PRESSURE_TRIM",
+            "VICTORY_SHADER_CACHE_MAX_MB",
+            "VICTORY_D3D12_DEBUG",
+            "VICTORY_D3D12_DRED",
+            "VICTORY_HANG_DUMP",
+            "VICTORY_SEND_AS_PREPARED",
+            "VICTORY_MESH_EXACT",
             "VICTORY_UMEM",
             "VICTORY_LOW_MEMORY",
             "VICTORY_LATE_WAIT",
@@ -792,6 +848,7 @@ impl Launcher {
             "VICTORY_UPLOAD_FEED",
             "VICTORY_UPLOAD_FEED_ARENAS",
             "VICTORY_INDIRECT_GPU_ONLY_BUDGET",
+            "VICTORY_LEAN_INDIRECT_BUDGET",
             "VICTORY_FRAMEGEN",
             "VICTORY_DLSS_FG_MULTIPLIER",
             "VICTORY_BVH_BUILDER",
@@ -958,6 +1015,58 @@ fn is_running(state: &State) -> bool {
         .is_some_and(|run| run.status.outcome.is_none())
 }
 
+/// Removes only derived engine cache directories, even in a shared custom root.
+#[cfg(any(windows, test))]
+fn clear_cache_dirs(roots: &[PathBuf], protected: impl IntoIterator<Item = PathBuf>) -> Result<usize> {
+    const DERIVED: &[&str] = &["shaders", "pipelines", "bcpack", "images", "umem"];
+    let normalize = |path: &Path| {
+        #[cfg(windows)]
+        { PathBuf::from(path.to_string_lossy().to_lowercase()) }
+        #[cfg(not(windows))]
+        { path.to_owned() }
+    };
+    let mut protected_paths = Vec::new();
+    for path in protected {
+        match fs::canonicalize(&path) {
+            Ok(path) => protected_paths.push(normalize(&path)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).with_context(|| format!("Checking {}", path.display())),
+        }
+    }
+    let mut targets = std::collections::BTreeSet::new();
+    for root in roots {
+        for name in DERIVED {
+            let candidate = root.join(name);
+            let metadata = match fs::symlink_metadata(&candidate) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error).with_context(|| format!("Checking {}", candidate.display())),
+            };
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                ensure!(metadata.file_attributes() & 0x400 == 0, "Cache folder is a reparse point: {}", candidate.display());
+            }
+            ensure!(metadata.file_type().is_dir(), "Expected a cache directory at {}", candidate.display());
+            let target = fs::canonicalize(&candidate)?;
+            victory_core::ensure_outside_repo(&target)?;
+            let normalized = normalize(&target);
+            ensure!(!protected_paths.iter().any(|path| path.starts_with(&normalized)),
+                "This cache folder contains game files, settings or saves: {}", candidate.display());
+            targets.insert(target);
+        }
+    }
+    let mut cleared = 0;
+    for target in &targets {
+        if targets.iter().any(|other| other != target && target.starts_with(other)) {
+            continue;
+        }
+        fs::remove_dir_all(target).with_context(|| format!("Clearing {}", target.display()))?;
+        cleared += 1;
+    }
+    Ok(cleared)
+}
+
 fn validate_game(folder: &Path) -> Result<()> {
     ensure!(
         folder.join(GAME_EXE).is_file(),
@@ -1082,10 +1191,14 @@ struct Session {
 }
 
 fn read_options(base: &Path) -> Options {
-    fs::read(base.join(OPTIONS_FILE))
-        .ok()
-        .and_then(|data| serde_json::from_slice(&data).ok())
-        .unwrap_or_default()
+    match fs::read(base.join(OPTIONS_FILE)) {
+        Ok(data) => serde_json::from_slice(&data).unwrap_or_default(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Options {
+            play_profile: PlayProfile::Automatic,
+            ..Options::default()
+        },
+        Err(_) => Options::default(),
+    }
 }
 
 fn last_startup_checkpoint(log: impl BufRead) -> Option<String> {
@@ -1136,6 +1249,21 @@ fn read_tail(path: &Path) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_clear_checks_every_target_before_removing_derived_data() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = temp.path().join("cache");
+        let pipelines = cache.join("pipelines");
+        let shaders = cache.join("shaders");
+        let saves = shaders.join("saves");
+        for path in [&pipelines, &saves] { fs::create_dir_all(path).unwrap(); }
+        fs::write(cache.join("keep.txt"), b"keep").unwrap();
+        assert!(clear_cache_dirs(std::slice::from_ref(&cache), [saves]).is_err());
+        assert!(pipelines.is_dir());
+        assert_eq!(clear_cache_dirs(std::slice::from_ref(&cache), []).unwrap(), 2);
+        assert!(cache.join("keep.txt").is_file());
+    }
 
     #[test]
     fn preparation_progress_tracks_the_active_stage() {
@@ -1279,6 +1407,7 @@ mod tests {
     fn quick_settings_remember_choices_without_replacing_advanced_settings() {
         let directory = tempfile::tempdir().unwrap();
         let launcher = Launcher::new(directory.path().into());
+        launcher.save_play_profile(PlayProfile::Custom).unwrap();
         launcher.save_options(Options {
             console: "series-x".into(),
             renderer: true,
@@ -1297,7 +1426,7 @@ mod tests {
     fn play_profile_persists_without_overwriting_custom_settings() {
         let directory = tempfile::tempdir().unwrap();
         let launcher = Launcher::new(directory.path().into());
-        assert_eq!(launcher.snapshot().play_profile, PlayProfile::Custom);
+        assert_eq!(launcher.snapshot().play_profile, PlayProfile::Automatic);
         launcher.save_play_profile(PlayProfile::Automatic).unwrap();
         launcher.save_options(Options { console: "series-x".into(), renderer: true, ..Options::default() }).unwrap();
         launcher.save_quick_options(true, true, "windowed".into()).unwrap();
@@ -1404,7 +1533,10 @@ mod tests {
     fn picks_matching_shader_and_game_presets() {
         let options = Options::default();
         let base = Path::new(".");
-        let play = options.environment(Action::Play, false, base).unwrap();
+        let mut play = options.environment(Action::Play, false, base).unwrap();
+        assert_eq!(play.remove("VICTORY_FRAME_SAMPLES").as_deref(), Some("1"));
+        assert_eq!(play["VICTORY_INDIRECT_GPU_ONLY_BUDGET"], "1");
+        assert_eq!(play["VICTORY_LEAN_INDIRECT_BUDGET"], "1");
         assert_eq!(
             play,
             options.environment(Action::Prepare, false, base).unwrap()
@@ -1414,6 +1546,7 @@ mod tests {
         assert_eq!(test["VICTORY_UMEM"], "shadow");
         let safe = options.environment(Action::Play, true, base).unwrap();
         assert_eq!(safe["VICTORY_LAND_ECHO"], "0");
+        assert!(!safe.contains_key("VICTORY_INDIRECT_GPU_ONLY_BUDGET"));
         assert!(!safe.contains_key("VICTORY_THIN"));
     }
 
@@ -1427,7 +1560,6 @@ mod tests {
             .unwrap();
         for key in [
             "VICTORY_MEMORY_TEST",
-            "VICTORY_FRAME_SAMPLES",
             "VICTORY_MEMORY_MAP",
         ] {
             assert!(recorded.remove(key).is_some());
@@ -1443,6 +1575,18 @@ mod tests {
             .unwrap();
         assert_eq!(recorded["VICTORY_ALLOC_HOOK"], "1");
         assert_eq!(recorded["VICTORY_ALLOC_LIFETIMES"], "1");
+    }
+
+    #[test]
+    fn rendering_check_preserves_the_play_settings_and_enables_directx_diagnostics() {
+        let options = Options::default();
+        let base = Path::new(".");
+        let play = options.environment(Action::Play, false, base).unwrap();
+        let mut check = options.environment(Action::RenderingCheck, false, base).unwrap();
+        assert_eq!(check.remove("VICTORY_D3D12_DEBUG").as_deref(), Some("1"));
+        assert_eq!(check, play);
+        assert!(!play.contains_key("VICTORY_MEMORY_MAP"));
+        assert!(Action::RenderingCheck.plays_game());
     }
 
     #[test]
@@ -1728,12 +1872,14 @@ mod tests {
     }
 
     #[test]
-    fn gpu_only_indirect_budget_is_opt_in_and_safe_retry_clears_it() {
+    fn gpu_only_indirect_budget_defaults_to_recommended_performance() {
         let base = Path::new(".");
         let key = "VICTORY_INDIRECT_GPU_ONLY_BUDGET";
         let defaults = Options::default().environment(Action::MemoryTest, false, base).unwrap();
-        assert!(!defaults.contains_key(key));
-        let options: Options = serde_json::from_str(r#"{"gpuOnlyIndirectBudget":true}"#).unwrap();
+        assert_eq!(defaults[key], "1");
+        let off: Options = serde_json::from_str(r#"{"performance":"off"}"#).unwrap();
+        assert!(!off.environment(Action::Play, false, base).unwrap().contains_key(key));
+        let options = Options { gpu_only_indirect_budget: true, ..off };
         assert_eq!(options.environment(Action::MemoryTest, false, base).unwrap()[key], "1");
         assert!(!options.environment(Action::Play, true, base).unwrap().contains_key(key));
     }

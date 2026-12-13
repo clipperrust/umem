@@ -82,11 +82,11 @@ fn registry() -> MutexGuard<'static, Registry> {
 fn enabled(device: &ID3D12Device, class: Class) -> bool {
     static ENABLED: [OnceLock<bool>; 2] = [const { OnceLock::new() }; 2];
     let geometry = class == Class::Geometry;
+    let switch = if geometry { "VICTORY_STREAM_GEOMETRY" } else { "VICTORY_RT_SPARSE" };
+    if !(geometry && crate::streamed::pager_active() || crate::switch::on(switch)) {
+        return false;
+    }
     *ENABLED[usize::from(geometry)].get_or_init(|| {
-        let switch = if geometry { "VICTORY_STREAM_GEOMETRY" } else { "VICTORY_RT_SPARSE" };
-        if !crate::switch::on(switch) {
-            return false;
-        }
         #[cfg(feature = "diagnostics")]
         if crate::replay::record::on() {
             tracing::info!(?class, "buffers use whole allocations for frame capture");

@@ -214,6 +214,19 @@ pub(crate) fn host_list<'a>(this: This) -> Option<&'a crate::host::HostList> {
     unsafe { (*this.cast::<List>()).host.as_ref() }
 }
 
+#[cfg(windows)]
+pub(crate) fn checked_host_list(this: This) -> Option<&'static crate::host::HostList> {
+    let mut table = [0; size_of::<usize>()];
+    if !crate::host::read_into(this.cast(), &mut table) {
+        return None;
+    }
+    let actual = usize::from_ne_bytes(table);
+    [
+        &LIST_FUNCTIONS, &NEWER_LIST_FUNCTIONS, &THIN_FUNCTIONS, &NEWER_THIN_FUNCTIONS,
+    ].iter().any(|table| table.0.as_ptr() as usize == actual)
+        .then(|| host_list(this)).flatten()
+}
+
 /// The host side of a submitted list, taken from it: a queue that waits
 /// for a fence runs it later, and the title may reset the list meanwhile.
 /// With it go the upload memory and the dynamic descriptor slots its

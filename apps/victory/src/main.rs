@@ -335,18 +335,32 @@ fn main() -> Result<()> {
     // Before any thread: it sets switches.
     let safe = safe::apply();
     let low_memory = safe::auto_low_memory();
+    let mut cli = Cli::try_parse();
+    let fitted = match cli.as_mut() {
+        Ok(Cli { command: Command::Run { console, execute: true, .. } }) => {
+            if cfg!(windows) && std::env::var_os("VICTORY_D3D12_DRED").is_none() {
+                // SAFETY: no startup code has spawned a thread yet.
+                unsafe { std::env::set_var("VICTORY_D3D12_DRED", "light") };
+            }
+            safe::fit_series_x(console)
+        }
+        _ => None,
+    };
     victory_core::checkpoint::start();
     victory_core::logging::init("info");
     safe::report(safe.as_deref());
     if let Some(mib) = low_memory {
         tracing::info!(installed_mib = mib, "low memory: on for a PC with under 24 GB of RAM (VICTORY_LOW_MEMORY=0 keeps it off)");
     }
+    if let Some(mib) = fitted {
+        tracing::warn!(installed_mib = mib, "console profile changed: Series X requested on a low-memory PC, using Series S at game resolution (VICTORY_ALLOW_SERIES_X=1 overrides this)");
+    }
     // The audio recorder `run` starts for `VICTORY_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]
     if victory_hle::modules::audio::capture::child() {
         return Ok(());
     }
-    let cli = Cli::parse();
+    let cli = cli.unwrap_or_else(|error| error.exit());
     match cli.command {
         Command::Inspect {
             file,

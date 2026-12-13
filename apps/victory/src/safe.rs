@@ -116,12 +116,49 @@ fn low_memory_for(installed_mib: u64) -> bool {
     installed_mib > 0 && installed_mib < LOW_MEMORY_BELOW_MIB
 }
 
+/// Protect launches from older launchers that passed Series X on low-RAM
+/// systems. Called before startup creates any threads or reads the switches.
+pub(crate) fn fit_series_x(console: &mut Option<crate::Console>) -> Option<u64> {
+    let upscaling = std::env::var_os("VICTORY_FSR_4K").is_some_and(|v| v != "0" && !v.is_empty());
+    if !series_x_for(*console, upscaling)
+        || asked(std::env::var("VICTORY_ALLOW_SERIES_X").ok().as_deref())
+    {
+        return None;
+    }
+    let mib = installed_mib().filter(|&mib| low_memory_for(mib))?;
+    *console = Some(crate::Console::SeriesS);
+    // SAFETY: main calls this before starting any threads.
+    unsafe {
+        std::env::set_var("VICTORY_LOW_MEMORY", "1");
+        for key in ["VICTORY_FSR_4K", "VICTORY_OUTPUT", "VICTORY_FRAMEGEN", "VICTORY_FSR_FRAMEGEN"] {
+            std::env::remove_var(key);
+        }
+    }
+    Some(mib)
+}
+
+fn series_x_for(console: Option<crate::Console>, pc_upscaling: bool) -> bool {
+    matches!(console, Some(crate::Console::SeriesX)) || (console.is_none() && pc_upscaling)
+}
+
 #[cfg(windows)]
 fn installed_mib() -> Option<u64> {
-    use windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory;
+    use windows_sys::Win32::System::SystemInformation::{
+        GetPhysicallyInstalledSystemMemory, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+    };
     let mut kib = 0;
-    // SAFETY: the API writes one u64 to our output.
-    (unsafe { GetPhysicallyInstalledSystemMemory(&mut kib) } != 0).then_some(kib >> 10)
+    let mut status = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: both API outputs are valid and match their Win32 types.
+    unsafe {
+        if GetPhysicallyInstalledSystemMemory(&mut kib) != 0 && kib != 0 {
+            Some(kib >> 10)
+        } else {
+            (GlobalMemoryStatusEx(&mut status) != 0).then_some(status.ullTotalPhys >> 20)
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -138,5 +175,14 @@ mod low_memory_tests {
         assert!(!super::low_memory_for(24 << 10));
         assert!(!super::low_memory_for(32 << 10));
         assert!(!super::low_memory_for(0));
+    }
+
+    #[test]
+    fn active_upscaling_implies_series_x_unless_series_s_was_explicit() {
+        use crate::Console::*;
+        assert!(super::series_x_for(Some(SeriesX), false));
+        assert!(super::series_x_for(None, true));
+        assert!(!super::series_x_for(None, false));
+        assert!(!super::series_x_for(Some(SeriesS), true));
     }
 }

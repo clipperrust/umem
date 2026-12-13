@@ -1255,7 +1255,9 @@ pub(crate) struct HostTexture {
 /// What a host copy was filled with last: the first level of it and the
 /// hash of the title memory it was read from.
 #[cfg(windows)]
-pub(crate) type Holds = std::sync::Mutex<Option<(u32, crate::texture::Digest)>>;
+pub(crate) type Holds = std::sync::Mutex<
+    Option<(u32, crate::texture::Digest, Option<crate::finals::Coverage>)>,
+>;
 
 /// [`HostTexture::serial`] of the last one made.
 #[cfg(windows)]
@@ -1697,7 +1699,7 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             && r.desc.depth_or_array_size == 1
             && r.desc.mip_levels > 1
             && r.desc.sample_count <= 1;
-        if shape_fits && r.host.placed.load(Relaxed) && crate::tiles::wanted() {
+        if shape_fits && r.host.placed.load(Relaxed) && crate::tiles::wanted_for(r.data() as usize) {
             let bytes = footprint(&r.desc).map_or(0, |f| f.size);
             let start = r.data() as u64;
             // What the upload can read: a console layout, no XOR mode
@@ -2817,7 +2819,7 @@ fn host_texture_as(
 /// without memory of its own (`crate::tiles`); it is not made here.
 #[cfg(windows)]
 pub(crate) fn host_tiled(this: This) -> Option<OnDemand> {
-    if this.is_null() || !crate::tiles::wanted() {
+    if this.is_null() || !crate::tiles::wanted_for(resource(this).data() as usize) {
         return None;
     }
     hosted(this, false).map(|(host, _)| host).filter(|host| host.tiled.is_some()).map(OnDemand)
@@ -2976,8 +2978,8 @@ fn hand_out_resource(
     #[cfg(windows)]
     if desc.dimension == BUFFER {
         let at = std::ptr::from_ref::<Resource>(&resource) as usize;
-        // A placed or mapped streamed buffer without GPU write capability.
-        // The pager must also confirm final coverage at first binding.
+        // The optional geometry path outside the pager requires a read-only
+        // placed or mapped resource. Pager-owned buffers use their lease.
         let geometry = desc.flags & 0x7 == 0
             && matches!(resource.backing, Backing::Placed { .. } | Backing::Address(_));
         crate::shadow::register(at, resource.data() as u64, desc.width, geometry);
@@ -3311,7 +3313,8 @@ pub(crate) fn texture_at_made(address: u64, desc: &[u32; 14]) -> Option<This> {
 /// which bytes (diagnostics).
 #[cfg(all(windows, feature = "diagnostics"))]
 pub(crate) fn texture_held(resource: This) -> Option<(u32, crate::texture::Digest)> {
-    *made_copy(resource)?.holds.lock().unwrap_or_else(|e| e.into_inner())
+    made_copy(resource)?.holds.lock().unwrap_or_else(|e| e.into_inner())
+        .map(|(first, hash, _)| (first, hash))
 }
 
 /// The resource description shared by the view table and placed texture cache.

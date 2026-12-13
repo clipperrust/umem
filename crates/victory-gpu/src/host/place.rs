@@ -49,6 +49,7 @@ const MOST: usize = 8 << 20;
 /// Since the last frame-rate line: copies at their place, their bytes, those
 /// out of a host copy, and texture copies out of one.
 pub(super) static STATS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+pub(super) static REREAD_SKIPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// What the CPU does at submission for a copy at its place in a list.
 pub(super) struct Placed {
@@ -59,6 +60,8 @@ pub(super) struct Placed {
     pub(super) shadow: std::sync::Arc<Shadow>,
     /// Upload memory the list copies from, to be given the source's bytes.
     from: Option<usize>,
+    source_allocation: Option<crate::streamed::Allocation>,
+    destination_allocation: Option<crate::streamed::Allocation>,
 }
 
 impl Placed {
@@ -79,6 +82,19 @@ impl Placed {
     /// source or destination), title memory at the destination does. Gives
     /// the bytes if it took them.
     pub(super) fn prepare(&self, free: bool) -> Option<Vec<u8>> {
+        let source_end = self.src + self.len;
+        let destination_end = self.dst + self.len;
+        let (_source, _destination) = match (&self.source_allocation, &self.destination_allocation) {
+            // Acquire a shared lock only once if both spans are in the same
+            // allocator slot. A waiting writer can block a recursive read.
+            (Some(src), Some(dst)) if src.same(dst) => {
+                (Some(src.writing(source_end.max(destination_end))?), None)
+            }
+            (src, dst) => (
+                match src { Some(src) => Some(src.writing(source_end)?), None => None },
+                match dst { Some(dst) => Some(dst.writing(destination_end)?), None => None },
+            ),
+        };
         if !free && self.from.is_none() {
             return None;
         }
@@ -92,8 +108,14 @@ impl Placed {
         if !free {
             return None;
         }
-        copy_mapped(self.dst as *mut u8, bytes.as_ptr(), self.len, true);
+        let complete = copy_mapped_complete(self.dst as *mut u8, bytes.as_ptr(), self.len, true);
         crate::watch::wrote(self.dst, self.len);
+        if complete && self.destination_allocation.is_some() {
+            // The pager ticket still pins the destination generation. A
+            // full write already established the GPU reference's bytes.
+            REREAD_SKIPPED.fetch_add(self.len as u64, Ordering::Relaxed);
+            return Some(bytes);
+        }
         // Title memory that is not all there was left alone.
         let mut there = vec![0u8; self.len];
         (read_into(self.dst as *const u8, &mut there) && there == bytes).then_some(bytes)
@@ -233,16 +255,26 @@ impl HostList {
     /// Copies `len` bytes of title memory at `src` to `dst`, at this place of
     /// the list (see the file). `false` if it is to be done at submission.
     pub(crate) fn place_copy(&self, dst: usize, src: usize, len: usize) -> bool {
-        if !on() {
+        if !on() || len == 0 {
             return false;
         }
+        let Some(source_end) = src.checked_add(len).filter(|_| dst.checked_add(len).is_some()) else {
+            return false;
+        };
         let Some(host) = host() else {
             return false;
         };
         let Some(to) = crate::shadow::peek(dst as u64, len as u64).filter(|s| !s.in_place()) else {
             return false;
         };
-        let own = shaders_own(src, len);
+        let own = crate::shadow::peek(src as u64, len as u64).filter(|shadow| {
+            !shadow.in_place() && (shadow.written() || shadow.resident_pager_source(src, len))
+        });
+        let source_allocation = match &own {
+            Some(shadow) => shadow.pager_identity(),
+            None => crate::streamed::allocation(src, source_end),
+        };
+        let destination_allocation = to.pager_identity();
         let scratch = match &own {
             Some(_) => None,
             None if len <= MOST => match self.scratch_at(len as u64) {
@@ -292,6 +324,8 @@ impl HostList {
             len,
             shadow: to,
             from: scratch.map(|s| s.2 as usize),
+            source_allocation,
+            destination_allocation,
         }));
         deferred.title_written();
         self.changed_something();

@@ -27,7 +27,9 @@ use windows::Win32::Graphics::Direct3D12::*;
 use crate::object::This;
 
 mod direct;
+pub(crate) mod item;
 pub(crate) use direct::{map, register, unmap};
+pub use direct::{WaterQueryRead, register_water_query, water_query_read};
 
 /// The kinds copied back: (width, height, format).
 fn kinds() -> &'static [(u64, u32, u32)] {
@@ -61,7 +63,7 @@ fn legacy_wanted(resource: This) -> bool {
 }
 
 pub(crate) fn wanted(resource: This) -> bool {
-    legacy_wanted(resource) || direct::generation(resource as usize).is_some()
+    legacy_wanted(resource) || direct::requested(resource as usize)
 }
 
 pub(crate) fn allow_direct_readback() {
@@ -70,6 +72,7 @@ pub(crate) fn allow_direct_readback() {
 
 pub(crate) fn report_direct_readback() {
     direct::report();
+    item::report();
 }
 
 /// An outstanding write to a specific allocation. Mapping and resource
@@ -79,13 +82,24 @@ struct Ticket {
     at: usize,
     end: usize,
     valid: AtomicBool,
+    allocation: Option<crate::streamed::MipHandle>,
+}
+
+impl Ticket {
+    fn live(&self) -> bool {
+        self.valid.load(Ordering::Acquire)
+            && self.allocation.as_ref().is_none_or(|allocation| allocation.read().is_some())
+    }
 }
 
 static TICKETS: Mutex<Vec<Weak<Ticket>>> = Mutex::new(Vec::new());
 static TRACKING: AtomicBool = AtomicBool::new(false);
 
 fn track(owner: usize, at: usize, end: usize) -> Arc<Ticket> {
-    let ticket = Arc::new(Ticket { owner, at, end, valid: AtomicBool::new(true) });
+    let ticket = Arc::new(Ticket {
+        owner, at, end, valid: AtomicBool::new(true),
+        allocation: crate::streamed::mip_handle(at, end),
+    });
     let mut tickets = TICKETS.lock().unwrap_or_else(|e| e.into_inner());
     tickets.retain(|weak| weak.strong_count() != 0);
     tickets.push(Arc::downgrade(&ticket));
@@ -177,7 +191,7 @@ impl Back {
 
 /// Records a host copy from a texture already in COPY_SOURCE.
 pub(crate) fn record(list: &ID3D12GraphicsCommandList, target: Target) -> Option<Back> {
-    if !target.ticket.valid.load(Ordering::Acquire) {
+    if !target.ticket.live() {
         return None;
     }
     let host = crate::host::host()?;
@@ -212,16 +226,17 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, target: Target) -> Option
             .checked_mul(u64::from(format.Depth))?;
         total = total.max(footprint.Offset.checked_add(pitched)?);
     }
-    let direct_generation = target.direct_generation.filter(|_| {
-        n == 1 && footprints[0].Offset == 0
-            && target.layout.matches_linear_readback(footprints[0].Footprint.RowPitch, rows[0])
-            && footprints[0].Footprint.Depth == 1
-    });
-    if !target.mirror && direct_generation.is_none() {
+    let linear = n == 1 && footprints[0].Offset == 0
+        && target.layout.matches_linear_readback(footprints[0].Footprint.RowPitch, rows[0])
+        && footprints[0].Footprint.Depth == 1;
+    if !target.mirror && (!linear || target.direct_generation.is_none()) {
         return None;
     }
-    let pooled = direct_generation.and_then(|_| direct::Buffer::take(host, total));
-    if pooled.is_none() && let Some(generation) = target.direct_generation {
+    // Water targets of the same footprint can reuse a completed buffer.
+    // A list, CPU lock or query still holding it keeps it out of the pool.
+    let pooled = direct::Buffer::take(host, total);
+    let direct_generation = target.direct_generation.filter(|_| linear && pooled.is_some());
+    if direct_generation.is_none() && let Some(generation) = target.direct_generation {
         direct::declined(target.ticket.owner, generation);
     }
     if !target.mirror && pooled.is_none() {
@@ -257,7 +272,7 @@ pub(crate) fn land(back: &Back, submission: u64, list_index: usize) {
     static COPIED: AtomicU64 = AtomicU64::new(0);
     static STALE: AtomicU64 = AtomicU64::new(0);
     if let Some(generation) = back.direct_generation
-        && back.ticket.valid.load(Ordering::Acquire)
+        && back.ticket.live()
     {
         direct::land(back, generation, (submission, list_index));
     }
@@ -265,6 +280,16 @@ pub(crate) fn land(back: &Back, submission: u64, list_index: usize) {
         return;
     }
     let _mapping = crate::watch::title_memory_reading();
+    let _allocation = match &back.ticket.allocation {
+        Some(allocation) => match allocation.read() {
+            Some(guard) => Some(guard),
+            None => {
+                crate::streamed::note_stale_landing();
+                return;
+            }
+        },
+        None => None,
+    };
     let _ticket_guard = TICKETS.lock().unwrap_or_else(|e| e.into_inner());
     if !back.ticket.valid.load(Ordering::Acquire) {
         let skipped = STALE.fetch_add(1, Ordering::Relaxed) + 1;
@@ -275,40 +300,62 @@ pub(crate) fn land(back: &Back, submission: u64, list_index: usize) {
     }
     let (at, end) = back.range();
     let size = end - at;
-    let mut tiled = vec![0u8; size];
-    // Keep title bytes the subresources do not cover.
-    if !crate::host::read_into(at as *const u8, &mut tiled) {
-        return;
-    }
     let mut data = std::ptr::null_mut();
     // SAFETY: our read-back buffer, written by the list that has run.
     unsafe {
-        if back.buffer().Map(0, None, Some(&mut data)).is_err() || data.is_null() {
+        if back.buffer().Map(0, None, Some(&mut data)).is_err() {
             return;
         }
     }
+    let unmap = || {
+        // SAFETY: mapped above.
+        unsafe { back.buffer().Unmap(0, None) };
+    };
+    if data.is_null() {
+        unmap();
+        return;
+    }
+    if let ([footprint], [rows]) = (&back.footprints[..], &back.rows[..])
+        && footprint.Offset == 0 && footprint.Footprint.Depth == 1
+        && back.layout.matches_tight_readback(footprint.Footprint.RowPitch, *rows, size)
+    {
+        crate::host::copy_mapped(at as *mut u8, data.cast(), size, true);
+        unmap();
+    } else {
+        let mut tiled = vec![0u8; size];
+        // Keep title bytes the subresources do not cover.
+        if !crate::host::read_into(at as *const u8, &mut tiled) {
+            unmap();
+            return;
+        }
+        if !tile_back(back, data.cast(), &mut tiled) {
+            unmap();
+            return;
+        }
+        unmap();
+        crate::host::copy_mapped(at as *mut u8, tiled.as_ptr(), size, true);
+    }
+    let copied = COPIED.fetch_add(1, Ordering::Relaxed) + 1;
+    if copied == 1 || copied.is_multiple_of(128) {
+        tracing::info!(copied, bytes = size, "texture readback landed");
+    }
+}
+
+fn tile_back(back: &Back, data: *const u8, tiled: &mut [u8]) -> bool {
     for (i, (footprint, &rows)) in back.footprints.iter().zip(&back.rows).enumerate() {
         let (mip, slice) = (i as u32 % back.mips, i as u32 / back.mips);
         let f = footprint.Footprint;
         let pitch = f.RowPitch as usize;
         let len = pitch * rows as usize * f.Depth as usize;
         // SAFETY: the subresource's part of the mapped buffer.
-        let linear = unsafe { std::slice::from_raw_parts(data.cast::<u8>().add(footprint.Offset as usize), len) };
-        if let Err(e) = back.layout.tile(&mut tiled, mip, slice, linear, pitch, pitch * rows as usize) {
+        let linear = unsafe { std::slice::from_raw_parts(data.add(footprint.Offset as usize), len) };
+        if let Err(e) = back.layout.tile(tiled, mip, slice, linear, pitch, pitch * rows as usize) {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!(?e, mip, slice, "a texture copied back could not be tiled"));
-            // SAFETY: mapped above.
-            unsafe { back.buffer().Unmap(0, None) };
-            return;
+            return false;
         }
     }
-    // SAFETY: mapped above.
-    unsafe { back.buffer().Unmap(0, None) };
-    crate::host::copy_mapped(at as *mut u8, tiled.as_ptr(), size, true);
-    let copied = COPIED.fetch_add(1, Ordering::Relaxed) + 1;
-    if copied == 1 || copied.is_multiple_of(128) {
-        tracing::info!(copied, bytes = size, "texture readback landed");
-    }
+    true
 }
 
 

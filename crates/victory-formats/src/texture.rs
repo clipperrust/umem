@@ -322,6 +322,15 @@ impl Layout {
             && self.size <= u64::from(pitch) * u64::from(rows)
     }
 
+    /// All title bytes are active pixels in one contiguous host footprint.
+    /// Padded rows or extra bytes outside the subresource still need tiling.
+    pub fn matches_tight_readback(&self, pitch: u32, rows: u32, bytes: usize) -> bool {
+        self.matches_linear_readback(pitch, rows)
+            && self.mips[0].width.checked_mul(self.desc.element_bytes) == Some(pitch)
+            && u64::from(pitch) * u64::from(rows) == self.size
+            && self.size == bytes as u64
+    }
+
     pub fn new(desc: &Desc) -> Result<Layout, Error> {
         let d = *desc;
         let block_log2 = d.swizzle.block_log2().ok_or(Error::Invalid)?;
@@ -1043,6 +1052,15 @@ mod tests {
         ] {
             assert!(!Layout::new(&desc).unwrap().matches_linear_readback(1024, 256));
         }
+    }
+
+    #[test]
+    fn a_bulk_readback_requires_full_coverage_without_pitch_padding() {
+        let linear = Layout::new(&desc(256, 256, 1, 4, Swizzle::LINEAR)).unwrap();
+        assert!(linear.matches_tight_readback(1024, 256, 256 * 1024));
+        assert!(!linear.matches_tight_readback(1024, 256, 257 * 1024));
+        let padded = Layout::new(&desc(255, 256, 1, 4, Swizzle::LINEAR)).unwrap();
+        assert!(!padded.matches_tight_readback(1024, 256, padded.size as usize));
     }
 
     /// Sizes past the hardware's 16384 texels per side are refused instead

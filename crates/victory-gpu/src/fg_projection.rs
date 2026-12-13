@@ -13,6 +13,32 @@ pub(crate) fn generated_frames(multiplier: u32, device_max: u32) -> u32 {
     (multiplier.clamp(2, 6) - 1).min(device_max.clamp(1, 5))
 }
 
+/// Leave headroom for base rendering and avoid thrashing around the limit.
+pub(crate) fn pause_for_video_memory(paused: bool, budget: u64, used: u64) -> bool {
+    if budget == 0 {
+        return paused;
+    }
+    let free = budget.saturating_sub(used);
+    if paused {
+        free < (512_u64 << 20).max(budget / 6)
+    } else {
+        free <= (256_u64 << 20).max(budget / 10)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn frame_generation_resumes_only_after_budget_recovers() {
+    let gib = 1_u64 << 30;
+    let budget = 8 * gib;
+    assert!(!pause_for_video_memory(false, budget, 7 * gib));
+    assert!(pause_for_video_memory(false, budget, budget * 9 / 10 + 1));
+    assert!(pause_for_video_memory(true, budget, 7 * gib));
+    assert!(!pause_for_video_memory(true, budget, 6 * gib));
+    assert!(pause_for_video_memory(false, budget, 9 * gib));
+    assert!(pause_for_video_memory(true, 0, 0));
+}
+
 pub(crate) struct Projection {
     pub forward: [[f32; 4]; 4],
     pub inverse: [[f32; 4]; 4],

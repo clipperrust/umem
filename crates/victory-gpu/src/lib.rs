@@ -179,6 +179,10 @@ mod upload_feed;
 mod watch;
 #[cfg(windows)]
 mod texback;
+#[cfg(windows)]
+pub use texback::item::{ItemReadback, ItemRegion};
+#[cfg(windows)]
+pub use texback::{WaterQueryRead, register_water_query, water_query_read};
 
 #[cfg(windows)]
 pub use host::on_failure;
@@ -248,6 +252,12 @@ pub fn on_report(report: fn()) {
 #[cfg(all(windows, feature = "diagnostics"))]
 pub fn frame_phase() -> u32 {
     copystat::phase()
+}
+
+/// Frames accepted by the swap chain, for the independent hang watchdog.
+#[cfg(windows)]
+pub fn frames_presented() -> u64 {
+    host::PRESENTED_FRAMES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Frames the title has begun (its frame waits that ended), for logs.

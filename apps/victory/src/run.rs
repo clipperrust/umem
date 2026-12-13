@@ -99,6 +99,9 @@ pub fn run(
 
     let images = cfg.cache_subdir("images")?;
     victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
+    if execute {
+        victory_hle::modules::d3d12x::prune_shader_cache();
+    }
     // `VICTORY_BCPACK_CACHE=1`: BCPack chunks from the BCPack cache
     // (`victory textures` fills it; runs add what they unpack). Off without it.
     // The unified-memory plan learned and applied by `VICTORY_UMEM`.
@@ -378,7 +381,7 @@ pub fn run(
     // VICTORY_HANG_DUMP seconds (20; 0 off) before the title's watchdog fires
     // (VICTORY_DUMP=0 none, full whole memory; from ReVIctory).
     victory_loader::write_dumps_to(temp.with_file_name("dumps"));
-    victory_loader::watch_for_hangs(victory_hle::frames_begun);
+    victory_loader::watch_for_hangs(victory_hle::frames_presented);
     victory_hle::runtime::use_console_timers();
     #[cfg(feature = "diagnostics")]
     diagnostics(&image, &cfg);

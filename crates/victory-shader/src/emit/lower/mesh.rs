@@ -25,8 +25,38 @@ use crate::ir::{Exit, M0, Program};
 
 /// `VICTORY_MESH_EXACT=1`.
 pub(super) fn mesh_exact() -> bool {
+    if let Some(exact) = EXACT_OVERRIDE.get() {
+        return exact;
+    }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_MESH_EXACT").is_some_and(|v| v == "1"))
+}
+
+thread_local! {
+    static EXACT_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+pub(in crate::emit) fn with_alternate_counts<T>(emit: impl FnOnce() -> T) -> T {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            EXACT_OVERRIDE.set(self.0);
+        }
+    }
+    let _restore = Restore(EXACT_OVERRIDE.replace(Some(!mesh_exact())));
+    emit()
+}
+
+#[cfg(test)]
+#[test]
+fn alternate_counts_restore_the_calling_threads_mode() {
+    let initial = mesh_exact();
+    with_alternate_counts(|| {
+        assert_eq!(mesh_exact(), !initial);
+        with_alternate_counts(|| assert_eq!(mesh_exact(), initial));
+        assert_eq!(mesh_exact(), !initial);
+    });
+    assert_eq!(mesh_exact(), initial);
 }
 
 /// Where the counts are and where the call goes.

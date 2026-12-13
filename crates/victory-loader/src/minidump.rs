@@ -187,7 +187,7 @@ pub(crate) fn hang_after(value: Option<&str>) -> Option<Duration> {
 }
 
 /// Starts a thread that writes a `hang` dump (and says so in the crash log)
-/// when `progress` (the frames begun) stops moving for `VICTORY_HANG_DUMP`
+/// when `progress` (the frame progress) stops moving for `VICTORY_HANG_DUMP`
 /// seconds. Does nothing when dumps are off.
 pub fn watch_for_hangs(progress: fn() -> u64) {
     let Some(after) = hang_after(std::env::var("VICTORY_HANG_DUMP").ok().as_deref()) else {
@@ -208,12 +208,12 @@ pub fn watch_for_hangs(progress: fn() -> u64) {
             let path = unsafe { write("hang", std::ptr::null()) };
             let text = match path {
                 Some(path) => format!(
-                    "VIctory: no frame begun for {:.0} s (still frame {frame}): every thread's stack in {}",
+                    "VIctory: no new frame for {:.0} s (still frame {frame}): every thread's stack in {}",
                     after.as_secs_f64(),
                     path.display()
                 ),
                 None => format!(
-                    "VIctory: no frame begun for {:.0} s (still frame {frame}); the dump could not be written",
+                    "VIctory: no new frame for {:.0} s (still frame {frame}); the dump could not be written",
                     after.as_secs_f64()
                 ),
             };

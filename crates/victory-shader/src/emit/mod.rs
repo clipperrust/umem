@@ -474,6 +474,12 @@ pub fn translate_mesh_keeping(container: &[u8], keep: Vec<(String, u32, u8, u8)>
     lower::with_mesh_keep(keep, || translate_stage(container, Some(HwStage::Ms)))
 }
 
+/// Re-emits a mesh stage with the other count mode for a PSO retry. The
+/// normal translation and its cache key keep using the configured mode.
+pub fn translate_mesh_alternate_counts(container: &[u8]) -> Result<HostShader, ShaderError> {
+    lower::with_alternate_counts(|| translate_stage(container, Some(HwStage::Ms)))
+}
+
 /// A translated mesh shader's outputs in bytes as D3D12 measures them
 /// against [`MESH_OUTPUT_LIMIT`] (`None`: not a mesh shader).
 pub fn mesh_output_size(dxil: &[u8]) -> Option<u64> {

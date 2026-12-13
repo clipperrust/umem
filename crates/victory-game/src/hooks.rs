@@ -119,6 +119,94 @@ pub struct FirstPerson {
     pub view_mode_at: usize,
 }
 
+// Streaming pager ABI and verified entry bytes from VODKA (GPL-3.0-or-later).
+/// The streaming pager's entry points, which the layer's allocator
+/// (`victory_hle::pager`) replaces whole: every call the rest of the title
+/// makes into the pager for memory, and the readback's destination, which
+/// decides between a copy and a read in place by the pager's windows. Each
+/// `entry` is the function's first whole instructions, compared before the
+/// replacement's jump is written over them.
+#[derive(Debug, Clone, Copy)]
+pub struct StreamPager {
+    /// `xmem_pager_init(window_size, pool_size) -> bool`: reserves (or takes
+    /// the prereserved) windows, the pool's physical pages, its view and the
+    /// pager's copy queue; 0 if window A is already set. Its one caller is
+    /// `xmem_pager_init_from_budget`, at the graphics init, after the device.
+    pub init: Function,
+    /// `xmem_pager_alloc_resource_map(cmds, map) -> bool` and
+    /// `xmem_pager_free_resource_map(cmds, map)`, under `g_xmem_pager_lock`;
+    /// reached through the stream devices' vfns.
+    pub alloc_map: Function,
+    pub free_map: Function,
+    /// `xmem_pager_span_encode(address, size) -> u64`: a read's destination
+    /// as a span of pool pages, 0 for none (the read then names the address).
+    pub span_encode: Function,
+    /// `xmem_readback_item_alloc_dest_q(item) -> i64`, and the title
+    /// functions it calls: the format substitution, the blocks of a
+    /// dimension, the bits per element, the getter's make and set, whether
+    /// a copy is wanted, `xmem_new16`, the size of a plain texture.
+    pub readback_dest: Function,
+    pub readback_calls: ReadbackCalls,
+    pub readback_items: ReadbackItems,
+    /// Offsets in the image of `g_xmem_pager_lock` and the functions that
+    /// take and give it.
+    pub lock: usize,
+    pub lock_fn: usize,
+    pub unlock_fn: usize,
+    /// `g_mem_stream_pool_used`, `g_mem_stream_pool_budget`,
+    /// `g_mem_stream_starved`, the used count's peak.
+    pub used: usize,
+    pub budget: usize,
+    pub starved: usize,
+    pub peak: usize,
+    /// `g_mem_stream_category_budgets`: ten budgets of eight bytes each,
+    /// set with the pool's by `xmem_set_stream_budgets`.
+    pub categories: usize,
+    /// `g_mem_pager_window_A_prereserved` and
+    /// `g_mem_pager_window_size_prereserved`: the windows the boot reserved
+    /// (`xmem_init_memtype_heaps`), whose size overrides the init's argument.
+    pub prereserved: usize,
+    pub prereserved_size: usize,
+    /// The windows' bases and size.
+    pub window_a: usize,
+    pub window_size: usize,
+    pub window_b: usize,
+}
+
+/// Title functions `xmem_readback_item_alloc_dest_q` calls, by offset.
+#[derive(Debug, Clone, Copy)]
+pub struct ReadbackCalls {
+    /// `fn(format) -> format`, for formats 20, 40, 55 and 118.
+    pub substitute: usize,
+    /// `fn(dimension, format, 0) -> blocks`.
+    pub blocks: usize,
+    /// `d3dx_format_bits_per_element_q(format)`.
+    pub bits: usize,
+    /// `fn(&block) -> getter` and `fn(item, getter)`.
+    pub getter: usize,
+    pub set_getter: usize,
+    /// `tex_readback_copy_wanted_q(attributes, flags)`.
+    pub copy_wanted: usize,
+    /// `xmem_new16(size)`.
+    pub new16: usize,
+    /// `fn(&item.desc) -> bytes`.
+    pub plain_size: usize,
+}
+
+/// VODKA's matched-build item copy and release hooks.
+#[derive(Debug, Clone, Copy)]
+pub struct ReadbackItems {
+    pub copy: Function,
+    pub free: Function,
+    pub begin: usize,
+    pub context_list: usize,
+    pub context_begin: usize,
+    /// VODKA's water query item initialization and its immediate CPU read.
+    pub water_create: Function,
+    pub water_read_rva: usize,
+    pub water_read_entry: [u8; 5],
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Hooks {
     /// `mov r8d, 10h` before the transient pool's allocation in the title's
@@ -130,12 +218,48 @@ pub struct Hooks {
     /// ends with the title's wait for its own pipeline jobs.
     pub render_phases_create: Function,
     pub streamed: StreamedChunks,
+    pub stream_pager: StreamPager,
+    pub frame_heap: FrameHeap,
     pub settings: SettingsManager,
     pub first_person: FirstPerson,
     /// Vtable slot and expected function for DualSense effect capture.
     pub dualsense_apply: [usize; 2],
     pub bvh: BvhMemory,
     pub fence_wait: FenceWait,
+}
+
+/// VODKA v0.7.0's frame heap producers for the matched title build.
+#[derive(Debug, Clone, Copy)]
+pub struct FrameHeap {
+    pub writeback: Function,
+    pub flip: Function,
+    pub drawpacket: Function,
+    pub enqueue_lists: Function,
+    pub enqueue_batch: Function,
+    pub buffers: usize,
+    pub sizes: usize,
+    pub counts: usize,
+    pub bases: usize,
+    pub cursors: usize,
+    pub draw_address: usize,
+    pub draw_bytes: usize,
+    pub transient: TransientHeap,
+}
+
+/// VODKA's transient command-buffer page rings, for CPU producer notices.
+#[derive(Debug, Clone, Copy)]
+pub struct TransientHeap {
+    pub base: usize,
+    pub size: usize,
+    pub page_count: usize,
+    pub page_size: usize,
+    pub batch_entries: usize,
+    pub entry_next: usize,
+    pub freed: usize,
+    pub taken: usize,
+    pub freed_next: usize,
+    pub taken_next: usize,
+    pub memory: usize,
 }
 
 /// The title's fence wait, which spins on the fence's value, and the
@@ -191,6 +315,82 @@ const HOOKS: Hooks = Hooks {
         blocks: 62,
     },
     render_phases_create: Function { rva: 0x1D8_7EF0, entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57], rip_relative: &[] },
+    stream_pager: StreamPager {
+        // Four pushes (r15, r14, r13, r12).
+        init: Function { rva: 0x1E6_C110, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54], rip_relative: &[] },
+        // Four pushes (r14, rsi, rdi, rbx).
+        alloc_map: Function { rva: 0x14_C640, entry: &[0x41, 0x56, 0x56, 0x57, 0x53], rip_relative: &[] },
+        // Three pushes (r15, r14, r13).
+        free_map: Function { rva: 0x4F8_ED40, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        // Four pushes (r14, rsi, rdi, rbx).
+        span_encode: Function { rva: 0x4FF_D920, entry: &[0x41, 0x56, 0x56, 0x57, 0x53], rip_relative: &[] },
+        // Six pushes (r15, r14, rsi, rdi, rbp, rbx).
+        readback_dest: Function {
+            rva: 0x97_99E0,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53],
+            rip_relative: &[],
+        },
+        readback_calls: ReadbackCalls {
+            substitute: 0x248_4B20,
+            blocks: 0x515_1F10,
+            bits: 0x4D9_F3C0,
+            getter: 0x97_9BC0,
+            set_getter: 0x19_C380,
+            copy_wanted: 0x4F6_68F0,
+            new16: 0x4F9_7130,
+            plain_size: 0x97_9820,
+        },
+        readback_items: ReadbackItems {
+            copy: Function { rva: 0x97_9650, entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30], rip_relative: &[] },
+            free: Function { rva: 0x1F7_9130, entry: &[0x56, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
+            begin: 0x18_8430,
+            context_list: 0x1_27C8,
+            context_begin: 0x1_2780,
+            water_create: Function { rva: 0x292_60E0, entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30], rip_relative: &[] },
+            water_read_rva: 0x149_1356,
+            water_read_entry: [0xE8, 0xE5, 0x15, 0xB4, 0x03],
+        },
+        lock: 0x71B_FAD8,
+        lock_fn: 0x4B40,
+        unlock_fn: 0x4D9_DAB0,
+        used: 0x98D_26D8,
+        budget: 0x9C3_E060,
+        starved: 0x98D_26D0,
+        peak: 0x75D_DB98,
+        categories: 0x98D_26E0,
+        prereserved: 0x71B_F970,
+        prereserved_size: 0x71B_F980,
+        window_a: 0x9E1_DAC0,
+        window_size: 0x9E1_DAC8,
+        window_b: 0x9E1_DAD0,
+    },
+    frame_heap: FrameHeap {
+        writeback: Function { rva: 0x4E4_B670, entry: &[0x48, 0x8D, 0x44, 0x0A, 0xFF], rip_relative: &[] },
+        flip: Function { rva: 0x267_84B0, entry: &[0x0F, 0xB6, 0x05, 0x4D, 0x5E, 0x13, 0x05], rip_relative: &[3] },
+        drawpacket: Function { rva: 0x35A_3B80, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        enqueue_lists: Function { rva: 0x2A_42D0, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        enqueue_batch: Function { rva: 0x60_7530, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        buffers: 0x77A_E1D0,
+        sizes: 0x77A_E260,
+        counts: 0x77A_E280,
+        bases: 0x77A_E310,
+        cursors: 0x77A_E340,
+        draw_address: 0x60,
+        draw_bytes: 92,
+        transient: TransientHeap {
+            base: 0x75D_F1B8,
+            size: 0x75D_F1D0,
+            page_count: 0x75D_F1C8,
+            page_size: 0x75D_F1CC,
+            batch_entries: 0x58,
+            entry_next: 0x70,
+            freed: 0x68,
+            taken: 0x60,
+            freed_next: 0x38,
+            taken_next: 0x30,
+            memory: 0x10,
+        },
+    },
     streamed: StreamedChunks {
         // The load of window A's base, RIP-relative (then the compare with
         // window B's, a short branch and a return).

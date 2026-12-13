@@ -25,6 +25,14 @@ pub fn place(blake3_hex: &str, base: usize) {
     let phases = render_phases_create(hooks, base);
     victory_hle::set_world_pipeline_loading(phases);
     let streamed = streamed_final(hooks, base);
+    // SAFETY: the image matches the hook table and no title thread has started.
+    unsafe { victory_hle::pager::frame_heap::install(base, hooks.frame_heap) };
+    if streamed {
+        // SAFETY: the image matches the hook table and no title thread has started.
+        unsafe { victory_hle::pager::install(base, hooks.stream_pager) };
+    } else {
+        tracing::warn!("pager: required placement and release tracking unavailable, using title pager");
+    }
     let fences = fence_wait(hooks, base);
     println!(
         "title hooks: {aligned} of {} constant uploads on 256 bytes, global tables {}, render phases held for pipelines {}, \

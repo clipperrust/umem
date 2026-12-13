@@ -89,6 +89,10 @@ pub fn use_shader_cache(dir: std::path::PathBuf) {
     victory_gpu::shader_cache::use_shader_cache(dir);
 }
 
+pub fn prune_shader_cache() {
+    victory_gpu::shader_cache::prune_during_play();
+}
+
 pub(crate) fn module() -> HleModule {
     HleModule {
         name: "d3d12x",

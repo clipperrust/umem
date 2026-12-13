@@ -27,6 +27,18 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
+#[cfg(windows)]
+pub use frame_heap::{FrameHeapSpan, frame_heap_layout, frame_heap_write};
+#[cfg(windows)]
+pub(crate) use frame_heap::{flush as flush_frame_heap, heap_copy, report as report_frame_heap, retained as frame_heap_retained};
+#[cfg(any(windows, test))]
+mod frame_heap;
+#[cfg(any(windows, test))]
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, RwLock, RwLockReadGuard},
+};
+
 /// The pager's windows, as the title's globals hold them at a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Windows {
@@ -123,7 +135,9 @@ pub fn placed(windows: Windows, chunks: &[(usize, usize)]) {
         if let Some(end) = start.checked_add(size) {
             crate::finals::make(crate::finals::Class::Streamed, start, end);
             #[cfg(windows)]
-            crate::shadow::stage_streamed_geometry(title, start, end);
+            if !pager_holds(start, end) {
+                crate::shadow::stage_streamed_geometry(title, start, end);
+            }
         }
     }
 }
@@ -134,14 +148,231 @@ pub fn placed(windows: Windows, chunks: &[(usize, usize)]) {
 pub fn released(windows: Windows, title: usize, size: usize) {
     note_windows(windows);
     let start = windows.bound(title);
+    // A late texture readback must never write into a slot the pager has
+    // already handed to a different streamed resource.
+    #[cfg(windows)]
+    if pager_holds(start, start.saturating_add(size)) {
+        crate::texback::remapped(start, size);
+        crate::descriptor::host::remapped(start, size);
+    }
     // The prebuilt structures named in it end (`crate::rt`), at either of
     // its addresses (the title names a structure by the address the card is
     // given, window B's; window A's too, in case).
     #[cfg(windows)]
-    for at in [title, start] {
-        crate::rt::released(at, size.max(1));
+    {
+        crate::rt::released(start, size.max(1));
+        if title != start {
+            crate::rt::released(title, size.max(1));
+        }
     }
     crate::finals::end(start, start.saturating_add(size.max(1)));
+}
+
+// Arena routing adapted from VODKA's pieces. CGBJ binds the existing
+// sparse shadow backing using the buffer's original title address.
+#[cfg(windows)]
+static PAGER_ARENA: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+
+// VODKA's pieces retire independently of what is still recorded or running
+// on the card. Use the original title address in CGBJ and hold the allocation
+// identity separately from the GPU backing.
+#[cfg(any(windows, test))]
+#[derive(Clone)]
+pub(crate) struct Allocation {
+    end: Arc<RwLock<usize>>,
+}
+
+#[cfg(any(windows, test))]
+impl Allocation {
+    pub(crate) fn writing(&self, end: usize) -> Option<RwLockReadGuard<'_, usize>> {
+        let live = self.end.read().unwrap_or_else(|e| e.into_inner());
+        (end <= *live).then_some(live)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.end, &other.end)
+    }
+}
+
+/// Internal mip handle for a source whose bytes belong to live pager
+/// allocations. Each segment retains the identity found at recording.
+/// Adjacent allocations may supply consecutive levels of one texture.
+#[cfg(any(windows, test))]
+#[derive(Clone)]
+pub(crate) struct MipHandle {
+    first: (Allocation, usize),
+    rest: Vec<(Allocation, usize)>,
+}
+
+#[cfg(any(windows, test))]
+pub(crate) struct MipRead<'a> {
+    _first: RwLockReadGuard<'a, usize>,
+    _rest: Vec<RwLockReadGuard<'a, usize>>,
+}
+
+#[cfg(any(windows, test))]
+impl MipHandle {
+    /// Pins every contributing segment while CPU or GPU upload preparation
+    /// reads from the title. An old handle cannot read a reused suffix.
+    pub(crate) fn read(&self) -> Option<MipRead<'_>> {
+        let (allocation, end) = &self.first;
+        let first = allocation.writing(*end)?;
+        let rest = self.rest.iter().map(|(allocation, end)| allocation.writing(*end))
+            .collect::<Option<Vec<_>>>()?;
+        Some(MipRead { _first: first, _rest: rest })
+    }
+}
+
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct Allocations(BTreeMap<usize, Allocation>);
+
+#[cfg(any(windows, test))]
+impl Allocations {
+    fn insert(&mut self, at: usize, end: usize) {
+        self.0.insert(at, Allocation {
+            end: Arc::new(RwLock::new(end)),
+        });
+    }
+
+    fn find(&self, at: usize, end: usize) -> Option<Allocation> {
+        let (_, allocation) = self.0.range(..=at).next_back()?;
+        let _live = allocation.writing(end)?;
+        Some(allocation.clone())
+    }
+
+    fn mip(&self, at: usize, end: usize) -> Option<MipHandle> {
+        if at >= end {
+            return None;
+        }
+        let (&first, _) = self.0.range(..=at).next_back()?;
+        let mut cursor = at;
+        let mut segments = self.0.range(first..end)
+            .map_while(|(&start, allocation)| {
+                let live = *allocation.end.read().unwrap_or_else(|e| e.into_inner());
+                let limit = end.min(live);
+                if start > cursor || limit <= cursor {
+                    return None;
+                }
+                cursor = limit;
+                Some((allocation.clone(), limit))
+            });
+        let first = segments.next()?;
+        if first.1 == end {
+            return Some(MipHandle { first, rest: Vec::new() });
+        }
+        // An unusually fragmented texture stays on the existing partial
+        // mapping path instead of pinning an unbounded number of leases.
+        let mut rest = Vec::new();
+        for segment in segments.take(31) {
+            let complete = segment.1 == end;
+            rest.push(segment);
+            if complete {
+                return Some(MipHandle { first, rest });
+            }
+        }
+        None
+    }
+
+    fn retire(&mut self, at: usize) -> Option<usize> {
+        let (&start, allocation) = self.0.range(..=at).next_back()?;
+        let mut end = allocation.end.write().unwrap_or_else(|e| e.into_inner());
+        if at >= *end {
+            return None;
+        }
+        let retired_end = std::mem::replace(&mut *end, at);
+        drop(end);
+        if at == start {
+            self.0.remove(&start);
+        }
+        Some(retired_end)
+    }
+}
+
+#[cfg(windows)]
+static ALLOCATIONS: std::sync::LazyLock<RwLock<Allocations>> = std::sync::LazyLock::new(RwLock::default);
+#[cfg(windows)]
+static MIP_REUSE: AtomicUsize = AtomicUsize::new(0);
+#[cfg(windows)]
+static STALE_LANDINGS: AtomicUsize = AtomicUsize::new(0);
+
+/// Published by the pager before the allocation address is returned.
+#[cfg(windows)]
+pub fn pager_allocated(at: usize, len: usize) {
+    if let Some(end) = at.checked_add(len).filter(|&end| pager_holds(at, end)) {
+        ALLOCATIONS.write().unwrap_or_else(|e| e.into_inner()).insert(at, end);
+    }
+}
+
+/// Retire the released suffix before the pager can reuse its pages.
+#[cfg(windows)]
+pub fn pager_retired(at: usize) {
+    let released = ALLOCATIONS.write().unwrap_or_else(|e| e.into_inner()).retire(at);
+    if let Some(end) = released {
+        crate::shadow::retire_pager_pieces(at as u64, end as u64);
+        crate::texture::pager_released();
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn allocation(at: usize, end: usize) -> Option<Allocation> {
+    if !pager_holds(at, end) {
+        return None;
+    }
+    ALLOCATIONS.read().unwrap_or_else(|e| e.into_inner()).find(at, end)
+}
+
+#[cfg(windows)]
+pub(crate) fn mip_handle(at: usize, end: usize) -> Option<MipHandle> {
+    if !pager_holds(at, end) {
+        return None;
+    }
+    ALLOCATIONS.read().unwrap_or_else(|e| e.into_inner()).mip(at, end)
+}
+
+#[cfg(windows)]
+pub(crate) fn note_mip_reuse(bytes: usize) {
+    MIP_REUSE.fetch_add(bytes, Relaxed);
+}
+
+#[cfg(windows)]
+pub(crate) fn note_stale_landing() {
+    STALE_LANDINGS.fetch_add(1, Relaxed);
+}
+
+#[cfg(windows)]
+pub(crate) fn take_reuse_stats() -> (usize, usize) {
+    (MIP_REUSE.swap(0, Relaxed), STALE_LANDINGS.swap(0, Relaxed))
+}
+
+/// Publishes the new pager's unified title range before the first allocation.
+#[cfg(windows)]
+pub fn pager_opened(base: usize, size: usize) {
+    if let Some(end) = base.checked_add(size) {
+        let _ = PAGER_ARENA.set((base, end));
+        note_windows(Windows { cpu: base, size, gpu: base });
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn pager_holds(from: usize, to: usize) -> bool {
+    PAGER_ARENA.get().is_some_and(|&(start, end)| start <= from && from < to && to <= end)
+}
+
+#[cfg(windows)]
+pub(crate) fn pager_active() -> bool {
+    PAGER_ARENA.get().is_some()
+}
+
+/// Dedicated bytes and process-local budget and use on the renderer's adapter.
+#[cfg(windows)]
+pub fn local_memory() -> Option<(u64, u64, u64)> {
+    let host = crate::host::host()?;
+    static DEDICATED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let dedicated = *DEDICATED.get_or_init(|| host.card_details().map_or(0, |card| card.dedicated));
+    let (budget, used) = host.local_video_memory()?;
+    Some((dedicated, budget, used))
 }
 
 #[cfg(test)]
@@ -149,10 +380,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mip_handles_pin_each_adjacent_allocation_and_refuse_reused_suffixes() {
+        let mut allocations = Allocations::default();
+        allocations.insert(0x1000, 0x3000);
+        allocations.insert(0x3000, 0x5000);
+        allocations.insert(0x6000, 0x8000);
+        let mip = allocations.mip(0x1800, 0x4800).unwrap();
+        assert!(mip.read().is_some());
+        assert!(allocations.mip(0x3800, 0x6100).is_none());
+        let tail = allocations.mip(0x3200, 0x3800).unwrap();
+        assert_eq!(allocations.retire(0x4000), Some(0x5000));
+        allocations.insert(0x4000, 0x5000);
+        assert!(mip.read().is_none());
+        assert!(tail.read().is_some());
+        assert!(allocations.mip(0x1800, 0x4800).unwrap().read().is_some());
+    }
+
+    #[test]
     fn window_a_moves_to_window_b() {
         let w = Windows { cpu: 0x1000_0000, size: 0x100_0000, gpu: 0x8000_0000 };
         assert_eq!(w.bound(0x1000_0010), 0x8000_0010);
         assert_eq!(w.bound(0x1100_0000), 0x1100_0000);
         assert_eq!(w.bound(0x0fff_ffff), 0x0fff_ffff);
+    }
+
+    #[test]
+    fn trimmed_and_reissued_ranges_cannot_receive_old_gpu_writes() {
+        let mut allocations = Allocations::default();
+        allocations.insert(0x1000, 0x4000);
+        let old = allocations.find(0x2000, 0x4000).unwrap();
+        assert_eq!(allocations.retire(0x3000), Some(0x4000));
+        assert!(old.writing(0x3000).is_some());
+        assert!(old.writing(0x3001).is_none());
+        allocations.insert(0x3000, 0x4000);
+        assert!(old.writing(0x4000).is_none());
+        assert!(allocations.find(0x3000, 0x4000).is_some());
+        assert_eq!(allocations.retire(0x1000), Some(0x3000));
+        allocations.insert(0x1000, 0x3000);
+        assert!(old.writing(0x2000).is_none());
     }
 }

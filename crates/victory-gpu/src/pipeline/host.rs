@@ -754,18 +754,20 @@ impl HostPipeline {
             false
         };
         let state = g.describe();
-        if mesh.is_some() {
+        if let Some(mesh) = mesh {
             // "triangles": the stream names its topology since it did not
             // load from the library without one (see `mesh_pipeline`); a
             // new name keeps such entries, stored before, from being
             // looked up again.
-            let name = super::library::name(
-                "mesh triangles",
-                &root_blob,
-                &[&code_bytes(&code(0)), &code_bytes(&code(1))],
-                &state,
-            );
-            let pso = match mesh_pipeline(&host.device, &root, code(0), code(1), g, depth_bounds, &name) {
+            let pixel = code(1);
+            let create = |ms: D3D12_SHADER_BYTECODE| {
+                let name = super::library::name(
+                    "mesh triangles", &root_blob, &[&code_bytes(&ms), &code_bytes(&pixel)], &state,
+                );
+                (mesh_pipeline(&host.device, &root, ms, pixel, g, depth_bounds, &name), name)
+            };
+            let (made, name) = create(code(0));
+            let pso = match made {
                 Ok(pso) => pso,
                 Err(e) => {
                     tracing::warn!(
@@ -778,7 +780,26 @@ impl HostPipeline {
                         "host mesh pipeline refused"
                     );
                     host.log_messages();
-                    return Err(PipelineRefusal::D3d12("mesh pipeline", e.code().0 as u32));
+                    let candidate = (e.code() == windows::Win32::Foundation::E_INVALIDARG && mesh_cut.is_none())
+                        .then(|| mesh.alternate_mesh_counts()).flatten();
+                    let Some(dxil) = candidate else {
+                        return Err(PipelineRefusal::D3d12("mesh pipeline", e.code().0 as u32));
+                    };
+                    let (retried, variant) = create(D3D12_SHADER_BYTECODE {
+                        pShaderBytecode: dxil.as_ptr().cast(),
+                        BytecodeLength: dxil.len(),
+                    });
+                    match retried {
+                        Ok(pso) => {
+                            tracing::info!(?shaders, pipeline = %variant, "host mesh pipeline recovered with alternate counts");
+                            pso
+                        }
+                        Err(error) => {
+                            tracing::warn!(?shaders, pipeline = %variant, %error, "alternate mesh counts also refused");
+                            host.log_messages();
+                            return Err(PipelineRefusal::D3d12("mesh pipeline", error.code().0 as u32));
+                        }
+                    }
                 }
             };
             tracing::info!(?shaders, "host mesh pipeline");

@@ -49,10 +49,14 @@ struct FilePaths {
 impl Config {
     /// Loads configuration from the environment and the config file.
     pub fn load() -> Result<Self> {
+        Self::load_from(Path::new("."))
+    }
+
+    /// Loads the same configuration a command launched in `directory` sees.
+    /// Relative paths in its settings remain relative to that directory.
+    pub fn load_from(directory: &Path) -> Result<Self> {
         let explicit = explicit_config_path(|k| std::env::var_os(k));
-        let path = explicit
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("victory.toml"));
+        let path = directory.join(explicit.as_deref().unwrap_or_else(|| Path::new("victory.toml")));
         let file = if path.is_file() {
             let text = std::fs::read_to_string(&path)
                 .with_context(|| format!("reading {}", path.display()))?;

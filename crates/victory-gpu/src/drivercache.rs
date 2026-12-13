@@ -12,8 +12,9 @@
 //! measures it), `1` a look every 60 s, a number of seconds (2 or more),
 //! `report` counts what is resident and takes nothing out.
 
-use std::sync::Once;
+use std::sync::{Once, OnceLock};
 use std::time::{Duration, Instant};
+use windows_sys::Win32::System::Memory::WIN32_MEMORY_REGION_INFORMATION;
 
 /// Looks for views, then the thread ends.
 const LOOKS: u32 = 5;
@@ -151,12 +152,59 @@ fn mapped_path(at: usize) -> Option<String> {
     (n > 0 && (n as usize) < name.len()).then(|| String::from_utf16_lossy(&name[..n as usize]))
 }
 
+/// VODKA v0.7.0 (GPL-3.0-or-later) queries the entire allocation across
+/// protection boundaries. Resolve the API once and query each mapping anew.
+fn allocation_info(at: usize) -> Option<WIN32_MEMORY_REGION_INFORMATION> {
+    use std::ffi::c_void;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    use windows_sys::Win32::System::Memory::MemoryRegionInfo;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    type Query = unsafe extern "system" fn(*mut c_void, *const c_void, i32, *mut c_void, usize, *mut usize) -> i32;
+    static API: OnceLock<Option<Query>> = OnceLock::new();
+    let query = API.get_or_init(|| {
+        if crate::nvprofile::on_wine() {
+            return None;
+        }
+        // SAFETY: resolve the system API set and use the documented signature.
+        unsafe {
+            let module = GetModuleHandleA(c"api-ms-win-core-memory-l1-1-4.dll".as_ptr().cast());
+            if module.is_null() {
+                return None;
+            }
+            let proc = GetProcAddress(module, c"QueryVirtualMemoryInformation".as_ptr().cast())?;
+            Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, Query>(proc))
+        }
+    }).as_ref()?;
+    let mut info = WIN32_MEMORY_REGION_INFORMATION::default();
+    // SAFETY: the query fills a sized structure using our own process handle.
+    let ok = unsafe {
+        query(GetCurrentProcess(), at as *const _, MemoryRegionInfo, (&mut info as *mut WIN32_MEMORY_REGION_INFORMATION).cast(), size_of_val(&info), std::ptr::null_mut())
+    };
+    (ok != 0).then_some(info)
+}
+
+fn allocation_span(at: usize, info: &WIN32_MEMORY_REGION_INFORMATION) -> Option<(usize, bool)> {
+    let end = at.checked_add(info.RegionSize)?;
+    if at == 0 || info.AllocationBase as usize != at || end <= at || !end.is_multiple_of(PAGE) {
+        return None;
+    }
+    // SAFETY: the initialized flags union holds a u32. Bit 1 is MappedDataFile.
+    let file = unsafe { info.Anonymous.Flags } & (1 << 1) != 0;
+    Some((end, file))
+}
+
 /// Jumps to the end of the contiguous allocation sharing `alloc_base` starting
 /// at `from` in O(log N) `VirtualQuery` calls via galloping + binary search.
 /// Avoids walking tens of thousands of 4KB/64KB sub-regions inside fragmented
 /// `MEM_PRIVATE` game arenas or 16 GB DXCache `MEM_MAPPED` views (cut `find()`
 /// from ~80,000 ms / 35% kernel CPU down to <50 ms).
 fn skip_allocation(alloc_base: usize, from: usize) -> usize {
+    if let Some((end, _)) = allocation_info(alloc_base).and_then(|info| allocation_span(alloc_base, &info))
+        && end >= from
+    {
+        return end;
+    }
     let mut lo = from;
     let mut step = 64usize << 10; // start at 64 KiB
     let mut hi: Option<usize> = None;
@@ -196,69 +244,42 @@ fn skip_allocation(alloc_base: usize, from: usize) -> usize {
     lo
 }
 
+fn scan_region(at: usize) -> Option<(usize, bool)> {
+    use windows_sys::Win32::System::Memory::MEM_MAPPED;
+    if let Some(span) = allocation_info(at).and_then(|info| allocation_span(at, &info)) {
+        return Some(span);
+    }
+    let m = query(at)?;
+    let base = m.BaseAddress as usize;
+    let alloc = m.AllocationBase as usize;
+    let next = base.checked_add(m.RegionSize)?;
+    if alloc == 0 {
+        return Some((next, false));
+    }
+    let end = skip_allocation(alloc, next);
+    Some((end, m.Type == MEM_MAPPED && alloc == base && base == at))
+}
+
 /// The views of the driver's shader cache in the process.
 fn find() -> Vec<CacheView> {
-    use windows_sys::Win32::System::Memory::MEM_MAPPED;
     const MIN_CACHE_REGION: usize = 4 << 20;
     let mut views = Vec::new();
     let mut at = 0usize;
     let mut steps = 0u32;
-    while let Some(m) = query(at) {
-        let base = m.BaseAddress as usize;
-        let mut next = base.checked_add(m.RegionSize);
-        if m.Type == MEM_MAPPED {
-            // One entry per view: its first region (a view's regions share its allocation base).
-            // Compute the full view span in O(log N) before invoking `K32GetMappedFileNameW`
-            // (kernel path lookup), so even if a large DXCache view's first page has a distinct
-            // protection (<4 MiB first region) we still detect the full multi-GB view.
-            let alloc = m.AllocationBase as usize;
-            if alloc == base {
-                let len = view_len(base);
-                if len >= MIN_CACHE_REGION
-                    && let Some(path) = mapped_path(base).filter(|p| is_driver_cache(p))
-                {
-                    views.push(CacheView { base, len, path });
-                }
-                if len > 0 {
-                    next = base.checked_add(len);
-                }
-            } else if alloc != 0 {
-                let end = skip_allocation(alloc, base.saturating_add(m.RegionSize));
-                if end > base {
-                    next = Some(end);
-                }
-            }
-        } else if !m.AllocationBase.is_null() {
-            // Skip entire MEM_PRIVATE / MEM_IMAGE reservations in O(log N) instead
-            // of stepping through every 4KB/64KB guarded sub-region of game memory.
-            let end = skip_allocation(m.AllocationBase as usize, base.saturating_add(m.RegionSize));
-            if end > base {
-                next = Some(end);
-            }
+    while let Some((end, file)) = scan_region(at).filter(|(end, _)| *end > at) {
+        let len = end - at;
+        if file && len >= MIN_CACHE_REGION
+            && let Some(path) = mapped_path(at).filter(|p| is_driver_cache(p))
+        {
+            views.push(CacheView { base: at, len, path });
         }
+        at = end;
         steps = steps.wrapping_add(1);
         if steps.is_multiple_of(128) {
             std::thread::sleep(Duration::from_millis(1));
         }
-        match next {
-            Some(n) if n > at => at = n,
-            _ => break,
-        }
     }
     views
-}
-
-/// The length of the view at `base`: its regions while they share it as
-/// their allocation base (O(log N) via [`skip_allocation`]).
-fn view_len(base: usize) -> usize {
-    let Some(m) = query(base) else {
-        return 0;
-    };
-    if m.AllocationBase as usize != base {
-        return 0;
-    }
-    let end = skip_allocation(base, (m.BaseAddress as usize).saturating_add(m.RegionSize));
-    end.saturating_sub(base)
 }
 
 /// Whether `at` still lies in a mapped view whose allocation base is `base`.
@@ -329,6 +350,22 @@ fn take_out(view: &CacheView) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_full_mapping_at_its_base_is_an_allocation_span() {
+        let mut info = WIN32_MEMORY_REGION_INFORMATION {
+            AllocationBase: (PAGE * 2) as *mut _,
+            RegionSize: PAGE * 16,
+            ..Default::default()
+        };
+        info.Anonymous.Flags = 1 << 1;
+        assert_eq!(allocation_span(PAGE * 2, &info), Some((PAGE * 18, true)));
+        assert_eq!(allocation_span(PAGE * 3, &info), None);
+        info.Anonymous.Flags = 1;
+        assert_eq!(allocation_span(PAGE * 2, &info), Some((PAGE * 18, false)));
+        info.RegionSize += 1;
+        assert_eq!(allocation_span(PAGE * 2, &info), None);
+    }
 
     #[test]
     fn names_the_driver_cache() {

@@ -132,6 +132,17 @@ fn select_pipelines(
     all
 }
 
+/// Previously refused mesh PSOs get a retry with the new count mode.
+/// Keep unrelated refusals and any outcome already recorded with the retry.
+fn recorded_refusals(text: &str, fingerprint: &str, retry_fingerprint: &str) -> HashSet<String> {
+    let previous = text.lines().filter(|line| {
+        !line.contains("D3D12 mesh pipeline refused (0x80070057)")
+    }).collect::<Vec<_>>().join("\n");
+    let mut refused = known::parse_bad_keys(&previous, fingerprint);
+    refused.extend(known::parse_bad_keys(text, retry_fingerprint));
+    refused
+}
+
 pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, these: Option<String>) -> Result<()> {
     let dir = folder()?;
     if let Some(these) = these {
@@ -161,7 +172,15 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
     let early: HashSet<&str> = early.lines().collect();
     let refused_file = dir.join(REFUSED_FILE);
-    let refused_before = known::parse_bad_keys(&std::fs::read_to_string(&refused_file).unwrap_or_default(), &fingerprint);
+    // Refusals now include the alternate mesh-count attempt. Keep successful
+    // warmup records and crash quarantines as they are.
+    let refusal_fingerprint = blake3::hash(format!("{fingerprint}:alternate-mesh-counts").as_bytes())
+        .to_hex()[..16].to_owned();
+    let refused_before = recorded_refusals(
+        &std::fs::read_to_string(&refused_file).unwrap_or_default(),
+        &fingerprint,
+        &refusal_fingerprint,
+    );
     let mut skipped = bad.clone();
     skipped.extend(refused_before.iter().filter(|key| !done.contains(key.as_str())).cloned());
     let all = select_pipelines(&records, &done, &skipped, &early, again, used, limit);
@@ -219,7 +238,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
                 Ok(()) => true,
                 Err(reason) => {
                     if known::refusal_lasts(&reason) {
-                        let _ = writeln!(lock(&refused_out), "{}", known::format_bad_entry(key, &fingerprint, &reason));
+                        let _ = writeln!(lock(&refused_out), "{}", known::format_bad_entry(key, &refusal_fingerprint, &reason));
                     }
                     state.refusals.entry(reason).or_default().note(n, early.contains(key.as_str()));
                     false

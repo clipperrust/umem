@@ -21,7 +21,7 @@
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
 use std::os::windows::fs::FileExt;
 use std::os::windows::io::FromRawHandle;
@@ -690,7 +690,7 @@ struct Lane {
     /// not written, reads running, and failures not yet reported.
     reads: VecDeque<(u64, Read)>,
     statuses: VecDeque<(u64, Status)>,
-    running: BTreeSet<u64>,
+    running: BTreeMap<u64, Option<(usize, usize)>>,
     failures: BTreeMap<u64, HRESULT>,
     closed: bool,
 }
@@ -1023,7 +1023,7 @@ impl Lanes {
         let lane = self.lanes.get_mut(&id)?;
         let (seq, Read { request, file, note }) = lane.reads.pop_front()?;
         let class = lane.class;
-        lane.running.insert(seq);
+        lane.running.insert(seq, request.address_destination());
         self.staged += staging;
         self.staging_peak = self.staging_peak.max(self.staged);
         let size = u64::from(request.destination_size.max(request.source_size)).max(1);
@@ -1102,7 +1102,7 @@ impl Lane {
             unsubmitted: Vec::new(),
             reads: VecDeque::new(),
             statuses: VecDeque::new(),
-            running: BTreeSet::new(),
+            running: BTreeMap::new(),
             failures: BTreeMap::new(),
             closed: false,
         }
@@ -1117,7 +1117,7 @@ impl Lane {
     fn flush(&mut self) {
         while let Some(&(seq, _)) = self.statuses.front() {
             let waiting = self.reads.front().map(|r| r.0);
-            if waiting.into_iter().chain(self.running.first().copied()).any(|s| s < seq) {
+            if waiting.into_iter().chain(self.running.first_key_value().map(|(&seq, _)| seq)).any(|s| s < seq) {
                 return;
             }
             let Some((_, status)) = self.statuses.pop_front() else {
@@ -1218,6 +1218,28 @@ struct Request {
     /// Matched by cancellation; the title leaves it 0.
     tag: u64,
     name: *const c_char,
+}
+
+impl Request {
+    fn address_destination(&self) -> Option<(usize, usize)> {
+        (self.options & PAGE_DESTINATION == 0 && !self.destination.is_null())
+            .then_some((self.destination as usize, self.destination_size as usize))
+    }
+}
+
+/// Whether an enqueued, submitted or running read still writes a pager range.
+pub fn destination_in_flight(at: usize, len: usize) -> bool {
+    let Some(scheduler) = scheduler() else { return false };
+    let end = at.saturating_add(len);
+    let meets = |dest: Option<(usize, usize)>| {
+        dest.is_some_and(|(start, len)| start < end && at < start.saturating_add(len))
+    };
+    scheduler.lock().lanes.values().any(|lane| {
+        lane.unsubmitted.iter().any(|command| {
+            matches!(command, Command::Read(read) if meets(read.request.address_destination()))
+        }) || lane.reads.iter().any(|(_, read)| meets(read.request.address_destination()))
+            || lane.running.values().any(|&dest| meets(dest))
+    })
 }
 
 // Request options.

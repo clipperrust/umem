@@ -3,6 +3,14 @@
 
 const MIB: u64 = 1 << 20;
 
+/// Keep the required mirror when admitting an optional second copy would
+/// cross the physical RAM or commit reserve. VODKA v0.7.0's RAM floor,
+/// applied here to second copies that themselves use system memory.
+pub fn can_add_host_mirror(headroom: Option<u64>, bytes: u64) -> bool {
+    const FLOOR: u64 = 1536 * MIB;
+    headroom.is_none_or(|free| free.saturating_sub(bytes) >= FLOOR)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Pressure {
     #[default]
@@ -310,6 +318,14 @@ pub fn select(entries: &[Entry], target: u64, local_to_trim: u64) -> Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_mirrors_keep_a_reserve_after_the_allocation() {
+        assert!(can_add_host_mirror(None, 256 * MIB));
+        assert!(can_add_host_mirror(Some(1792 * MIB), 256 * MIB));
+        assert!(!can_add_host_mirror(Some(1792 * MIB - 1), 256 * MIB));
+        assert!(!can_add_host_mirror(Some(1024 * MIB), u64::MAX));
+    }
 
     #[test]
     fn cache_heat_counts_distinct_seconds_and_decays() {

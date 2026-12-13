@@ -155,6 +155,8 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 static PROXY_PRESENT: AtomicBool = AtomicBool::new(false);
 static BEGAN: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static VRAM_PAUSED: AtomicBool = AtomicBool::new(false);
+static VRAM_WARNING: AtomicBool = AtomicBool::new(false);
 static SDK_PRESENTS: AtomicU64 = AtomicU64::new(0);
 static RENDERED_WITH_FG: AtomicU64 = AtomicU64::new(0);
 static TAGGED: AtomicU64 = AtomicU64::new(0);
@@ -246,7 +248,7 @@ pub(crate) fn enabled() -> bool {
 }
 
 pub(crate) fn capturing() -> bool {
-    enabled() && victory_core::live::dlss_frame_generation()
+    enabled() && !VRAM_PAUSED.load(Relaxed) && victory_core::live::dlss_frame_generation()
 }
 
 pub(crate) fn swap_chain(
@@ -330,6 +332,9 @@ fn make_chain(
             min_dimension: state.min_dimension,
             back_buffers: desc.BufferCount,
             on: false,
+            retained_by_sdk: false,
+            vram_check: None,
+            vram_warning: None,
             failed: false,
             occluded: false,
             history: None,
@@ -401,8 +406,11 @@ fn frame_generation_distinguishes_low_vram_from_errors() {
 
 fn note_low_vram(code: i32) {
     static WARNED: AtomicBool = AtomicBool::new(false);
-    if code == WARN_OUT_OF_VRAM && !WARNED.swap(true, Relaxed) {
-        tracing::warn!("Streamline reports low VRAM for DLSS Frame Generation");
+    if code == WARN_OUT_OF_VRAM {
+        VRAM_WARNING.store(true, Relaxed);
+        if !WARNED.swap(true, Relaxed) {
+            tracing::warn!("Streamline reports low VRAM for DLSS Frame Generation");
+        }
     }
 }
 
@@ -492,6 +500,9 @@ pub(crate) struct Session {
     min_dimension: u32,
     back_buffers: u32,
     on: bool,
+    retained_by_sdk: bool,
+    vram_check: Option<std::time::Instant>,
+    vram_warning: Option<std::time::Instant>,
     failed: bool,
     occluded: bool,
     history: Option<History>,
@@ -503,7 +514,8 @@ pub(crate) struct Session {
 
 impl Session {
     fn configure(&mut self, enabled: bool, size: [u32; 2], format: DXGI_FORMAT) -> bool {
-        if self.on == enabled {
+        let release = VRAM_PAUSED.load(Relaxed);
+        if self.on == enabled && (!release || !self.retained_by_sdk) {
             return true;
         }
         // SAFETY: zero initializes the SDK's optional numeric fields and null callback.
@@ -511,7 +523,10 @@ impl Session {
         options.base = OPTIONS;
         options.mode = u32::from(enabled);
         options.generated = self.generated;
-        options.flags = RETAIN_WHEN_OFF | DETECT_FULLSCREEN_MENU;
+        options.flags = DETECT_FULLSCREEN_MENU;
+        if !release {
+            options.flags |= RETAIN_WHEN_OFF;
+        }
         options.back_buffers = self.back_buffers;
         options.color_size = size;
         options.color_format = format.0 as u32;
@@ -525,6 +540,7 @@ impl Session {
         }
         note_low_vram(result);
         self.on = enabled;
+        self.retained_by_sdk = !release;
         ACTIVE.store(enabled, Relaxed);
         true
     }
@@ -552,6 +568,46 @@ impl Session {
         }
     }
 
+    fn vram_paused(&mut self) -> bool {
+        let paused = VRAM_PAUSED.load(Relaxed);
+        if VRAM_WARNING.swap(false, Relaxed) {
+            self.vram_warning = Some(std::time::Instant::now());
+            VRAM_PAUSED.store(true, Relaxed);
+            if !paused {
+                tracing::warn!("DLSS Frame Generation paused after a Streamline VRAM warning");
+            }
+            return true;
+        }
+        if self.vram_warning.is_some_and(|last| last.elapsed().as_secs() < 2) {
+            return true;
+        }
+        // Without DXGI readings, an SDK warning still pauses FG briefly.
+        let was_warned = self.vram_warning.take().is_some();
+        if was_warned {
+            self.vram_check = None;
+        }
+        if self.vram_check.is_some_and(|last| last.elapsed().as_millis() < 250) {
+            return paused;
+        }
+        self.vram_check = Some(std::time::Instant::now());
+        let budget = crate::host::made_host().and_then(|host| host.local_video_memory());
+        let next = if let Some((budget, used)) = budget {
+            crate::fg_projection::pause_for_video_memory(paused, budget, used)
+        } else {
+            paused && !was_warned
+        };
+        if next != paused {
+            VRAM_PAUSED.store(next, Relaxed);
+            tracing::info!(
+                budget_mib = ?budget.map(|(budget, _)| budget >> 20),
+                used_mib = ?budget.map(|(_, used)| used >> 20),
+                paused = next,
+                "DLSS Frame Generation video-memory protection"
+            );
+        }
+        next
+    }
+
     /// The copy list was submitted and its fence passed. Only enable FG for
     /// the current frame's complete, immutable snapshots.
     pub(crate) fn before_present(
@@ -564,6 +620,7 @@ impl Session {
         hudless: Option<Hudless>,
     ) -> bool {
         self.retained = None;
+        let vram_paused = self.vram_paused();
         let token = token(frame);
         if token.is_none() {
             MISSING_REFLEX.fetch_add(1, Relaxed);
@@ -580,7 +637,7 @@ impl Session {
         let window_changing =
             PAUSE_REQUESTED.swap(false, Acquire) || WINDOW_CHANGES.load(Acquire) != 0;
         let snapshots = inputs.zip(hudless).filter(|(inputs, hud)| {
-            !self.failed && !self.occluded && !window_changing
+            !self.failed && !self.occluded && !window_changing && !vram_paused
                 && victory_core::live::dlss_frame_generation()
                 && !victory_core::live::menu_open()
                 // SAFETY: the live engine window.

@@ -71,19 +71,27 @@ const HEAP_TILES: u32 = 1024;
 /// no heap could be had); uploads recorded again for such a level.
 pub(crate) static STATS: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
 
-/// Whether textures are made this way: the switch
-/// (`VICTORY_LEVELS_ON_DEMAND=1`; off by default), and a card that reads
-/// zeros from, and drops writes to, levels without memory (tiled resources
-/// tier 2).
+fn preference() -> Option<bool> {
+    static VALUE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| std::env::var_os("VICTORY_LEVELS_ON_DEMAND").map(|value| value == "1"))
+}
+
+/// Explicit global opt-in. Other textures can still use compact copies.
 pub(crate) fn wanted() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        if !std::env::var_os("VICTORY_LEVELS_ON_DEMAND").is_some_and(|v| v == "1") {
-            return false;
-        }
-        let Some(host) = host() else {
-            return false;
-        };
+    preference() == Some(true) && supported()
+}
+
+/// Select level-by-level residency for the pager's placed textures.
+pub(crate) fn wanted_for(at: usize) -> bool {
+    preference().unwrap_or_else(|| crate::streamed::pager_holds(at, at.saturating_add(1)))
+        && supported()
+}
+
+/// Tier 2 reads zeros from unmapped levels and drops writes to them.
+fn supported() -> bool {
+    let Some(host) = host() else { return false; };
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
         let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
         // SAFETY: a plain query into a struct of its own size.
         let asked = unsafe {
@@ -99,7 +107,7 @@ pub(crate) fn wanted() -> bool {
             tier,
             on,
             floor_kb = floor() >> 10,
-            "host copies of title textures take the card's memory level by level (VICTORY_LEVELS_ON_DEMAND=1)"
+            "level-by-level residency for placed textures"
         );
         on
     })

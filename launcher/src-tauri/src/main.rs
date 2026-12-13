@@ -285,6 +285,23 @@ async fn compare_gpu_waits(window: WebviewWindow, launcher: LauncherState<'_>) -
 }
 
 #[tauri::command]
+async fn clear_engine_cache(launcher: LauncherState<'_>) -> Result<usize, String> {
+    #[cfg(windows)]
+    {
+        let launcher = Arc::clone(launcher.inner());
+        tauri::async_runtime::spawn_blocking(move || launcher.clear_engine_cache())
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(message)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = launcher;
+        Err("Cache clearing is available in the Windows launcher.".into())
+    }
+}
+
+#[tauri::command]
 fn stop_action(launcher: LauncherState<'_>) {
     launcher.stop();
 }
@@ -360,6 +377,7 @@ fn main() {
             tester_suite,
             start_tester_run,
             stop_action,
+            clear_engine_cache,
             recent_log,
             open_logs,
             updates::update_status,

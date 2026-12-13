@@ -37,11 +37,15 @@ pub use victory_gpu::nvprofile;
 #[cfg(windows)]
 pub use victory_gpu::native;
 pub use victory_gpu::frames_begun;
+#[cfg(windows)]
+pub use victory_gpu::frames_presented;
 pub use victory_gpu::dxgi::use_display_mode;
 
 #[cfg(windows)]
 pub mod mapmouse;
 pub mod modules;
+#[cfg(any(windows, test))]
+pub mod pager;
 #[cfg(windows)]
 pub mod mousehook;
 mod registry;

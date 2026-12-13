@@ -25,7 +25,7 @@
             <div class="launch-art" aria-hidden="true"><canvas id="launch-art"></canvas></div>
             <div class="launch-copy">
               <div class="status" id="readiness" data-tone="neutral" role="status"><span class="status-dot"></span><span id="readiness-label">Checking setup</span></div>
-              <h1 id="headline">Play your game</h1>
+              <h1 id="headline">Play</h1>
               <p id="instructions">Choose the folder where you copied your game files.</p>
               <button class="primary" id="primary" type="button" disabled><span id="primary-icon" aria-hidden="true">→</span><span id="primary-label">Choose game folder</span></button>
             </div>
@@ -41,9 +41,9 @@
         </section>
 
         <aside class="tools" aria-labelledby="tools-title">
-          <h2 id="tools-title">Quick settings</h2>
+          <h2 id="tools-title">Play setup</h2>
           <label class="setting play-preset">
-            <span>Play preset</span>
+            <span>Graphics preset</span>
             <select id="play-profile" aria-describedby="play-profile-note play-profile-hardware" disabled>
               <option value="custom">Custom settings</option>
               <option value="automatic">Automatic (recommended)</option>
@@ -62,23 +62,24 @@
               <option value="exact">Borderless fullscreen</option>
               <option value="composed">Borderless (composed flip test)</option>
             </select>
-            <small>Applies the next time you play. Press Alt+Enter to switch in-game.</small>
           </label>
-          <label class="quick-option">
-            <span class="setting-icon memory-icon" aria-hidden="true"></span>
-            <span><strong>Use less memory</strong><small id="quick-memory-note">For PCs with 16 GB of RAM. Some textures may load later.</small></span>
-            <input id="quick-memory" type="checkbox" role="switch" disabled>
-          </label>
-          <label class="quick-option">
-            <span class="setting-icon keyboard-icon" aria-hidden="true"></span>
-            <span><strong>Keyboard and mouse</strong><small>Ignore controllers. Click inside the game window to capture the mouse.</small></span>
-            <input id="quick-input" type="checkbox" role="switch" disabled>
-          </label>
-          <p class="quick-note">Quick settings save automatically.</p>
-          <div class="quick-links">
-            <button class="quiet" id="quick-display" type="button">Display settings</button>
-            <button class="quiet" id="quick-controls" type="button">Control settings</button>
-          </div>
+          <details class="quick-more">
+            <summary>More play options</summary>
+            <label class="quick-option">
+              <span class="setting-icon memory-icon" aria-hidden="true"></span>
+              <span><strong>Use less memory</strong><small id="quick-memory-note">For PCs with 16 GB of RAM. Some textures may load later.</small></span>
+              <input id="quick-memory" type="checkbox" role="switch" disabled>
+            </label>
+            <label class="quick-option">
+              <span class="setting-icon keyboard-icon" aria-hidden="true"></span>
+              <span><strong>Keyboard and mouse only</strong><small>Ignores controllers. Click the game window to capture the mouse.</small></span>
+              <input id="quick-input" type="checkbox" role="switch" disabled>
+            </label>
+            <div class="quick-links">
+              <button class="quiet" id="quick-display" type="button">Display settings</button>
+              <button class="quiet" id="quick-controls" type="button">Control settings</button>
+            </div>
+          </details>
           <p class="preview-note" id="preview-note" hidden>Choose a folder and try the settings here. The game runs on Windows.</p>
         </aside>
       </div>
@@ -126,9 +127,9 @@
             <span><strong>Prepare graphics</strong><small id="home-prepare-note">Choose a game folder first.</small></span>
             <span class="shortcut-arrow" aria-hidden="true">→</span>
           </button>
-          <button class="shortcut" id="tester-suite" type="button" aria-haspopup="dialog" disabled>
+          <button class="shortcut" id="home-logs" type="button" disabled>
             <span class="shortcut-icon test-icon" aria-hidden="true"></span>
-            <span><strong>Tester runs</strong><small>Start with a preset for startup, performance, or stability.</small></span>
+            <span><strong>Game logs</strong><small>Open the logs saved every time you play.</small></span>
             <span class="shortcut-arrow" aria-hidden="true">→</span>
           </button>
           <a class="shortcut" href="./guide.html">
@@ -142,6 +143,7 @@
       <section class="technical-tools" id="technical-tools" aria-labelledby="technical-title" hidden>
         <h2 id="technical-title">Advanced tools</h2>
         <div class="technical-grid">
+          <div class="setting tool-setting"><button class="quiet" id="tester-suite" type="button" aria-haspopup="dialog" disabled>Tester runs</button><small>Compare optional presets for performance and stability.</small></div>
           <div class="setting tool-setting"><button class="quiet" id="advanced-test" type="button" disabled>Record a detailed test</button><small>Run the game with extra graphics and memory logging.</small></div>
           <div class="setting tool-setting"><button class="quiet" id="advanced-memory-test" type="button" disabled>Record a memory test</button><small>Measure memory use, Windows paging, and frame times.</small></div>
           <div class="setting tool-setting"><button class="quiet" id="advanced-logs" type="button" disabled>Open all session folders</button><small>Find the logs from previous games and tests.</small></div>
@@ -206,13 +208,14 @@
     </dialog>
 
     <dialog id="help-dialog" aria-labelledby="help-title">
-      <header class="settings-heading"><h2 id="help-title">Help &amp; tests</h2></header>
+      <header class="settings-heading"><h2 id="help-title">Help</h2></header>
       <div class="help-options">
         <div class="help-option"><button class="quiet" id="safe-play" type="button" disabled>Try safer settings</button><p>If the game crashes or opens to a blank screen, try one run in Series S with conservative graphics settings.</p></div>
         <div class="help-option"><button class="quiet" id="prepare" type="button" disabled>Prepare graphics</button><p id="prepare-note">Do this before playing if the game stutters while loading new areas. It may take several minutes.</p></div>
         <div class="help-option"><button class="quiet" id="prepare-all" type="button" disabled>Prepare all recorded pipelines</button><p>After a first run, build every saved graphics pipeline for this PC before playing again. This can take a long time and use extra disk space. You can stop and resume.</p></div>
-        <div class="help-option"><button class="quiet" id="memory-test" type="button" disabled>Record a play test</button><p>Play for about ten minutes and quit from the game menu. The report includes memory use and frame timing.</p></div>
+        <div class="help-option"><button class="quiet" id="rendering-check" type="button" disabled>Check rendering</button><p>If objects are missing or look wrong, repeat the same scene with DirectX diagnostics, then save the report.</p></div>
         <div class="help-option"><button class="quiet" id="fix-nvidia" type="button">Fix NVIDIA crashes</button><p>For NVIDIA cards. If the game closes with error 0x887A0005 or 0x887A0006, this gives the driver more room for the game's graphics. Windows asks for administrator rights once.</p></div>
+        <div class="help-option"><button class="quiet" id="clear-engine-cache" type="button" disabled>Clear graphics cache</button><p>Removes prepared shaders, pipelines, and other engine cache files. They rebuild when you prepare graphics or play.</p></div>
         <div class="help-option"><button class="quiet" id="help-report" type="button" disabled>Save latest report</button><p>Save one text file to send to whoever is helping you. It may contain local file paths.</p></div>
         <div class="help-option"><button class="quiet" id="help-updates" type="button" aria-haspopup="dialog">Updates</button><p>Check the installed version or open Windows downloads.</p></div>
       </div>
@@ -255,19 +258,31 @@
 
     <dialog id="settings" aria-labelledby="settings-title">
       <form id="settings-form">
-        <header class="settings-heading"><h2 id="settings-title">Settings</h2><p id="preset-settings-note" hidden>Choose Custom settings on the home screen to use these graphics and memory settings during play.</p></header>
+        <header class="settings-heading">
+          <h2 id="settings-title">Settings</h2>
+          <div id="preset-settings-note" hidden>
+            <p>Your graphics preset chooses quality and memory settings.</p>
+            <button class="quiet" id="use-custom-settings" type="button">Use custom graphics</button>
+          </div>
+        </header>
         <div class="settings-navigation">
           <label class="setting search-field"><span>Find a setting</span><input type="search" id="settings-search" placeholder="Try DLSS, memory, or controller" autocomplete="off"></label>
           <nav class="section-nav" aria-label="Settings categories">
-            <button type="button" data-section="all" aria-pressed="true">All</button>
-            <button type="button" data-section="graphics" aria-pressed="false">Graphics</button>
+            <button type="button" data-section="basics" aria-pressed="true">Basics</button>
             <button type="button" data-section="display" aria-pressed="false">Display</button>
-            <button type="button" data-section="upscaling" aria-pressed="false">Upscaling &amp; frame gen</button>
-            <button type="button" data-section="memory" aria-pressed="false">Performance &amp; memory</button>
             <button type="button" data-section="controls" aria-pressed="false">Controls</button>
-            <button type="button" data-section="diagnostics" aria-pressed="false">Diagnostics</button>
-            <button type="button" data-section="testing" aria-pressed="false">Testing tools</button>
           </nav>
+          <details class="settings-more">
+            <summary>Advanced categories</summary>
+            <nav class="section-nav" aria-label="Advanced settings categories">
+              <button type="button" data-section="graphics" aria-pressed="false">Graphics</button>
+              <button type="button" data-section="upscaling" aria-pressed="false">Upscaling &amp; frame gen</button>
+              <button type="button" data-section="memory" aria-pressed="false">Performance &amp; memory</button>
+              <button type="button" data-section="diagnostics" aria-pressed="false">Diagnostics</button>
+              <button type="button" data-section="testing" aria-pressed="false">Testing tools</button>
+              <button type="button" data-section="all" aria-pressed="false">All settings</button>
+            </nav>
+          </details>
           <p class="filter-results" id="settings-results" role="status" hidden></p>
         </div>
         <div class="settings-body">
@@ -338,7 +353,7 @@
           <label class="setting check"><input type="checkbox" name="umemOwnership"><span><strong>Trace shared memory (test only)</strong><small>Samples how the game uses shared memory and when the graphics card finishes with it. Use this for a separate play test.</small></span></label>
           <label class="setting check"><input type="checkbox" name="uploadFeedCheck"><span><strong>Check upload memory (test only)</strong><small>Checks whether data prepared for the GPU matches what the game wrote. Save the report after the test.</small></span></label>
           <label class="setting check"><input type="checkbox" name="uploadFeedLive"><span><strong>Live upload feed (experimental)</strong><small>Uses verified data captured when the game closes a command list to feed one graphics upload arena. Leave off for routine play until you compare a test run.</small></span></label>
-          <label class="setting check"><input type="checkbox" name="gpuOnlyIndirectBudget"><span><strong>Keep draw counters on the GPU (experimental)</strong><small>Keeps the safety counters for GPU-generated draws on the graphics card and skips copying their statistics to the CPU.</small></span></label>
+          <label class="setting check"><input type="checkbox" name="gpuOnlyIndirectBudget"><span><strong>Keep draw counters on the GPU</strong><small>On with Recommended performance. Enable here to use it with other performance settings.</small></span></label>
           <label class="setting"><span>Read-only GPU memory</span><select name="gpuReadOnly"><option value="off">Off</option><option value="verify">Verify (first test)</option><option value="optimize">Optimize (experimental)</option></select><small>Verify checks whether the game writes to memory it marked read-only and records the result in the session log. Optimize skips those memory checks to reduce graphics work. Safe mode turns this setting off.</small></label>
         </div></fieldset>
         <fieldset data-category="controls"><legend>Controls</legend><div class="settings-grid">

@@ -85,9 +85,40 @@ impl std::fmt::Debug for Shader {
 /// Every container seen, by full content hash.
 static SHADERS: Mutex<Option<HashMap<[u8; 32], Arc<Shader>>>> = Mutex::new(None);
 
-/// For the memory lines: containers kept and their bytes, translations
-/// kept and the bytes of their host code. None of them is ever let go.
+/// For the memory lines: containers, their bytes, translations and their code.
 static KEPT: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// Release shaders held only by the lookup map. Pipelines and in-flight work
+/// retain their own references. A later request can open the disk entry again.
+#[cfg(windows)]
+pub(crate) fn trim_unreferenced_shaders() -> (usize, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let Ok(mut lock) = SHADERS.try_lock() else { return (0, 0) };
+    let Some(map) = lock.as_mut() else { return (0, 0) };
+    let mut retired = Vec::new();
+    map.retain(|_, shader| {
+        if Arc::strong_count(shader) == 1 {
+            retired.push(Arc::clone(shader));
+            return false;
+        }
+        true
+    });
+    drop(lock);
+    let mut bytes = 0;
+    for s in &retired {
+        let raw = s.container.len() as u64;
+        KEPT[0].fetch_sub(1, Relaxed);
+        KEPT[1].fetch_sub(raw, Relaxed);
+        bytes += raw;
+        for t in [s.translated.get(), s.translated_es.get()].into_iter().flatten().flatten() {
+            let len = t.host.dxil.len() as u64;
+            KEPT[2].fetch_sub(1, Relaxed);
+            KEPT[3].fetch_sub(len, Relaxed);
+            bytes += len;
+        }
+    }
+    (retired.len(), bytes)
+}
 
 /// What the shader table and the pipeline library keep in memory:
 /// containers and their bytes, translations and their bytes, the bytes of
@@ -217,6 +248,27 @@ impl Shader {
         };
         MADE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(key, made.clone());
         made
+    }
+
+    /// The other mesh count mode using the same bindings and resource
+    /// tracking metadata. Cached separately from normal shader translations.
+    pub(crate) fn alternate_mesh_counts(&self) -> Option<Vec<u8>> {
+        use victory_shader::emit::{MESH_OUTPUT_LIMIT, mesh_output_size, translate_mesh_alternate_counts};
+        let original = &self.translated()?.host;
+        if mesh_output_size(&original.dxil)? > MESH_OUTPUT_LIMIT {
+            return None;
+        }
+        let key = format!("alternate counts {}", self.hash);
+        let bytes = crate::shader_cache::mesh_cut(key.as_bytes(), || -> Result<_, std::convert::Infallible> {
+            let Ok(mut candidate) = translate_mesh_alternate_counts(&self.container) else {
+                return Ok(Vec::new());
+            };
+            let dxil = std::mem::take(&mut candidate.dxil);
+            // HostShader equality includes all bind and resource metadata.
+            candidate.dxil.clone_from(&original.dxil);
+            Ok(if &candidate == original && dxil != original.dxil { dxil } else { Vec::new() })
+        }).ok()?;
+        (!bytes.is_empty()).then_some(bytes)
     }
 
     /// [`Self::translated`], or with `es` a vertex shader's translation as

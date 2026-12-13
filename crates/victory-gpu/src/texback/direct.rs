@@ -96,6 +96,7 @@ impl Drop for Mapping {
 
 struct Reader {
     size: u64,
+    water_address: Option<usize>,
     generation: u64,
     latest: Option<((u64, usize), Arc<Mapping>)>,
     maps: usize,
@@ -108,6 +109,7 @@ impl Reader {
     fn new(size: u64) -> Self {
         Self {
             size,
+            water_address: None,
             generation: next_generation(),
             latest: None,
             maps: 0,
@@ -119,7 +121,7 @@ impl Reader {
 
     fn pin_latest(&mut self) -> Option<usize> {
         let (_, latest) = self.latest.as_ref()?;
-        if !latest.ticket.valid.load(Ordering::Acquire) {
+        if !latest.ticket.live() {
             return None;
         }
         if !self.pinned.iter().any(|pin| Arc::ptr_eq(pin, latest)) {
@@ -145,13 +147,19 @@ fn readers() -> MutexGuard<'static, HashMap<usize, Reader>> {
 }
 
 pub(super) fn generation(owner: usize) -> Option<u64> {
-    if !ON.load(Ordering::Acquire) {
+    if !ON.load(Ordering::Acquire) && !WATER.load(Ordering::Acquire) {
         return None;
     }
     readers()
         .get(&owner)
-        .filter(|reader| reader.reading)
+        .filter(|reader| reader.reading || reader.water_address.is_some())
         .map(|reader| reader.generation)
+}
+
+pub(super) fn requested(owner: usize) -> bool {
+    // Registered water textures already match the ordinary readback kinds.
+    // The broader Map feature is the only reason to look up other textures.
+    ON.load(Ordering::Acquire) && generation(owner).is_some()
 }
 
 /// The matched build passes its texture lock as Map's output. Verify the
@@ -170,7 +178,7 @@ fn read_lock(owner: This, out: *mut *mut u8) -> bool {
         && usize::from_le_bytes(pointer) == owner as usize
 }
 
-fn linear_size(owner: This) -> Option<u64> {
+fn linear_mapping(owner: This) -> Option<(u64, usize)> {
     if crate::resource::title_fills(owner) {
         return None;
     }
@@ -181,16 +189,65 @@ fn linear_size(owner: This) -> Option<u64> {
         .checked_mul(layout.desc.element_bytes)?
         .checked_next_multiple_of(256)?;
     (at != 0 && layout.size <= MAX_BYTES && layout.matches_linear_readback(pitch, mip.height))
-        .then_some(layout.size)
+        .then_some((layout.size, at))
+}
+
+// The query item's matched call site reads the returned address immediately.
+// Keep its completed resource mapping alive through that use. Other water
+// views still have their original title pointers and use the mirrored copy.
+static WATER: AtomicBool = AtomicBool::new(false);
+static WATER_READS: AtomicU64 = AtomicU64::new(0);
+
+/// A completed water query mapping held for the duration of its CPU read.
+pub struct WaterQueryRead(Arc<Mapping>);
+
+impl WaterQueryRead {
+    pub fn address(&self) -> usize {
+        self.0.address
+    }
+}
+
+pub fn register_water_query(owner: usize) {
+    let resource = owner as This;
+    if !crate::resource::is_resource(resource) || !super::legacy_wanted(resource) {
+        return;
+    }
+    let Some((size, at)) = linear_mapping(resource) else { return; };
+    let mut readers = readers();
+    if readers.len() >= TARGETS && !readers.contains_key(&owner) {
+        return;
+    }
+    let reader = readers.entry(owner).or_insert_with(|| Reader::new(size));
+    if reader.size == size {
+        reader.water_address = Some(at);
+    }
+    WATER.store(true, Ordering::Release);
+}
+
+pub fn water_query_read(owner: usize, title_address: usize) -> Option<WaterQueryRead> {
+    if !WATER.load(Ordering::Acquire) {
+        return None;
+    }
+    let readers = readers();
+    let reader = readers.get(&owner)?;
+    if reader.water_address != Some(title_address) {
+        return None;
+    }
+    let (_, latest) = reader.latest.as_ref()?;
+    if !latest.ticket.live() || latest.ticket.at != title_address {
+        return None;
+    }
+    WATER_READS.fetch_add(1, Ordering::Relaxed);
+    Some(WaterQueryRead(latest.clone()))
 }
 
 pub(crate) fn register(owner: This) {
     if ON.load(Ordering::Acquire)
-        && let Some(size) = linear_size(owner)
+        && let Some((size, _)) = linear_mapping(owner)
     {
         let mut readers = readers();
         if readers.len() < TARGETS {
-            readers.insert(owner as usize, Reader::new(size));
+            readers.entry(owner as usize).or_insert_with(|| Reader::new(size));
         }
     }
 }
@@ -263,7 +320,7 @@ pub(crate) fn unmap(owner: This, subresource: u32) {
 }
 
 pub(super) fn released(owner: usize) {
-    if ON.load(Ordering::Acquire) {
+    if ON.load(Ordering::Acquire) || WATER.load(Ordering::Acquire) {
         let retired = readers().remove(&owner);
         drop(retired);
     }
@@ -288,9 +345,9 @@ pub(super) fn land(back: &Back, generation: u64, order: (u64, usize)) {
     }
     let mut readers = readers();
     if let Some(reader) = readers.get_mut(&back.ticket.owner)
-        && reader.reading
+        && (reader.reading || reader.water_address.is_some())
         && reader.generation == generation
-        && back.ticket.valid.load(Ordering::Acquire)
+        && back.ticket.live()
         && reader
             .latest
             .as_ref()
@@ -316,12 +373,13 @@ pub(super) fn declined(owner: usize, generation: u64) {
 }
 
 pub(super) fn report() {
-    if ON.load(Ordering::Acquire) {
+    if ON.load(Ordering::Acquire) || WATER.load(Ordering::Acquire) {
         let published = PUBLISHED.swap(0, Ordering::Relaxed);
         let direct = DIRECT.swap(0, Ordering::Relaxed);
         let missed = MISSED.swap(0, Ordering::Relaxed);
-        if published != 0 || direct != 0 || missed != 0 {
-            tracing::info!(published, direct, missed, "direct texture readback window");
+        let water_reads = WATER_READS.swap(0, Ordering::Relaxed);
+        if published != 0 || direct != 0 || missed != 0 || water_reads != 0 {
+            tracing::info!(published, direct, missed, water_reads, "direct texture readback window");
         }
     }
 }

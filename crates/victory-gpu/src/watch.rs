@@ -1205,6 +1205,33 @@ pub(crate) fn wrote(at: usize, len: usize) {
     }
 }
 
+/// A verified CPU producer finished writing a live graphics heap range.
+/// Add those pages without consuming the kernel watch for other writers.
+pub(crate) fn frame_heap_written(spans: &[(usize, usize)]) {
+    if spans.is_empty() {
+        return;
+    }
+    let aliases: Vec<_> = spans.iter().flat_map(|&(at, end)| elsewhere(at, end - at)).collect();
+    let mut j = journal_mut();
+    let now = next_asking();
+    if j.kept {
+        j.ahead_asked = now;
+    }
+    for &(at, end) in spans {
+        for page in at / PAGE..end.div_ceil(PAGE) {
+            let first = at.saturating_sub(page * PAGE) / KERNEL_PAGE;
+            let last = (end.min((page + 1) * PAGE) - page * PAGE).div_ceil(KERNEL_PAGE);
+            let bits = (((1u32 << last) - 1) ^ ((1u32 << first) - 1)) as u16;
+            j.notes.note(page, bits, now);
+        }
+    }
+    for (_, others) in aliases {
+        for other in others {
+            j.notes.note(other / PAGE, WHOLE, now);
+        }
+    }
+}
+
 /// The blocks of `[at, at + len)` whose pages the title shows at other
 /// addresses too, and there.
 fn elsewhere(at: usize, len: usize) -> Vec<(usize, Vec<usize>)> {

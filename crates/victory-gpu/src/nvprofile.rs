@@ -77,7 +77,7 @@ fn interface() -> Result<Query, String> {
 }
 
 /// Whether this process runs under Wine (ntdll has `wine_get_version`).
-fn on_wine() -> bool {
+pub(crate) fn on_wine() -> bool {
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     let name: Vec<u16> = "ntdll.dll\0".encode_utf16().collect();
     // SAFETY: a terminated name; ntdll is loaded in every process.

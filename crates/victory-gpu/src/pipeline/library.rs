@@ -214,6 +214,10 @@ impl Blob {
         if next.exists() && std::fs::rename(&next, &path).is_err() {
             tracing::warn!("the host pipeline library saved last could not take the old one's place");
         }
+        if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > (LIBRARY_MAX + LIBRARY_TRAILER) as u64) {
+            tracing::warn!(path = %path.display(), "pipeline cache: oversized library ignored");
+            return Blob::None;
+        }
         if mapped()
             && let Some(file) = Mapped::open(&path)
         {
@@ -434,6 +438,26 @@ fn one_call() -> Option<MutexGuard<'static, ()>> {
 }
 
 const LIBRARY_FILE: &str = "host-pipelines.bin";
+const LIBRARY_MAX: usize = 1536 << 20;
+const LIBRARY_TAG: &[u8; 8] = b"VPSOHASH";
+const LIBRARY_TRAILER: usize = 40;
+
+fn library_payload(bytes: &[u8]) -> Option<&[u8]> {
+    if let Some(payload_len) = bytes.len().checked_sub(LIBRARY_TRAILER)
+        && bytes.get(payload_len..payload_len + 8) == Some(LIBRARY_TAG)
+    {
+        let (payload, trailer) = bytes.split_at(payload_len);
+        return (blake3::hash(payload).as_bytes() == &trailer[8..]).then_some(payload);
+    }
+    // Host D3D12 validates legacy driver libraries at CreatePipelineLibrary.
+    Some(bytes)
+}
+
+fn seal_library(bytes: &mut [u8], size: usize) {
+    let (payload, trailer) = bytes.split_at_mut(size);
+    trailer[..8].copy_from_slice(LIBRARY_TAG);
+    trailer[8..].copy_from_slice(blake3::hash(payload).as_bytes());
+}
 /// A saved library that could not replace [`LIBRARY_FILE`] while this run
 /// had it mapped (a system that refuses to replace a mapped file): the next
 /// start renames it over the library first ([`Blob::of`]).
@@ -467,10 +491,14 @@ fn open(device: &ID3D12Device1, blob: Blob) -> Option<Library> {
             device.CreatePipelineLibrary::<ID3D12PipelineLibrary>(bytes)?.cast()
         }
     };
-    if !blob.bytes().is_empty() {
-        match make(blob.bytes()) {
+    let payload = library_payload(blob.bytes());
+    if payload.is_none() {
+        tracing::warn!("pipeline cache: corrupt library ignored");
+    }
+    if let Some(payload) = payload.filter(|bytes| !bytes.is_empty()) {
+        match make(payload) {
             Ok(library) => {
-                let bytes = blob.bytes().len();
+                let bytes = payload.len();
                 BLOB.store(bytes as u64, Ordering::Relaxed);
                 tracing::info!(bytes, mapped = matches!(blob, Blob::Mapped(_)), "host pipeline library loaded");
                 if let Blob::Mapped(file) = &blob {
@@ -716,16 +744,23 @@ fn save_on_exit() -> bool {
 /// through a buffer where the file cannot be mapped (and with
 /// `VICTORY_LIBRARY_MAP=0`).
 fn serialise(library: &ID3D12PipelineLibrary1, tmp: &std::path::Path, size: usize) -> std::io::Result<()> {
+    if size > LIBRARY_MAX {
+        return Err(std::io::Error::other("pipeline cache size limit reached"));
+    }
     let failed = |e: windows::core::Error| std::io::Error::other(e.to_string());
     if mapped()
-        && let Some(mut file) = Mapped::create(tmp, size)
+        && let Some(mut file) = Mapped::create(tmp, size + LIBRARY_TRAILER)
     {
+        let bytes = file.bytes_mut();
         // SAFETY: a buffer of the size the library asks for.
-        return unsafe { library.Serialize(file.bytes_mut()) }.map_err(failed);
+        unsafe { library.Serialize(&mut bytes[..size]) }.map_err(failed)?;
+        seal_library(bytes, size);
+        return Ok(());
     }
-    let mut bytes = vec![0u8; size];
+    let mut bytes = vec![0u8; size + LIBRARY_TRAILER];
     // SAFETY: a buffer of the size the library asks for.
-    unsafe { library.Serialize(&mut bytes) }.map_err(failed)?;
+    unsafe { library.Serialize(&mut bytes[..size]) }.map_err(failed)?;
+    seal_library(&mut bytes, size);
     std::fs::write(tmp, &bytes)
 }
 
@@ -900,6 +935,17 @@ pub(super) fn save_drawn() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn persisted_pipeline_library_checks_its_payload_hash() {
+        let mut bytes = vec![0; 8 + LIBRARY_TRAILER];
+        bytes[..8].copy_from_slice(b"pipeline");
+        seal_library(&mut bytes, 8);
+        assert_eq!(library_payload(&bytes), Some(b"pipeline".as_slice()));
+        bytes[1] ^= 1;
+        assert!(library_payload(&bytes).is_none());
+        assert_eq!(library_payload(b"legacy"), Some(b"legacy".as_slice()));
+    }
 
     #[test]
     fn names_change_with_what_goes_into_the_pipeline() {

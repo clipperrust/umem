@@ -156,11 +156,7 @@ fn summary(list: &HostList) -> Summary {
         }
     }
     s.writes.extend(d.writes.iter().map(|&(at, _, len)| (at, at.saturating_add(len))));
-    for &(_, at, [row, rows, pitch]) in &d.backs {
-        if row > 0 && rows > 0 {
-            s.writes.push((at, at.saturating_add((rows - 1).saturating_mul(pitch).saturating_add(row))));
-        }
-    }
+    s.writes.extend(d.backs.iter().map(|back| (back.destination, back.end)));
     s.writes.extend(d.in_place_writes.iter().copied());
     s.backs = !d.back_wanted.is_empty() || !d.texture_backs.is_empty();
     s

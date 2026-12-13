@@ -73,8 +73,8 @@ impl TestRun {
             panel: saved.panel,
             performance_overlay: saved.performance_overlay.clone(),
             borderless_mode: saved.borderless_mode.clone(),
-            // Each test turns on its own changes over a plain baseline.
-            performance: "off".into(),
+            // Each test applies its changes on top of the shared launch defaults.
+            performance: "safe".into(),
             ..Options::default()
         };
         let mut values = serde_json::to_value(baseline)?;
@@ -304,6 +304,9 @@ mod tests {
         };
         assert_eq!(environment("01-startup")["VICTORY_LOW_MEMORY"], "1");
         let baseline = environment("02-baseline");
+        for key in ["VICTORY_SEND_AS_PREPARED", "VICTORY_MESH_EXACT", "VICTORY_PIPELINE_SAVE_ON_EXIT", "VICTORY_DRIVER_CACHE_TRIM"] {
+            assert_eq!(baseline[key], "1");
+        }
         for (id, switches) in [
             (
                 "less-cpu-work",
@@ -319,7 +322,10 @@ mod tests {
         ] {
             let mut candidate = environment(id);
             for switch in switches {
-                assert_eq!(candidate.remove(*switch).as_deref(), Some("1"), "{id} {switch}");
+                assert_eq!(candidate.get(*switch).map(String::as_str), Some("1"), "{id} {switch}");
+                if !baseline.contains_key(*switch) {
+                    candidate.remove(*switch);
+                }
             }
             if id == "less-cpu-work" {
                 // Its two launcher options.

@@ -33,9 +33,14 @@ const groups = [...settingsBody.querySelectorAll("[data-category]")].map((field)
     text: row.textContent.toLowerCase(),
   })),
 }));
-let section = "all";
+let section = "basics";
+const basicSettings = new Set([
+  "console", "output", "borderlessMode", "frameRate", "performanceOverlay",
+  "fsr", "frameGeneration", "keyboardMouse", "promptStyle",
+]);
 const actionNames = {
-  play: "Game session", test: "Detailed test", memoryTest: "Play test", prepare: "Preparing graphics",
+  play: "Game session", renderingCheck: "Rendering check", test: "Detailed test",
+  memoryTest: "Play test", prepare: "Preparing graphics",
   prepareAll: "Preparing all recorded pipelines",
   memoryLearn: "Memory comparison · Learning", memoryApply: "Memory comparison · Applying",
   pipelineImport: "Pipeline import", pipelineExport: "Pipeline export",
@@ -97,7 +102,7 @@ function render() {
   if (snapshot && !available) {
     label = "Desktop preview";
     instructions = gameFolder
-      ? "Your folder is saved. You can try the switches and open Help & tests."
+      ? "Your folder is saved. You can try the play settings and open Help."
       : "Choose any folder to try the folder picker.";
     if (gameFolder) {
       button = "Change game folder";
@@ -126,7 +131,7 @@ function render() {
     label = snapshot.engineReady ? "Game folder connected" : "Installation needs repair";
     tone = snapshot.engineReady ? "ready" : "attention";
     instructions = snapshot.engineReady
-      ? "Press Play to open the game. The first launch may take a few minutes."
+      ? "Press Play to open the game. The launcher saves a log each time."
       : "Run umemVI Setup again to restore the missing game launcher files.";
     button = "Play";
     symbol = "▶";
@@ -178,7 +183,7 @@ function render() {
     : "Build shaders before you play.");
   byId("advanced-test").disabled = !canRun;
   byId("test").disabled = !canRun || settingsDirty;
-  byId("memory-test").disabled = byId("advanced-memory-test").disabled = !canRun;
+  byId("advanced-memory-test").disabled = byId("rendering-check").disabled = !canRun;
   byId("safe-play").disabled = !canRun;
   byId("tester-suite").disabled = !snapshot || active || pending;
   const test = testerCases.get(testerSelect.value);
@@ -194,7 +199,7 @@ function render() {
     : !snapshot.engineReady ? "Install the Windows engine before starting a test."
     : needsLearning ? "Finish Learn a memory plan in Tester runs first."
     : active ? "A session is already running." : "");
-  byId("all-logs").disabled = byId("advanced-logs").disabled = !available;
+  byId("all-logs").disabled = byId("advanced-logs").disabled = byId("home-logs").disabled = !available;
   byId("advanced").disabled = !snapshot || active || pending || Boolean(update?.blocking_launch);
   byId("quick-display").disabled = byId("quick-controls").disabled = byId("advanced").disabled;
   byId("help").disabled = !snapshot || pending;
@@ -211,6 +216,7 @@ function render() {
   hardwareLabel.hidden = !profile?.hardware;
   setText(hardwareLabel, profile?.hardware ?? "");
   byId("preset-settings-note").hidden = !managed;
+  byId("use-custom-settings").disabled = pending;
   quickMemory.checked = managed
     ? Boolean(profile?.lowMemory ?? (selectedProfile === "lowMemory"))
     : Boolean(quickDraft?.lowMemory ?? snapshot?.lowMemory);
@@ -224,6 +230,7 @@ function render() {
     ? "Managed by the play preset."
     : "For PCs with 16 GB of RAM. Some textures may load later.");
   byId("help-report").disabled = !snapshot?.reportReady || pending;
+  byId("clear-engine-cache").disabled = !engineAvailable;
   for (const id of ["memory-learn", "memory-apply", "pipeline-import", "pipeline-export"]) {
     byId(id).disabled = !canRun || settingsDirty;
   }
@@ -236,7 +243,8 @@ function render() {
 
   const session = byId("session");
   renderPreparation(snapshot?.run?.preparation);
-  session.hidden = !snapshot?.run && !snapshot?.sequence;
+  session.hidden = !snapshot?.run && !snapshot?.sequence && !snapshot?.reportReady;
+  details.hidden = !snapshot?.run;
   const continueComparison = byId("continue-comparison");
   continueComparison.hidden = !snapshot?.comparisonReady || snapshot.run?.action !== "memoryLearn";
   continueComparison.disabled = !canRun;
@@ -245,7 +253,7 @@ function render() {
     session.dataset.outcome = outcome || "running";
     byId("session-title").textContent = snapshot.run.testTitle || actionNames[action];
     const message = outcome === "failed"
-      ? stage || "This session ended unexpectedly. Save a report or open Help & tests."
+      ? stage || "This session ended unexpectedly. Save a report or open Help."
       : outcome === "complete" && action === "memoryTest"
       ? "Test finished. Save the report and send it to the person helping you."
       : stage;
@@ -254,9 +262,13 @@ function render() {
     checkpointLabel.hidden = !checkpoint;
     const checkpointMessage = checkpoint ? `Last startup checkpoint · ${checkpoint}` : "";
     if (checkpointLabel.textContent !== checkpointMessage) checkpointLabel.textContent = checkpointMessage;
-    byId("save-report").hidden = !snapshot.reportReady;
-    byId("save-report").disabled = pending;
+  } else {
+    setText(byId("session-title"), "Last session");
+    setText(byId("session-status"), "A report is ready to save.");
+    byId("session-checkpoint").hidden = true;
   }
+  byId("save-report").hidden = !snapshot?.reportReady;
+  byId("save-report").disabled = pending;
 }
 
 function renderPreparation(preparation) {
@@ -581,10 +593,13 @@ function filterSettings() {
   const terms = searchTerms(settingsSearch.value);
   let matches = 0;
   for (const { field, rows } of groups) {
-    const inSection = section === "all" || field.dataset.category === section;
+    const inSection = terms.length > 0 || section === "basics" || section === "all"
+      || field.dataset.category === section;
     let visible = 0;
     for (const { row, text } of rows) {
-      const matchesRow = matchesSearch(text, terms);
+      const matchesRow = terms.length > 0
+        ? matchesSearch(text, terms)
+        : section !== "basics" || basicSettings.has(row.querySelector("[name]")?.name);
       row.toggleAttribute("data-filtered", !matchesRow);
       if (matchesRow && !row.hidden) visible++;
     }
@@ -592,13 +607,13 @@ function filterSettings() {
     if (inSection) matches += visible;
   }
   for (const button of sectionButtons) {
-    button.setAttribute("aria-pressed", String(button.dataset.section === section));
+    button.setAttribute("aria-pressed", String(terms.length === 0 && button.dataset.section === section));
   }
-  byId("settings-reset").hidden = !groups.some(({ field }) =>
+  byId("settings-reset").hidden = terms.length > 0 || !groups.some(({ field }) =>
     field.dataset.category === section && field.querySelector("[name]"));
   const result = byId("settings-results");
   result.hidden = terms.length === 0;
-  setText(result, matches === 0 ? "No matching settings in this category."
+  setText(result, matches === 0 ? "No matching settings."
     : `${matches} matching ${matches === 1 ? "setting" : "settings"}`);
   settingsBody.scrollTop = 0;
 }
@@ -638,7 +653,7 @@ function labelDefaultFrameRate() {
     settingsDraft.fastFrames ? "Launcher default (60 FPS)" : "Launcher default (game settings)";
 }
 
-async function openSettings(initialSection = "all") {
+async function openSettings(initialSection = "basics") {
   if (pending || byId("advanced").disabled) return;
   pending = true;
   render();
@@ -657,6 +672,7 @@ async function openSettings(initialSection = "all") {
     settingsDirty = false;
     settingsError("");
     section = initialSection;
+    settingsForm.querySelector(".settings-more").open = false;
     settingsSearch.value = "";
     filterSettings();
     settings.showModal();
@@ -696,7 +712,6 @@ byId("settings-reset").addEventListener("click", async () => {
 });
 
 settingsSearch.addEventListener("input", () => {
-  section = "all";
   filterSettings();
 });
 settingsSearch.addEventListener("keydown", (event) => {
@@ -705,6 +720,7 @@ settingsSearch.addEventListener("keydown", (event) => {
 for (const button of sectionButtons) {
   button.addEventListener("click", () => {
     section = button.dataset.section;
+    settingsSearch.value = "";
     filterSettings();
   });
 }
@@ -824,6 +840,20 @@ byId("switch-view").addEventListener("click", () => {
   render();
 });
 byId("advanced").addEventListener("click", () => openSettings());
+byId("use-custom-settings").addEventListener("click", async () => {
+  if (pending) return;
+  pending = true;
+  settingsError("");
+  render();
+  try {
+    await invoke("save_play_profile", { profile: "custom" });
+  } catch (failure) {
+    settingsError(String(failure));
+  } finally {
+    pending = false;
+    await refresh();
+  }
+});
 byId("quick-display").addEventListener("click", () => openSettings("display"));
 byId("quick-controls").addEventListener("click", () => openSettings("controls"));
 document.addEventListener("keydown", (event) => {
@@ -912,6 +942,21 @@ async function saveReport() {
   if (path) feedback(`Report saved. Send this file to the person helping you: ${path}`);
 }
 byId("save-report").addEventListener("click", saveReport);
+byId("clear-engine-cache").addEventListener("click", () => {
+  help.close();
+  confirmAction(
+    "Clear graphics cache?",
+    "This deletes prepared shaders, pipelines, and other generated engine files. The next preparation or launch will take longer. Your saves and settings are kept.",
+    "Clear cache",
+    async () => {
+      feedback("");
+      const count = await perform("clear_engine_cache");
+      if (typeof count === "number") {
+        feedback(count === 0 ? "The graphics cache is already empty." : "Graphics cache cleared.");
+      }
+    },
+  );
+});
 byId("help-report").addEventListener("click", saveReport);
 byId("fix-nvidia").addEventListener("click", async () => {
   const button = byId("fix-nvidia");
@@ -970,7 +1015,10 @@ function recordMemoryTest() {
   if (help.open) help.close();
   confirmAction("Record a play test", "Load your save, follow the route you were asked to test for about ten minutes, then quit from the game menu. Come back here to save the report.", "Start play test", () => run("memoryTest"));
 }
-byId("memory-test").addEventListener("click", recordMemoryTest);
+byId("rendering-check").addEventListener("click", () => {
+  help.close();
+  run("renderingCheck");
+});
 byId("advanced-memory-test").addEventListener("click", recordMemoryTest);
 function recordDetailedTest() {
   if (settings.open) settings.close();
@@ -983,6 +1031,7 @@ byId("all-logs").addEventListener("click", () => {
   openLogs(false);
 });
 byId("advanced-logs").addEventListener("click", () => openLogs(false));
+byId("home-logs").addEventListener("click", () => openLogs(false));
 byId("session-logs").addEventListener("click", () => openLogs(true));
 details.addEventListener("toggle", refreshLog);
 

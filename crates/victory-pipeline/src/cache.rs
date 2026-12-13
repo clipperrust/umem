@@ -73,6 +73,49 @@ impl Cache {
         Ok(path)
     }
 
+    /// Trim older entries belonging to this content-addressed store.
+    /// Active or freshly written entries take priority over the byte budget.
+    pub fn prune(&self, budget: u64, min_age: std::time::Duration) -> io::Result<(usize, u64)> {
+        let is_hex = |name: &std::ffi::OsStr, len: usize| {
+            name.to_str().is_some_and(|s| s.len() == len && s.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        };
+        let now = std::time::SystemTime::now();
+        let mut size = 0u64;
+        let mut old = Vec::new();
+        for shard in std::fs::read_dir(&self.root)?.flatten() {
+            if !is_hex(&shard.file_name(), 2) || !shard.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(shard.path()) else { continue };
+            for file in entries.flatten() {
+                if !is_hex(&file.file_name(), 62) || !file.file_type().is_ok_and(|kind| kind.is_file()) {
+                    continue;
+                }
+                let Ok(meta) = file.metadata() else { continue };
+                size = size.saturating_add(meta.len());
+                if let Ok(modified) = meta.modified()
+                    && now.duration_since(modified).is_ok_and(|age| age >= min_age)
+                {
+                    old.push((modified, file.path(), meta.len()));
+                }
+            }
+        }
+        old.sort_unstable();
+        let mut removed = 0;
+        for (modified, path, len) in old {
+            if size <= budget {
+                break;
+            }
+            if std::fs::metadata(&path).is_ok_and(|entry| entry.len() == len && entry.modified().ok() == Some(modified))
+                && std::fs::remove_file(path).is_ok()
+            {
+                size = size.saturating_sub(len);
+                removed += 1;
+            }
+        }
+        Ok((removed, size))
+    }
+
     /// Atomically replace an entry after its caller has built or validated it.
     pub fn store(&self, key: &CacheKey, output: &[u8]) -> io::Result<()> {
         publish(&self.path_for(key), output, false)

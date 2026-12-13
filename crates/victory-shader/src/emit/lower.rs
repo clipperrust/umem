@@ -11,6 +11,7 @@ mod rayquery;
 mod colors;
 mod first_thread;
 mod mesh;
+pub(super) use mesh::with_alternate_counts;
 mod reciprocal;
 use std::collections::{BTreeMap, HashMap, HashSet};
 

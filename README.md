@@ -111,11 +111,12 @@ A PC with 32 GB of RAM, Series S profile, the `pareto-residency` settings
   adding the layer's allocations. Experimental **Low-memory mode** targets
   Series S on 16 GB of installed RAM. Native Windows validation is pending.
   On a PC with under 24 GB of RAM or a card with under 10 GB, the launcher
-  plays custom Series X settings as Series S at the game's own resolution,
+  fits Series X settings to Series S at the game's own resolution,
   without PC upscaling or frame generation, and says so in the report
   (`Console profile changed:`). `VICTORY_ALLOW_SERIES_X=1` in Extra switches
-  keeps Series X. The engine also turns low-memory mode on by itself on a
-  PC with under 24 GB installed (`VICTORY_LOW_MEMORY=0` keeps it off).
+  keeps Series X. The engine protects explicit Series X launches from older
+  launchers on PCs with under 24 GB installed. Other launches on those PCs
+  automatically use the low-memory budgets unless `VICTORY_LOW_MEMORY=0`.
 - At least the 10 GB or so of VRAM the runs above used.
 
 ### What is known to be wrong
@@ -164,11 +165,11 @@ Both views share the engine and your saved launcher settings. Use **Show
 advanced tools** or **Hide advanced tools** to change the home screen for this session.
 The choice you made in Setup is used each time the launcher opens.
 
-The default profile is Series S. **Use less memory** enables the
-experimental memory-saving mode. **Keyboard and mouse** enables PC-style
-controls. The home screen links to **Prepare graphics**, **Tester runs** and the
-launcher guide. Open **Help** to try safer settings or record a play test. **Save report** writes the latest
-session to one text file, which may include local paths. Completed play sessions show the last startup checkpoint the engine logged, and **Save report** includes it.
+The **Automatic** preset picks graphics and memory settings for the PC.
+**Keyboard and mouse** enables PC-style controls. The home screen offers
+**Prepare graphics**, **Game logs**, and the launcher guide. Open **Help**
+to try safer settings or check rendering. **Save report** writes the latest
+session and its last startup checkpoint to one text file, which may include local paths.
 
 **Settings** opens the searchable options for your console profile, output resolution, 4K
 FSR/DLSS settings, GPU selection, ray-traced lighting, NVIDIA Wave64 shaders,
@@ -181,10 +182,13 @@ graphics** shows how far the pipeline pass has progressed.
 Choose **Window mode → Borderless fullscreen** on the home screen to fill the
 current monitor on the next launch. Press **Alt+Enter** to switch in-game.
 Use **Extra engine switches** for other documented `VICTORY_*` settings.
+**Help → Clear graphics cache** discards prepared shaders, recorded and
+compiled pipelines and other derived engine data. Close the game first.
+Saves and launcher settings are kept.
 
-**Record a play test** keeps the selected play settings and records installed RAM, per-second process and system memory, Windows paging rates when available, frame intervals, and periodic memory maps. It also records active page-file capacity and usage at startup and normal shutdown. The paging counters cover the whole PC. Enable **Allocator tracing** for a separate run that includes allocation lifetimes. Use `cargo xtask compare-runs <report-file-or-session-folder>` to summarize the results.
+**Record a memory test** in advanced tools keeps the selected play settings and records installed RAM, per-second process and system memory, Windows paging rates when available, frame intervals, and periodic memory maps. It also records active page-file capacity and usage at startup and normal shutdown. The paging counters cover the whole PC. Enable **Allocator tracing** for a separate run that includes allocation lifetimes. Use `cargo xtask compare-runs <report-file-or-session-folder>` to summarize the results.
 
-Use **Tools → Tester runs → Compare reports** to compare two saved text
+Use **Show advanced tools → Tester runs → Compare reports** to compare two saved text
 reports in the launcher. The comparison shows frame intervals, memory use,
 paging, and storage and pipeline waits when available.
 
@@ -194,17 +198,14 @@ returns reset, fence-complete lists to the idle pool together.
 host list or bound heap changes. **Game streaming workers** caps concurrent
 reads and decompression. **Graphics preparation workers** caps offline shader,
 pipeline and texture preparation at the engine's normal limit or lower.
-Test 3 (Smoother loading) sets `VICTORY_DSTORAGE_IO=auto`, which uses parallel handles on drives that
-report no seek penalty and a single handle otherwise. Ordinary runs keep
-parallel handles. Test 5 (`VICTORY_NVIDIA_DYNAMIC_USER_DATA=1` among others) checks an
+Recommended performance settings use `VICTORY_DSTORAGE_IO=auto`, which uses
+parallel handles on drives that report no seek penalty and a single handle
+otherwise. Test 5 (`VICTORY_NVIDIA_DYNAMIC_USER_DATA=1` among others) checks an
 NVIDIA graphics-constant workaround for black or flickering objects. It
 uses a separate shader-cache key and leaves compute translations unchanged.
-Test 4 (`VICTORY_CACHE_ROOT_CONSTANTS=1` among others) skips unchanged D3D12 root
-constant writes within a command list. It reports calls issued and skipped
-and starts off for ordinary play.
-Test 4 also sets `VICTORY_RECORD_REFRESH_SPANS=1`, which summarizes recorded memory
-refresh ranges and indexes GPU writes when each command list closes. Compare preparation time,
-summary cost and slow frames against Test 2. It starts off for ordinary play.
+Recommended settings skip unchanged D3D12 root constant writes within a
+command list (`VICTORY_CACHE_ROOT_CONSTANTS=1`) and summarize recorded memory
+refresh ranges and GPU writes when each list closes (`VICTORY_RECORD_REFRESH_SPANS=1`).
 Test 4 also sets `VICTORY_LEAN_INDIRECT_BUDGET=1` with GPU-only draw counters, which
 removes reporting atomics from the indirect clamp shaders. Compare with
 `gpuOnlyIndirectBudget` alone to isolate the shader change.
@@ -633,6 +634,97 @@ adapter with shader model 6.6 and logs its name, PCI IDs and VRAM.
 name (`-More @{VICTORY_D3D12_ADAPTER='NVIDIA'}`). On a laptop, the dGPU-only
 (MUX) mode keeps frames off the integrated GPU.
 
+## Streaming pager
+
+For game build 1.0.2.1, regular play uses the VODKA-derived streaming pager
+automatically when its five entry points and placement tracking check out.
+The pager reserves write-watched title memory, commits measured hand-outs,
+and gives pages back after pending DirectStorage writes finish. Eligible
+streamed buffers use bounded sparse GPU backing. Complete placed mip spans
+reuse their previous upload while their placement generation is current.
+Pending GPU writes and readbacks keep the allocation identity rather than
+just its address. Safe retry uses the original title pager.
+
+Resource maps reserve the cost of their large blocks before small
+allocations can commit new pages. Existing slots can still be reused within
+that reservation. An over-budget map is rejected before committing its
+blocks or publishing addresses to the title.
+
+Read-only placed pieces capture an upload before the first recorded binding
+and keep just their device-local copy after the fence. A piece that becomes
+mutable materializes a CPU shadow for copyback. Fully published mip chains
+return upload staging after the fence, including chains with levels on
+demand. Reserved textures upload only mips with published data and tiles.
+Pager releases also retire obsolete staging for partially mapped textures.
+Sparse tile mappings precede the first buffer copy on the graphics queue.
+The pager uses pooled upload chunks for read-only pieces up to 128 MiB.
+
+Compatible texture readback items use a mapped D3D12 readback buffer.
+The title and recorded lists each retain the buffer until they finish.
+The original item path handles layouts whose format, pitch or dimensions
+differ from the host footprint.
+
+The matched water query can sample a completed linear readback directly.
+Other CPU water views keep their title-memory copies. Small texture copies
+reuse readback buffers after their fences. Tightly packed matching layouts
+copy directly to title memory without retiling. The game log reports
+`pager: water query readback hooks installed` and `water_reads` when used.
+
+Regular play reuses sorted GPU write ranges when refreshing and merging
+host copies. With residency sampling active, an optional second system-RAM
+mirror is declined if it would take free RAM or commit below 1.5 GiB.
+The required buffer still gets its coherent host mapping.
+
+The matched frame-heap hooks publish CPU writes from cache writeback,
+frame flips, draw packets and command-buffer enqueues. Large device-local
+mirrors that contain a verified frame ring can send only the changed part
+of an already initialized page. The ordinary watch still covers writers
+outside these hooks. The `frame heap feed: transfer window` log reports the
+notices received, overflow and upload bytes avoided.
+
+On cards with a reported local budget of up to 12 GiB, title buffers from
+1 MiB can use the existing GPU comparison path. The 512 MiB aggregate cap
+still applies and a share is reserved for large buffers. Only changed GPU
+pieces are fetched for CPU consumers. A confirmed full write to a tracked
+pager allocation also avoids rereading the destination on the CPU. The
+session log reports the skipped reread volume.
+After a synchronous readback, a complete comparison piece that the GPU
+already holds only refreshes its hash. CPU edits and clipped pieces retain
+the ordinary upload. Reports show the avoided upload volume under
+`card copyback: already-current GPU bytes kept resident`.
+
+Pager mip uploads and texture readbacks retain an internal handle to the
+allocations supplying their bytes, even if a mip span crosses adjacent
+allocations. A retired span cannot be read or written through an old handle.
+Known resident pager buffers can supply GPU buffer copies directly while
+CGBJ preserves the title's coherent memory view for CPU readers.
+
+Click **Play** to use the pager with your normal graphics preset. umemVI
+saves a session log and records frame intervals automatically. After you quit,
+use **Save report** on the home screen. Look for
+`pager: opened write-watched arena`, `pager: usage`,
+`pager: frame transfer summary`, and `startup timing` in the report. The
+transfer summary includes reused mip MB, recycled upload MB per frame, and
+discarded stale landings. The streamed geometry line reports live GPU-only
+bytes, temporary uploads, and CPU shadow promotions.
+The report also logs `pager: direct texture readback items` when this path is used.
+
+| Switch | Behavior |
+| --- | --- |
+| `VICTORY_PAGER_BUDGET_MB` | Overrides the streaming category target in MiB. Auto uses one third of the smaller of dedicated VRAM and the DXGI budget on cards below 10 GiB. The title's total admission pool is retained. |
+| `VICTORY_VRAM_PRESSURE_TRIM=0` | Disable additional VRAM-pressure reclamation and the pager category adjustment. The adjustment starts at 90% of the DXGI local budget. |
+| `VICTORY_RAM_PRESSURE_TRIM=0` | Disable additional cache reclamation below 1.5 GiB of available physical memory. |
+| `VICTORY_SHADER_CACHE_MAX_MB` | Shader disk cache maintenance budget, 4096 MiB by default. A value of zero disables maintenance. Recent entries are retained. |
+| `VICTORY_D3D12_DRED=light` | Record D3D12 breadcrumbs and page-fault information. Launcher default. A value of zero disables DRED. |
+| `VICTORY_HANG_DUMP` | Seconds without a successful present before collecting a dump. Defaults to 20. A value of zero disables the hang watchdog. |
+
+DLSS Frame Generation pauses and asks Streamline to release its retained
+resources when the local video-memory budget is tight. The report records
+the pause and recovery. Failed mesh pipeline creation can retry with the
+other count mode when its bindings match and the shader fits the output
+limit. Use **Help → Check rendering** to collect the
+DirectX diagnostics if any objects are still missing.
+
 ## Switches
 
 Every `VICTORY_...` switch is described in a comment where it is read.
@@ -682,7 +774,10 @@ is off by default and covers the console compute method at slot `0x218`.
 
 **Trace shared memory** (`VICTORY_UMEM_OWNERSHIP=1`, off by default) observes XMem physical backing separately from UMEM Learn or Apply. It follows section lifetimes, view aliases, and a limited sample of buffer ranges through host GPU completion. Use a separate play-test run. The `UMEM ownership census` lines report coverage and the full capacity of tracked sections pending completion. [Ownership details](docs/unified-memory.md#physical-backing-ownership)
 
-**Keep draw counters on the GPU** (`VICTORY_INDIRECT_GPU_ONLY_BUDGET=1`) tests a GPU-only budget for the bridge's indirect draws. On command lists that can clear it on the GPU, it skips the mapped statistics buffer and the copy of its diagnostic counters. Per-list clamp limits stay active and the log reports how many lists use the new path. The normal budget path handles other command lists.
+**Keep draw counters on the GPU** (`VICTORY_INDIRECT_GPU_ONLY_BUDGET=1`) is
+part of Recommended performance. Lists that can clear their budget on the
+GPU skip the mapped statistics buffer and its diagnostic copy. Per-list
+clamp limits stay active and the log reports how many lists use the new path.
 
 **Ray-traced lighting** (`VICTORY_BVH_BUILDER=1`) enables the experimental console BVH shaders. The known ray resolve and activation shaders wait for a viable BVH group and its first submission. If a builder stage fails, the lighting fallback stays available while the builder recovers. Validate interiors, scene changes, and performance on Windows before turning it on for a normal playthrough.
 
@@ -715,7 +810,7 @@ is off by default and covers the console compute method at slot `0x218`.
 | `VICTORY_LOW_MEMORY=1` and unified memory | With low memory on (outside `VICTORY_SAFE=1`), `VICTORY_UMEM=place` and `VICTORY_UMEM_ASYNC=1` are the defaults: the first run learns which title memory the card can read where it lies, the runs after stop copying it. `VICTORY_UMEM=off` or `VICTORY_UMEM_ASYNC=0` turn them off |
 | `VICTORY_CARD_COMPARE_RUNS=1` | Experimental. Shares the post-submission hash result for write ranges in the same 64 KiB piece and groups consecutive pieces in one dispatch. The session log reports compare passes and pieces per frame. |
 | `VICTORY_CARD_INLINE_READBACK=1` | Experimental. With synchronous submissions, reads back up to 256 KiB across eight declared GPU write ranges before the submission fence. This skips the post-submit hash and second wait for eligible batches. |
-| `VICTORY_LEVELS_ON_DEMAND=1` | Host textures take the card's memory level by level |
+| `VICTORY_LEVELS_ON_DEMAND` | Eligible pager textures allocate VRAM level by level on Tier 2 devices. `1` also enables this for other eligible textures. `0` disables it. |
 | `VICTORY_TEXTURE_STORE=<folder>` | Larger texture levels kept between runs (about 8 ms a frame for now: off) |
 | `VICTORY_DETILE_ARRAY_PLAN=1` | Reuse each mip's tiled-to-linear copy plan across cubemap faces and texture-array slices in the same upload. Off by default. [Tester steps](WINDOWS-TESTER-GUIDE.md#compare-texture-array-uploads) |
 | `VICTORY_MEMORY_MAP=1` | Lists what holds the memory |
@@ -919,6 +1014,10 @@ commits taken from elsewhere name the commit and its author.
   every view of a page (with Spexivus, joroyt and tightfall), and Joshua Odom's
   reads into title memory.
 - **Geckomacabre** and **cxy0072019-sketch**: the texture read-back.
+- **[VODKA](https://github.com/skuza-oss/vodka)** v0.6.3, v0.7.0 and their Larp
+  contributors supplied the streaming allocator, title hook tables, category
+  budget policy, water query ABI, shadow range sweep and driver cache scan.
+  CGBJ integrates these with its existing UMEM and streamed geometry backing.
 - **[XCL](https://github.com/ivall/xcl)** (GPL-2.0-only) was read for how the same
   title behaves under another layer; no code of it is here.
 - This fork's changes were made with [Claude Code](https://claude.com/claude-code).

@@ -238,6 +238,11 @@ impl Resolved {
             panel: saved.panel,
             performance_overlay: saved.performance_overlay.clone(),
             borderless_mode: saved.borderless_mode.clone(),
+            no_tearing: saved.no_tearing,
+            stretch_picture: saved.stretch_picture,
+            frame_rate: saved.frame_rate.clone(),
+            performance: saved.performance.clone(),
+            engine_build: saved.engine_build.clone(),
             debug: saved.debug,
             ..Options::default()
         }
@@ -276,43 +281,53 @@ pub(crate) fn resolve(saved: &Options, hardware: Option<&Hardware>) -> (Options,
 }
 
 /// The extra switch that keeps Series X on a PC too small for it.
-const ALLOW_SERIES_X: &str = "VICTORY_ALLOW_SERIES_X=1";
+const ALLOW_SERIES_X: &str = "VICTORY_ALLOW_SERIES_X";
 
-/// Hardware for [`fit_custom`]: probed only when custom settings ask for
-/// Series X, the one case it can change.
-pub(crate) fn probe_custom(saved: &Options) -> Option<Hardware> {
-    (saved.play_profile == PlayProfile::Custom && saved.console == "series-x").then(detect)
+/// Hardware for the Series X handoff, whenever settings can request it.
+pub(crate) fn probe_series_x(saved: &Options) -> Option<Hardware> {
+    (saved.console == "series-x" || saved.play_profile == PlayProfile::SeriesX).then(detect)
 }
 
-/// Custom settings on Series X, on a PC with under 24 GB of RAM or a card
+/// Series X settings on a PC with under 24 GB of RAM or a card
 /// with under 10 GB: played as Series S at the title's own output, without
 /// the Series X PC upscaling and its frame generation. Series X there fills the card and the RAM as
 /// the world streams in (1-2 fps, then the driver removes the device:
 /// reports of an RTX 4060 Laptop, 16 GB). `VICTORY_ALLOW_SERIES_X=1` in the
 /// extra switches keeps it. None: nothing changed (unknown hardware too).
-pub(crate) fn fit_custom(saved: &Options, hardware: &Hardware) -> Option<(Options, String)> {
-    if saved.console != "series-x" || saved.more.lines().any(|line| line.trim() == ALLOW_SERIES_X) {
+pub(crate) fn fit_series_x(saved: &Options, hardware: &Hardware) -> Option<(Options, String)> {
+    if saved.console != "series-x"
+        || saved.overrides().is_ok_and(|switches| switches.get(ALLOW_SERIES_X).is_some_and(|value| value == "1"))
+    {
         return None;
     }
-    let ram = hardware.ram_bytes?;
-    let gpu = hardware.adapter(&saved.adapter)?;
-    if ram >= 24 * GIB && gpu.dedicated_bytes >= 10 * GIB {
+    let ram = hardware.ram_bytes.filter(|&bytes| bytes < 24 * GIB);
+    let gpu = hardware.adapter(&saved.adapter).or_else(|| {
+        // With no selection, the largest adapter can rule out a guaranteed
+        // VRAM shortfall. It must never hide a known system RAM shortfall.
+        if saved.adapter.trim().is_empty() {
+            hardware.adapters.iter().max_by_key(|gpu| gpu.dedicated_bytes)
+        } else {
+            None
+        }
+    }).filter(|gpu| gpu.dedicated_bytes < 10 * GIB);
+    if ram.is_none() && gpu.is_none() {
         return None;
     }
     let mut options = saved.clone();
     options.console = "series-s".into();
+    options.low_memory = true;
     options.output.clear();
     options.fsr.clear();
     // Frame generation goes with the Series X PC upscaling here (`Options::validate`).
     options.frame_generation.clear();
     options.fsr_frame_generation = false;
+    let details = [
+        ram.map(|ram| format!("{:.0} GB of RAM", ram as f64 / GIB as f64)),
+        gpu.map(|gpu| format!("{} with {:.1} GB of dedicated memory", gpu.name, gpu.dedicated_bytes as f64 / GIB as f64)),
+    ].into_iter().flatten().collect::<Vec<_>>().join(" and ");
     let note = format!(
-        "Series X needs 24 GB of RAM and a 10 GB graphics card; this PC has {:.0} GB and {} with {:.1} GB, \
-         so this game plays as Series S at the game's own resolution, without PC upscaling or frame generation (Series X ran out of memory and crashed here). \
-         Add {ALLOW_SERIES_X} to Extra switches to keep Series X.",
-        ram as f64 / GIB as f64,
-        gpu.name,
-        gpu.dedicated_bytes as f64 / GIB as f64,
+        "Detected {details}. This session uses Series S at the game's own resolution with Low memory enabled. \
+         Add {ALLOW_SERIES_X}=1 to Extra switches to keep Series X."
     );
     Some((options, note))
 }
@@ -364,19 +379,41 @@ mod tests {
             frame_generation: "dlss".into(),
             ..Options::default()
         };
-        let (fitted, note) = fit_custom(&saved, &pc(16, 8, 16)).unwrap();
+        let (fitted, note) = fit_series_x(&saved, &pc(16, 8, 16)).unwrap();
         assert_eq!(fitted.console, "series-s");
         assert!(fitted.output.is_empty() && fitted.fsr.is_empty());
         assert!(fitted.frame_generation.is_empty());
+        assert!(fitted.low_memory);
         fitted.validate().unwrap();
         assert!(note.contains("Series S"));
-        assert!(fit_custom(&saved, &pc(32, 12, 16)).is_none());
-        assert!(fit_custom(&saved, &pc(32, 8, 16)).is_some());
-        assert!(fit_custom(&saved, &Hardware::default()).is_none());
-        let kept = Options { more: "VICTORY_ALLOW_SERIES_X=1".into(), ..saved.clone() };
-        assert!(fit_custom(&kept, &pc(16, 8, 16)).is_none());
+        assert!(fit_series_x(&saved, &pc(32, 12, 16)).is_none());
+        assert!(fit_series_x(&saved, &pc(32, 8, 16)).is_some());
+        assert!(fit_series_x(&saved, &Hardware::default()).is_none());
+        let kept = Options { more: "VICTORY_ALLOW_SERIES_X = 1".into(), ..saved.clone() };
+        assert!(fit_series_x(&kept, &pc(16, 8, 16)).is_none());
         let series_s = Options { console: "series-s".into(), output: String::new(), fsr: String::new(), ..saved };
-        assert!(fit_custom(&series_s, &pc(16, 8, 16)).is_none());
+        assert!(fit_series_x(&series_s, &pc(16, 8, 16)).is_none());
+    }
+
+    #[test]
+    fn a_known_memory_limit_is_enough_to_fit_series_x() {
+        let saved = Options { console: "series-x".into(), ..Options::default() };
+        let mut hybrid = pc(16, 8, 16);
+        hybrid.adapters.push(Adapter {
+            index: 1,
+            name: "Integrated".into(),
+            dedicated_bytes: 0,
+            vendor: 0x8086,
+        });
+        assert!(hybrid.adapter("").is_none());
+        assert!(fit_series_x(&saved, &hybrid).is_some());
+        hybrid.ram_bytes = None;
+        assert!(fit_series_x(&saved, &hybrid).is_some());
+        hybrid.adapters[0].dedicated_bytes = 12 * GIB;
+        assert!(fit_series_x(&saved, &hybrid).is_none());
+        hybrid.ram_bytes = Some(16 * GIB);
+        hybrid.adapters.clear();
+        assert!(fit_series_x(&saved, &hybrid).is_some());
     }
 
     #[test]
@@ -407,6 +444,9 @@ mod tests {
             upload_feed_live: true,
             keyboard_mouse: true,
             borderless_mode: "exact".into(),
+            no_tearing: true,
+            stretch_picture: true,
+            frame_rate: "40".into(),
             adapter: "0".into(),
             more: "VICTORY_HOST_RT=1".into(),
             ..Options::default()
@@ -417,6 +457,8 @@ mod tests {
         assert!(low.for_safe_retry().low_memory);
         assert!(low.keyboard_mouse);
         assert_eq!(low.borderless_mode, "exact");
+        assert!(low.no_tearing && low.stretch_picture);
+        assert_eq!(low.frame_rate, "40");
         assert_eq!(low.adapter, "0");
         assert!(!low.upload_feed_live && !low.hardware_ray_tracing);
         assert!(low.fsr.is_empty() && low.frame_generation.is_empty() && low.more.is_empty());

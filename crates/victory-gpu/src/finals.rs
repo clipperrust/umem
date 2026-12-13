@@ -106,20 +106,36 @@ fn overlapping(map: &BTreeMap<usize, Arc<Final>>, from: usize, to: usize) -> Vec
 /// including padding beyond the allocation, cannot be presumed immutable.
 #[cfg(any(windows, test))]
 pub(crate) fn covers(from: usize, to: usize) -> bool {
+    with_coverage(from, to, |_| ()).is_some()
+}
+
+/// The newest generation in a fully covered span. Generations are assigned
+/// in publication order, so replacing any part changes the stamp.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Coverage(u64);
+
+/// Run a short source read while release and replacement are excluded.
+#[cfg(any(windows, test))]
+pub(crate) fn with_coverage<T>(from: usize, to: usize, read: impl FnOnce(Coverage) -> T) -> Option<T> {
     if !touches(from, to) {
-        return false;
+        return None;
     }
+    let ranges = finals();
+    let (&first, _) = ranges.range(..=from).next_back()?;
     let mut next = from;
-    for range in overlapping(&finals(), from, to) {
-        if range.start > next {
-            return false;
+    let mut newest = 0;
+    for (_, range) in ranges.range(first..to) {
+        if range.start > next || range.end <= next {
+            return None;
         }
+        newest = newest.max(range.generation);
         next = range.end;
         if next >= to {
-            return true;
+            return Some(read(Coverage(newest)));
         }
     }
-    false
+    None
 }
 
 fn end_in(map: &mut BTreeMap<usize, Arc<Final>>, from: usize, to: usize) -> usize {
@@ -145,8 +161,8 @@ pub(crate) fn make(class: Class, start: usize, end: usize) {
     if start >= end || !on() {
         return;
     }
-    let generation = GENERATION.fetch_add(1, Relaxed);
     let mut map = finals_mut();
+    let generation = GENERATION.fetch_add(1, Relaxed);
     end_in(&mut map, start, end);
     map.insert(start, Arc::new(Final {
         start, end, generation, class,
@@ -248,6 +264,21 @@ impl Held {
         }
         *parts = joined;
     }
+}
+
+/// A single published range already resident at its current generation.
+#[cfg(any(windows, test))]
+pub(crate) fn already_held(held: &Held, from: usize, to: usize) -> bool {
+    if !touches(from, to) {
+        return false;
+    }
+    let ranges = finals();
+    let Some((_, range)) = ranges.range(..=from).next_back().filter(|(_, r)| to <= r.end) else {
+        return false;
+    };
+    held.lock().get(&range.start).is_some_and(|(generation, parts)| {
+        *generation == range.generation && parts.iter().any(|&(a, b)| a <= from && to <= b)
+    })
 }
 
 /// `[a, b)` without `parts` (in order, apart).
@@ -370,6 +401,10 @@ mod tests {
         assert!(covers(start + 3, start + 128));
         assert!(!covers(start - 1, start + 128));
         assert!(!covers(start, start + 129));
+        let first = with_coverage(start, start + 128, |stamp| stamp).unwrap();
+        assert_eq!(with_coverage(start, start + 128, |stamp| stamp == first), Some(true));
+        make(Class::Streamed, start, start + 64);
+        assert_eq!(with_coverage(start, start + 128, |stamp| stamp == first), Some(false));
         end(start + 64, start + 65);
         assert!(!covers(start, start + 128));
         assert!(covers(start, start + 64));
@@ -394,11 +429,13 @@ mod tests {
         let (plain, copied) = refresh(&held, a - 16, b + 16, false, |x, y, _| copies.push((x, y))).unwrap();
         assert_eq!(copied, b - a);
         assert_eq!(plain, vec![(a - 16, a), (b, b + 16)]);
+        assert!(already_held(&held, a, b));
         // Held: nothing copied again.
         let (_, copied) = refresh(&held, a, b, false, |x, y, _| copies.push((x, y))).unwrap();
         assert_eq!(copied, 0);
         // A new generation over it: copied again.
         make(Class::Streamed, a, b);
+        assert!(!already_held(&held, a, b));
         let (_, copied) = refresh(&held, a, b, false, |_, _, _| {}).unwrap();
         assert_eq!(copied, b - a);
         // A write of ours ends it: nothing final there any more.

@@ -393,7 +393,7 @@ impl Options {
         Ok(())
     }
 
-    fn overrides(&self) -> Result<Environment> {
+    pub(crate) fn overrides(&self) -> Result<Environment> {
         let mut result = Environment::new();
         for (index, line) in self.more.lines().enumerate() {
             let line = line.trim();
@@ -478,10 +478,11 @@ impl Options {
         if !safe_mode && (self.census || action.diagnostics()) {
             environment.extend(presets.census);
         }
-        if self.gpu_pass_timing && matches!(action, Action::Play | Action::MemoryTest | Action::Test) {
+        let use_play_features = matches!(action, Action::Play | Action::RenderingCheck | Action::MemoryTest | Action::Test);
+        if self.gpu_pass_timing && use_play_features {
             environment.insert("VICTORY_GPU_PASS_TIMING".into(), "1".into());
         }
-        if matches!(action, Action::Play | Action::MemoryTest | Action::Test) {
+        if use_play_features {
             if self.upload_feed_check {
                 environment.insert("VICTORY_UPLOAD_FEED_CHECK".into(), "1".into());
             }
@@ -622,9 +623,14 @@ impl Options {
                 u8::from(self.low_memory).to_string(),
             );
         }
+        if action.plays_game() {
+            environment.entry("VICTORY_FRAME_SAMPLES".into()).or_insert_with(|| "1".into());
+        }
+        if matches!(action, Action::RenderingCheck) {
+            environment.insert("VICTORY_D3D12_DEBUG".into(), "1".into());
+        }
         if action.memory_recording() {
             environment.insert("VICTORY_MEMORY_TEST".into(), "1".into());
-            environment.insert("VICTORY_FRAME_SAMPLES".into(), "1".into());
             environment
                 .entry("VICTORY_MEMORY_MAP".into())
                 .or_insert_with(|| "3".into());
@@ -691,6 +697,9 @@ mod performance_tests {
         // VODKA's defaults on the tester's PC: on in the default set.
         assert_eq!(safe.get("VICTORY_MESH_EXACT").map(String::as_str), Some("1"));
         assert_eq!(safe.get("VICTORY_SEND_AS_PREPARED").map(String::as_str), Some("1"));
+        assert_eq!(safe["VICTORY_CACHE_ROOT_CONSTANTS"], "1");
+        assert_eq!(safe["VICTORY_RECORD_REFRESH_SPANS"], "1");
+        assert_eq!(safe["VICTORY_DSTORAGE_IO"], "auto");
         assert!(!safe.contains_key("VICTORY_STREAM_GEOMETRY"));
         let all = environment("all", Action::Play, false);
         assert_eq!(all.get("VICTORY_MESH_EXACT").map(String::as_str), Some("1"));

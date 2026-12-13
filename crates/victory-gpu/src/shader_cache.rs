@@ -106,6 +106,29 @@ pub fn use_shader_cache(dir: PathBuf) {
     }
 }
 
+/// Limits the on-disk shader store in the game process, once per session.
+pub fn prune_during_play() {
+    let Some(cache) = CACHE.get() else { return };
+    let cap_mib = std::env::var("VICTORY_SHADER_CACHE_MAX_MB").ok()
+        .and_then(|s| s.parse::<u64>().ok()).unwrap_or(4096);
+    if cap_mib == 0 {
+        return;
+    }
+    let budget = cap_mib.saturating_mul(1 << 20);
+    if let Err(error) = std::thread::Builder::new().name("victory shader cache maintenance".into()).spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        match cache.prune(budget, std::time::Duration::from_secs(600)) {
+            Ok((removed, bytes)) if removed > 0 || bytes > budget => {
+                tracing::info!(removed, remaining_bytes = bytes, budget, "shader cache: disk maintenance");
+            }
+            Err(error) => tracing::warn!(%error, "shader cache: disk maintenance failed"),
+            _ => {}
+        }
+    }) {
+        tracing::warn!(%error, "shader cache: maintenance thread unavailable");
+    }
+}
+
 /// Cache the geometry stage generated for rectangle-list graphics pipelines.
 /// The preparation workers and the game use the same translated inputs.
 #[cfg(windows)]
@@ -381,8 +404,25 @@ fn cached_by(
 ) -> Result<(HostShader, bool), String> {
     let key = entry_key(&build, container);
     let read = |key: &CacheKey| {
-        let bytes = std::fs::read(cache.path_for(key)).ok()?;
-        let (shader, made_by) = decode(&bytes)?;
+        use std::io::Read;
+        const MAX_ENTRY: u64 = 64 << 20;
+        let path = cache.path_for(key);
+        let file = std::fs::File::open(&path).ok()?;
+        let mut bytes = Vec::new();
+        file.take(MAX_ENTRY + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > MAX_ENTRY {
+            tracing::warn!(file = %path.display(), "shader cache: oversized entry ignored");
+            return None;
+        }
+        let Some((shader, made_by)) = decode(&bytes) else {
+            tracing::warn!(file = %path.display(), "shader cache: corrupt entry ignored");
+            return None;
+        };
+        if bytes.starts_with(LEGACY_MAGIC) {
+            let wrapped = encode(&shader, &String::from_utf8_lossy(&made_by));
+            store(cache, key, &wrapped);
+            return Some((shader, made_by, wrapped));
+        }
         Some((shader, made_by, bytes))
     };
     let entry = read(&key).map(|entry| (entry, false)).or_else(|| {
@@ -426,7 +466,8 @@ fn store(cache: &Cache, key: &CacheKey, bytes: &[u8]) {
     }
 }
 
-const MAGIC: &[u8; 4] = b"VSH2";
+const MAGIC: &[u8; 4] = b"VSH3";
+const LEGACY_MAGIC: &[u8; 4] = b"VSH2";
 const STAGES: [HwStage; 8] = [
     HwStage::Ls,
     HwStage::Hs,
@@ -520,6 +561,8 @@ fn encode(s: &HostShader, source: &str) -> Vec<u8> {
             word(&mut out, value);
         }
     }
+    let hash = blake3::hash(&out);
+    out.extend(hash.as_bytes());
     out
 }
 
@@ -540,10 +583,19 @@ fn decode(bytes: &[u8]) -> Option<(HostShader, Vec<u8>)> {
             Some(self.take(n)?.to_vec())
         }
     }
-    let mut r = Reader(bytes);
-    if r.take(4)? != MAGIC {
+    let payload = if bytes.starts_with(MAGIC) {
+        let (payload, hash) = bytes.split_at(bytes.len().checked_sub(32)?);
+        if blake3::hash(payload).as_bytes() != hash {
+            return None;
+        }
+        payload
+    } else if bytes.starts_with(LEGACY_MAGIC) {
+        bytes
+    } else {
         return None;
-    }
+    };
+    let mut r = Reader(payload);
+    r.take(4)?;
     let made_by = r.list()?;
     let stage = *STAGES.get(r.word()? as usize)?;
     let dxil = r.list()?;
@@ -713,6 +765,12 @@ mod tests {
         assert_eq!(decode(&bytes[..bytes.len() - 1]), None);
         assert_eq!(decode(&[bytes.as_slice(), &[0]].concat()), None);
         assert_eq!(decode(b"VSH0"), None);
+        let mut corrupt = bytes.clone();
+        corrupt[8] ^= 1;
+        assert!(decode(&corrupt).is_none());
+        let mut legacy = bytes[..bytes.len() - 32].to_vec();
+        legacy[..4].copy_from_slice(LEGACY_MAGIC);
+        assert_eq!(decode(&legacy), Some((shader(), b"made by".to_vec())));
         // Entries of the encoding before the translator's build was in them.
         let mut v1 = bytes.clone();
         v1[3] = b'1';
