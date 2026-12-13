@@ -334,17 +334,17 @@ fn preparation_workers(proposed: usize) -> usize {
 fn main() -> Result<()> {
     // Before any thread: it sets switches.
     let safe = safe::apply();
-    let low_memory = safe::auto_low_memory();
     let mut cli = Cli::try_parse();
-    let fitted = match cli.as_mut() {
+    let (low_memory, fitted) = match cli.as_mut() {
         Ok(Cli { command: Command::Run { console, execute: true, .. } }) => {
+            let low_memory = safe::auto_low_memory();
             if cfg!(windows) && std::env::var_os("VICTORY_D3D12_DRED").is_none() {
                 // SAFETY: no startup code has spawned a thread yet.
                 unsafe { std::env::set_var("VICTORY_D3D12_DRED", "light") };
             }
-            safe::fit_series_x(console)
+            (low_memory, safe::fit_series_x(console))
         }
-        _ => None,
+        _ => (None, None),
     };
     victory_core::checkpoint::start();
     victory_core::logging::init("info");

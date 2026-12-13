@@ -97,8 +97,8 @@ const LOW_MEMORY_BELOW_MIB: u64 = 24 << 10;
 /// as VODKA sizes itself to the PC without a setting. Its budgets and the
 /// unified-memory defaults that follow it (`victory_gpu` residency, shadow,
 /// umem) are what a 16 GB PC needs; `VICTORY_LOW_MEMORY=0` keeps them off.
-/// Returns the installed MiB when it set the switch. Call first in `main`,
-/// before any thread.
+/// Returns the installed MiB when it set the switch. Call only for gameplay
+/// and before startup creates any threads.
 pub(crate) fn auto_low_memory() -> Option<u64> {
     if std::env::var_os("VICTORY_LOW_MEMORY").is_some() {
         return None;
