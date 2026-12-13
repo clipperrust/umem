@@ -89,3 +89,54 @@ mod tests {
         assert!(p.iter().all(|(k, v)| k.starts_with("VICTORY_") && !v.is_empty()), "{p:?}");
     }
 }
+
+/// Installed RAM under which low-memory mode turns itself on.
+const LOW_MEMORY_BELOW_MIB: u64 = 24 << 10;
+
+/// `VICTORY_LOW_MEMORY` unset on a PC with under 24 GB installed: set to 1,
+/// as VODKA sizes itself to the PC without a setting. Its budgets and the
+/// unified-memory defaults that follow it (`victory_gpu` residency, shadow,
+/// umem) are what a 16 GB PC needs; `VICTORY_LOW_MEMORY=0` keeps them off.
+/// Returns the installed MiB when it set the switch. Call first in `main`,
+/// before any thread.
+pub(crate) fn auto_low_memory() -> Option<u64> {
+    if std::env::var_os("VICTORY_LOW_MEMORY").is_some() {
+        return None;
+    }
+    let mib = installed_mib()?;
+    if !low_memory_for(mib) {
+        return None;
+    }
+    // SAFETY: called first in `main`, before any other thread exists.
+    unsafe { std::env::set_var("VICTORY_LOW_MEMORY", "1") };
+    Some(mib)
+}
+
+fn low_memory_for(installed_mib: u64) -> bool {
+    installed_mib > 0 && installed_mib < LOW_MEMORY_BELOW_MIB
+}
+
+#[cfg(windows)]
+fn installed_mib() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory;
+    let mut kib = 0;
+    // SAFETY: the API writes one u64 to our output.
+    (unsafe { GetPhysicallyInstalledSystemMemory(&mut kib) } != 0).then_some(kib >> 10)
+}
+
+#[cfg(not(windows))]
+fn installed_mib() -> Option<u64> {
+    None
+}
+
+#[cfg(test)]
+mod low_memory_tests {
+    #[test]
+    fn low_memory_turns_on_below_24_gb() {
+        assert!(super::low_memory_for(16 << 10));
+        assert!(super::low_memory_for(16_000));
+        assert!(!super::low_memory_for(24 << 10));
+        assert!(!super::low_memory_for(32 << 10));
+        assert!(!super::low_memory_for(0));
+    }
+}

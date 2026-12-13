@@ -334,9 +334,13 @@ fn preparation_workers(proposed: usize) -> usize {
 fn main() -> Result<()> {
     // Before any thread: it sets switches.
     let safe = safe::apply();
+    let low_memory = safe::auto_low_memory();
     victory_core::checkpoint::start();
     victory_core::logging::init("info");
     safe::report(safe.as_deref());
+    if let Some(mib) = low_memory {
+        tracing::info!(installed_mib = mib, "low memory: on for a PC with under 24 GB of RAM (VICTORY_LOW_MEMORY=0 keeps it off)");
+    }
     // The audio recorder `run` starts for `VICTORY_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]
     if victory_hle::modules::audio::capture::child() {

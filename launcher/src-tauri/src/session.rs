@@ -557,11 +557,11 @@ impl Launcher {
         // Query DXGI off the UI thread and outside the session lock used by
         // status polling. Guided comparisons use their own settings.
         let use_profile = test.is_none() && action.needs_shader_archive() && !matches!(action, Action::MemoryApply);
-        let hardware = if use_profile {
-            let selected = self.state.lock().unwrap().options.play_profile;
-            play_profiles::probe(selected)
+        let (hardware, custom_hardware) = if use_profile {
+            let saved = self.state.lock().unwrap().options.clone();
+            (play_profiles::probe(saved.play_profile), play_profiles::probe_custom(&saved))
         } else {
-            None
+            (None, None)
         };
         // NVIDIA's shader heap, before the game first starts in this launcher
         // run (`crate::nvidia`): one Windows prompt where it is still small.
@@ -591,6 +591,7 @@ impl Launcher {
         let engine = engine(&self.base, false).context(
             "The VIctory engine is missing. Reinstall umemVI using the setup file.",
         )?;
+        let mut fit_note = None;
         let (options, safe_mode, profile) = if matches!(action, Action::MemoryApply) {
             let learned = state
                 .comparison
@@ -603,6 +604,12 @@ impl Launcher {
         } else if use_profile && state.options.play_profile != PlayProfile::Custom {
             let (options, profile) = play_profiles::resolve(&state.options, hardware.as_ref());
             (options, safe_mode, Some(profile))
+        } else if let Some((options, note)) = custom_hardware
+            .as_ref()
+            .and_then(|pc| play_profiles::fit_custom(&state.options, pc))
+        {
+            fit_note = Some(note);
+            (options, safe_mode, None)
         } else {
             (state.options.clone(), safe_mode, None)
         };
@@ -632,6 +639,10 @@ impl Launcher {
             .tempdir_in(&runs)
             .context("Could not create a folder for this session")?
             .keep();
+        if let Some(note) = &fit_note {
+            // In the saved report beside the session's other notes.
+            let _ = fs::write(folder.join("console-profile.txt"), format!("{note}\n"));
+        }
         if let Some(note) = heap_note {
             // Read with the session's other files when its report is saved.
             let _ = fs::write(folder.join("nvidia-shader-heap.txt"), note + "\n");
@@ -746,6 +757,10 @@ impl Launcher {
             if let Some(hardware) = &profile.hardware {
                 let _ = writeln!(header, "Preset selected by Automatic from: {hardware}");
             }
+        }
+        if let Ok(note) = fs::read_to_string(folder.join("console-profile.txt")) {
+            header.push_str("Console profile changed: ");
+            header.push_str(&note);
         }
         let standard_keys = [
             "VICTORY_BORDERLESS",

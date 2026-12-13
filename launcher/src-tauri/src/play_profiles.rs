@@ -275,6 +275,48 @@ pub(crate) fn resolve(saved: &Options, hardware: Option<&Hardware>) -> (Options,
     (options, summary)
 }
 
+/// The extra switch that keeps Series X on a PC too small for it.
+const ALLOW_SERIES_X: &str = "VICTORY_ALLOW_SERIES_X=1";
+
+/// Hardware for [`fit_custom`]: probed only when custom settings ask for
+/// Series X, the one case it can change.
+pub(crate) fn probe_custom(saved: &Options) -> Option<Hardware> {
+    (saved.play_profile == PlayProfile::Custom && saved.console == "series-x").then(detect)
+}
+
+/// Custom settings on Series X, on a PC with under 24 GB of RAM or a card
+/// with under 10 GB: played as Series S at the title's own output, without
+/// the Series X PC upscaling and its frame generation. Series X there fills the card and the RAM as
+/// the world streams in (1-2 fps, then the driver removes the device:
+/// reports of an RTX 4060 Laptop, 16 GB). `VICTORY_ALLOW_SERIES_X=1` in the
+/// extra switches keeps it. None: nothing changed (unknown hardware too).
+pub(crate) fn fit_custom(saved: &Options, hardware: &Hardware) -> Option<(Options, String)> {
+    if saved.console != "series-x" || saved.more.lines().any(|line| line.trim() == ALLOW_SERIES_X) {
+        return None;
+    }
+    let ram = hardware.ram_bytes?;
+    let gpu = hardware.adapter(&saved.adapter)?;
+    if ram >= 24 * GIB && gpu.dedicated_bytes >= 10 * GIB {
+        return None;
+    }
+    let mut options = saved.clone();
+    options.console = "series-s".into();
+    options.output.clear();
+    options.fsr.clear();
+    // Frame generation goes with the Series X PC upscaling here (`Options::validate`).
+    options.frame_generation.clear();
+    options.fsr_frame_generation = false;
+    let note = format!(
+        "Series X needs 24 GB of RAM and a 10 GB graphics card; this PC has {:.0} GB and {} with {:.1} GB, \
+         so this game plays as Series S at the game's own resolution, without PC upscaling or frame generation (Series X ran out of memory and crashed here). \
+         Add {ALLOW_SERIES_X} to Extra switches to keep Series X.",
+        ram as f64 / GIB as f64,
+        gpu.name,
+        gpu.dedicated_bytes as f64 / GIB as f64,
+    );
+    Some((options, note))
+}
+
 pub(crate) fn summary(saved: &Options) -> ProfileSummary {
     resolve(saved, probe(saved.play_profile).as_ref()).1
 }
@@ -311,6 +353,30 @@ mod tests {
         ] {
             assert_eq!(pc(ram, vram, cpus).recommendation(""), expected);
         }
+    }
+
+    #[test]
+    fn custom_series_x_plays_as_series_s_on_a_small_pc() {
+        let saved = Options {
+            console: "series-x".into(),
+            output: "3840x2160".into(),
+            fsr: "quality".into(),
+            frame_generation: "dlss".into(),
+            ..Options::default()
+        };
+        let (fitted, note) = fit_custom(&saved, &pc(16, 8, 16)).unwrap();
+        assert_eq!(fitted.console, "series-s");
+        assert!(fitted.output.is_empty() && fitted.fsr.is_empty());
+        assert!(fitted.frame_generation.is_empty());
+        fitted.validate().unwrap();
+        assert!(note.contains("Series S"));
+        assert!(fit_custom(&saved, &pc(32, 12, 16)).is_none());
+        assert!(fit_custom(&saved, &pc(32, 8, 16)).is_some());
+        assert!(fit_custom(&saved, &Hardware::default()).is_none());
+        let kept = Options { more: "VICTORY_ALLOW_SERIES_X=1".into(), ..saved.clone() };
+        assert!(fit_custom(&kept, &pc(16, 8, 16)).is_none());
+        let series_s = Options { console: "series-s".into(), output: String::new(), fsr: String::new(), ..saved };
+        assert!(fit_custom(&series_s, &pc(16, 8, 16)).is_none());
     }
 
     #[test]

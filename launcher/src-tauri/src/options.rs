@@ -688,7 +688,10 @@ mod performance_tests {
         assert_eq!(Options::default().performance, "safe");
         let safe = environment("safe", Action::Play, false);
         assert_eq!(safe.get("VICTORY_COMPILE_RAM_GUARD").map(String::as_str), Some("1"));
-        assert!(!safe.contains_key("VICTORY_MESH_EXACT"));
+        // VODKA's defaults on the tester's PC: on in the default set.
+        assert_eq!(safe.get("VICTORY_MESH_EXACT").map(String::as_str), Some("1"));
+        assert_eq!(safe.get("VICTORY_SEND_AS_PREPARED").map(String::as_str), Some("1"));
+        assert!(!safe.contains_key("VICTORY_STREAM_GEOMETRY"));
         let all = environment("all", Action::Play, false);
         assert_eq!(all.get("VICTORY_MESH_EXACT").map(String::as_str), Some("1"));
         assert_eq!(all.get("VICTORY_COMPILE_RAM_GUARD").map(String::as_str), Some("1"));
@@ -700,7 +703,7 @@ mod performance_tests {
         let chosen = Options { performance: "all".into(), memory_plan: "off".into(), ..Options::default() };
         assert_eq!(chosen.environment(Action::Play, false, Path::new(".")).unwrap()["VICTORY_UMEM"], "off");
         // Prepare translates shaders as the play will.
-        assert_eq!(environment("all", Action::Prepare, false).get("VICTORY_MESH_EXACT").map(String::as_str), Some("1"));
+        assert_eq!(environment("safe", Action::Prepare, false).get("VICTORY_MESH_EXACT").map(String::as_str), Some("1"));
         let off = environment("off", Action::Play, false);
         assert!(!off.contains_key("VICTORY_COMPILE_RAM_GUARD") && !off.contains_key("VICTORY_MESH_EXACT"));
         // Safer settings leave all of it out.
